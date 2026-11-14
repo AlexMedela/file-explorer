@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+**New**
+- GNOME-style window buttons: round, in the corner and order your desktop's button layout says, and in your GTK theme's colours (Catppuccin and other themes that colour them, else Adwaita's look), like Nautilus and other GNOME apps. On by default on GNOME; Options > Appearance > Window button style switches between GNOME and Windows.
+
 ## 0.13.1
 
 0.13.0 was withdrawn: its AppImage and packages closed at start. This release has everything 0.13.0 brought, and the fix.

@@ -1003,6 +1003,7 @@ static void draw_brand(void) {
     if (r.h <= 0) return;
     draw_rect(r.x, r.y, r.w, r.h, C(COL_SIDEBAR));
     f32 lh = roundf(S(17)), lw = roundf(lh * 624.f / 456.f), lx = roundf(r.x + S(18)), ly = roundf(r.y + (r.h - lh) * 0.5f);
+    if (A.r_wctl_l.w > 0) lx = roundf(A.r_wctl_l.x + A.r_wctl_l.w + S(8)); // after window buttons in the left corner
     f32 tx = lx;
     if (A.brand_logo) {
         int id = lh < 48 ? ICON_LOGO_SMALL : ICON_LOGO; // square raster, logo centred in it
@@ -1036,6 +1037,46 @@ static void draw_preedit(void) {
     draw_rrect_outline(x, y, w, h, S(5), MAX(1.f, S(1)), C(COL_BORDER));
     draw_text(fn, x + pad, text_y(fn, y, h), g_preedit, n, C(COL_TEXT));
     draw_rect(x + pad, y + h - roundf(S(5)), w - pad * 2, MAX(1.f, roundf(S(1))), C(COL_ACCENT));
+}
+
+// The GNOME look (winbuttons.c): circles in the theme's colours - unfocused, hovered and pressed as it says, the
+// symbol shown as its colour says (often only on hover) - else libadwaita's faint circles with symbolic icons.
+static void draw_window_buttons_gnome(void) {
+    bool max = window_maximized(), down = SDL_GetMouseState(NULL, NULL) & SDL_BUTTON_LMASK;
+    for (int k = 0; k < WB_COUNT; k++) {
+        Rect b = A.wbtn[k], d = A.wdot[k];
+        if (b.w <= 0) continue;
+        bool hover = hand_if(A.mouse_in && A.drag == DRAG_NONE && in_rect(b, A.mx, A.my));
+        int st = !A.win_focused && !A.selftest ? WS_BACKDROP : hover && down ? WS_ACTIVE : hover ? WS_HOVER : WS_NORMAL;
+        Color fill, ic;
+        if (g_wb.themed && g_wb.fill[k][WS_NORMAL].set) {
+            fill = g_wb.fill[k][st].c;
+            WbColor gc = g_wb.glyph[k][st];
+            if (gc.set) ic = gc.c;
+            else { // no colour for the symbol: dark or light, whichever shows on the circle
+                f32 l = 0.2126f * fill.r + 0.7152f * fill.g + 0.0722f * fill.b;
+                ic = l > 0.55f ? (Color){0, 0, 0, 0.75f} : (Color){1, 1, 1, 0.9f};
+            }
+        } else {
+            Color t = C(COL_TEXT);
+            fill = t;
+            fill.a = st == WS_ACTIVE ? 0.3f : st == WS_HOVER ? 0.15f : 0.1f;
+            ic = st == WS_BACKDROP ? C(COL_TEXT2) : t;
+        }
+        draw_rrect(d.x, d.y, d.w, d.h, d.w * 0.5f, fill);
+        if (ic.a < 0.01f) continue;
+        bool small = g_wb.themed;
+        f32 lt = MAX(1.f, roundf(S(small ? 1.5f : 1.2f))), is = roundf(small ? d.w * 0.5f : S(8));
+        f32 cx = d.x + d.w * 0.5f, cy = d.y + d.h * 0.5f, x0 = roundf(cx - is * 0.5f), y0 = roundf(cy - is * 0.5f);
+        if (k == WB_MIN) draw_rect(x0, roundf(small ? cy - lt * 0.5f : y0 + is - lt), is, lt, ic);
+        else if (k == WB_MAX && !max) draw_rrect_outline(x0, y0, is, is, S(1.5f), lt, ic);
+        else if (k == WB_MAX) { // restore: two overlapping windows
+            f32 o = roundf(S(2)), w2 = is - o;
+            draw_rect(x0 + o, y0, w2, lt, ic);
+            draw_rect(x0 + is - lt, y0, lt, w2, ic);
+            draw_rrect_outline(x0, y0 + o, w2, w2, S(1.5f), lt, ic);
+        } else draw_cross(cx, cy, is * 0.85f, lt, ic);
+    }
 }
 
 // Our own controls with the desktop theme's own artwork: minimise / maximise / restore / close looked up by the
@@ -1144,7 +1185,7 @@ static SDL_Texture *wctl_sys_texture(int i, int px) {
     return g_wctl_sys[i];
 }
 
-// Own title bar: minimise / maximise / close at the top right (Windows-sized, red close on hover) and the strip above
+// Own title bar: the window buttons (Windows-sized at the top right with a red close on hover, or GNOME's) and the strip above
 // the preview.
 static void draw_window_controls(void) {
     if (!A.csd) return;
@@ -1157,7 +1198,8 @@ static void draw_window_controls(void) {
     draw_rect(A.r_wctl.x, A.r_wctl.y, A.r_wctl.w, A.r_wctl.h, C(areac));
     bool max = window_maximized();
     f32 lt = MAX(1.f, roundf(S(1))), is = roundf(S(10)), gs = roundf(S(WCTL_SYS_PX));
-    for (int i = 0; A.r_wctl.w > 0 && i < 3; i++) {
+    if (A.wb_gnome) draw_window_buttons_gnome();
+    else for (int i = 0; A.r_wctl.w > 0 && i < 3; i++) {
         Rect b = wctl_button(i);
         bool hover = hand_if(A.mouse_in && A.drag == DRAG_NONE && in_rect(b, A.mx, A.my));
         if (hover) { // a rounded accent pill, a fifth smaller than the button; the close keeps its red

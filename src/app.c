@@ -169,6 +169,7 @@ typedef struct {
 // --- views -------------------------------------------------------------------
 enum { VIEW_DETAILS, VIEW_LIST, VIEW_GRID };
 enum { TITLEBAR_SYSTEM, TITLEBAR_DEFAULT }; // A.title_bar
+enum { WBTN_AUTO, WBTN_GNOME, WBTN_WINDOWS }; // A.wb_style: the look of our window buttons
 enum { BRAND_APP, BRAND_HOST, BRAND_CUSTOM, BRAND_HIDDEN }; // A.brand_name: the name above the sidebar
 enum { REPO_TAG_FULL, REPO_TAG_ICON, REPO_TAG_HIDDEN }; // A.repo_tag: the repository tag's style
 enum { REPO_ICON_KEEP, REPO_ICON_MATCH }; // A.repo_icon: a repository folder wears the icon that matches it
@@ -743,6 +744,9 @@ static struct {
     int brand_name;      // BRAND_*: which name is shown there (setting; hidden: the sidebar starts at the top)
     char brand_text[96]; // the name for BRAND_CUSTOM (setting)
     int tab_style;       // TABS_*: the open tab as a card joining the toolbar, or rounded pills centred in a box (setting)
+    int wb_style;        // WBTN_*: the look of our own window buttons (setting)
+    bool wb_gnome;       // ...right now: GNOME's (winbuttons.c), else Windows'
+    bool win_focused;    // the window has the keyboard focus (unfocused GNOME buttons fade)
     bool win_alpha;     // the window was created with an alpha channel (needed for rounded corners)
     bool win_shadow;    // ...and draws its own drop shadow in a margin round the window (Wayland)
     int shadow_px;      // that margin now, in pixels (0: maximised, system title bar...); A.W / A.H exclude it
@@ -761,7 +765,9 @@ static struct {
     // global layout
     Rect r_sidebar, r_content, r_status;
     Rect r_brand; // logo + app name above the sidebar
-    Rect r_wctl, r_wstrip; // own title bar: minimise / maximise / close (top right), the strip above the preview
+    Rect r_wctl, r_wstrip; // own title bar: the window buttons at the top right, the strip above the preview
+    Rect r_wctl_l;         // ...and those at the top left (GNOME look, button-layout "close:")
+    Rect wbtn[3], wdot[3]; // each button (WB_*): where it takes clicks, its circle (GNOME look; w 0 = not shown)
     f32 side_row_h, side_top;
     // misc
     bool redraw;
@@ -1323,6 +1329,8 @@ static bool picker_open_file(struct Pane *p, const char *full);
 static void picker_cancel(void);
 static const char *picker_title(void);
 
+#include "winbuttons.c"
+
 static void layout(void) {
     f32 W = (f32)A.W, H = (f32)A.H;
     // the sidebar keeps >= 520 px for the panels when the window is narrow
@@ -1344,11 +1352,13 @@ static void layout(void) {
     A.r_status = (Rect){0, H - st, W, st};
     // own title bar: the buttons sit at the right end of the tab strips; with the preview open they get a strip of
     // tab-bar colour above it (the preview moves down to the panels' toolbars)
-    A.r_wctl = A.r_wstrip = (Rect){0, 0, 0, 0};
+    A.r_wctl = A.r_wctl_l = A.r_wstrip = (Rect){0, 0, 0, 0};
+    memset(A.wbtn, 0, sizeof A.wbtn);
+    memset(A.wdot, 0, sizeof A.wdot);
     if (A.csd && A.window_buttons) {
-        f32 bw = roundf(S(46)), bh2 = roundf(A.tab_style == TABS_PILLS ? S(46) : S(38)); // the row the controls share: the toolbar (pills) or the tab strip
-        A.r_wctl = (Rect){W - 3 * bw, 0, 3 * bw, bh2};
-        if (A.preview_on) {
+        f32 bh2 = roundf(A.tab_style == TABS_PILLS ? S(46) : S(38)); // the row the controls share: the toolbar (pills) or the tab strip
+        wb_layout(W, bh2);
+        if (A.preview_on && A.r_wctl.w > 0) {
             A.r_wstrip = (Rect){A.r_preview.x, 0, A.r_preview.w, bh2};
             A.r_preview.y += bh2;
             A.r_preview.h -= bh2;
@@ -1377,11 +1387,8 @@ static bool titlebar_wanted(void) {
     return m == TITLEBAR_DEFAULT;
 }
 
-// 0 minimise, 1 maximise / restore, 2 close
-static Rect wctl_button(int i) {
-    f32 bw = roundf(A.r_wctl.w / 3);
-    return (Rect){A.r_wctl.x + bw * (f32)i, A.r_wctl.y, i == 2 ? A.r_wctl.w - 2 * bw : bw, A.r_wctl.h};
-}
+// WB_MIN minimise, WB_MAX maximise / restore, WB_CLOSE close (w 0: not in the GNOME button layout)
+static Rect wctl_button(int i) { return A.wbtn[i]; }
 
 static bool window_maximized(void) {
     return A.win && (SDL_GetWindowFlags(A.win) & (SDL_WINDOW_MAXIMIZED | SDL_WINDOW_FULLSCREEN));
@@ -2006,7 +2013,7 @@ static void shadow_draw(void) {
 // The parts of the title bar that move the window: the logo, the strip above the preview, and the empty part of
 // each tab band outside its tabs and buttons (the band follows the tab position setting).
 static bool titlebar_drag_at(f32 x, f32 y) {
-    if (!A.csd || in_rect(A.r_wctl, x, y)) return false;
+    if (!A.csd || in_rect(A.r_wctl, x, y) || in_rect(A.r_wctl_l, x, y)) return false;
     if (in_rect(A.r_brand, x, y) || in_rect(A.r_wstrip, x, y)) return true;
     for (int i = 0; i < A.npanels; i++) {
         Panel *pn = A.panels[i];
@@ -2063,6 +2070,7 @@ static void desktop_look_sync(void); // integration.c: also our own title bar's 
 
 static void titlebar_apply(void) {
     bool csd = titlebar_wanted();
+    if (csd) wb_refresh();
     if (A.win && !A.selftest) {
         SDL_SetWindowBordered(A.win, !csd);
         SDL_SetWindowHitTest(A.win, csd ? window_hit_test : NULL, NULL);
@@ -2082,7 +2090,7 @@ static void window_toggle_maximized(void) {
 // A press on the title bar: the window buttons; right-click on the empty bar, the window menu. True if used.
 static bool titlebar_mouse_down(SDL_MouseButtonEvent *b, f32 x, f32 y) {
     if (!A.csd) return false;
-    if (in_rect(A.r_wctl, x, y)) {
+    if (in_rect(A.r_wctl, x, y) || in_rect(A.r_wctl_l, x, y)) {
         if (b->button != SDL_BUTTON_LEFT) return true;
         for (int i = 0; i < 3; i++) {
             if (!in_rect(wctl_button(i), x, y)) continue;
@@ -14909,6 +14917,7 @@ int main(int argc, char **argv) {
     if (g_bg_start) A.win_hidden = true;
     if (!A.win) { fprintf(stderr, "SDL_CreateWindow: %s\n", SDL_GetError()); return 1; }
     window_icon_update();
+    A.win_focused = true;
     titlebar_apply();
     window_min_size_update();
     // Renderer: Vulkan uses noticeably less memory than GL with Mesa; fall back to SDL's default.

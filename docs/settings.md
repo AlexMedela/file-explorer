@@ -61,6 +61,15 @@ no buttons at all). Settings from older versions (`title_bar=auto` or `title_bar
 `FE_TITLE_BAR=default|system` (the older `app` value still works) overrides it for one run.
 `window_buttons=0` (Options -> Appearance -> Window buttons, on by default) leaves out minimise / maximise / close, for
 desktops that close and tile windows from the keyboard; the tab strip then runs to the window's edge.
+`window_button_style=auto` (Options -> Appearance -> Window button style) picks the look of those buttons: `gnome` on
+GNOME, `windows` elsewhere. `gnome` draws round buttons where the desktop's `button-layout` puts them (gsettings
+`org.gnome.desktop.wm.preferences`: left or right corner, which ones, in what order; with no name above the sidebar
+they all go to the right), coloured like libadwaita apps: from `~/.config/gtk-4.0/gtk.css`, else the GTK theme's
+`gtk-4.0` CSS (`gtk-dark.css` with a dark preference), when it colours the `windowcontrols` buttons (Catppuccin and
+other macOS-like themes); otherwise Adwaita's faint circles with symbols. Only plain colours are read (not images); the
+layout and colours are read at startup and when the setting is picked again. `windows` is the Windows-sized minimise /
+maximise / close. `FE_WIN_BUTTONS=gnome|windows` overrides it for one run; `FE_WB_DEBUG=1` prints which layout and CSS
+file were used.
 `brand_name=app|host|custom|hidden` (Options -> Appearance -> Name above the sidebar) shows Explorer, this computer's
 name, your own `brand_text=` (typed under it in Options), or nothing: the sidebar then starts at the top.
 `brand_logo=0` (Options -> Appearance -> Logo) shows that name without the logo.

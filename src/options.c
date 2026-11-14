@@ -10,7 +10,7 @@ enum {
     OPT_UNIFIED, OPT_BRIGHT_SIDEBAR, OPT_BRIGHT_HEADER, OPT_BRIGHT_FILES, OPT_BRIGHT_PREVIEW, OPT_BRIGHT_POPUP, OPT_BRIGHT_STATUS, OPT_BRIGHT_PATHBAR, OPT_BRIGHT_SEARCHBAR, OPT_TRANSPARENT_PATHBAR, OPT_PATH_TEXT, OPT_RIBBON, OPT_RIBBON_POS, OPT_RIBBON_OVERFLOW, OPT_SEPARATORS, OPT_NAV_SELECTION_OPACITY, OPT_NAV_SELECTOR_MARK, // (OPT_BRIGHT_*: SURF_* order)
     OPT_HIDDEN, OPT_FOLDER_SIZES, OPT_GIT_STATUS, OPT_SEARCH_SUB, OPT_RESTORE, OPT_PREVIEW, OPT_SINGLE_CLICK, OPT_DBLCLICK_UP, OPT_DROP_ASK, OPT_TRANSFERS, OPT_VERIFY, OPT_EXEC_OPEN, OPT_KEYS_RESET, OPT_SINGLE_INSTANCE, OPT_AUTOSTART, OPT_TRAY, OPT_HIDE_SINGLE_TAB,
     OPT_DEF_VIEW, OPT_VIEW_PER_FOLDER, OPT_DEF_SORT, OPT_SORT_DESC, OPT_FOLDERS_FIRST, OPT_DEF_GROUP,
-    OPT_RENDERER, OPT_SETTINGS_FILE, OPT_REINDEX, OPT_TAB_STYLE, OPT_TITLE_BAR, OPT_WINDOW_BUTTONS, OPT_ROUND_CORNERS, OPT_REPO_TAG, OPT_REPO_ICON, OPT_IG_DEFAULT_FM, OPT_IG_FM1, OPT_IG_PICKER, OPT_IG_UPDATES, OPT_TERMINAL_PATH,
+    OPT_RENDERER, OPT_SETTINGS_FILE, OPT_REINDEX, OPT_TAB_STYLE, OPT_TITLE_BAR, OPT_WINDOW_BUTTONS, OPT_WB_STYLE, OPT_ROUND_CORNERS, OPT_REPO_TAG, OPT_REPO_ICON, OPT_IG_DEFAULT_FM, OPT_IG_FM1, OPT_IG_PICKER, OPT_IG_UPDATES, OPT_TERMINAL_PATH,
     OPT_UPD_NOW, OPT_UPD_HOW, OPT_UPD_NOTES, OPT_UPD_AUTO, OPT_BADGE_GIT, OPT_BADGE_BORG, OPT_BADGE_SHARE, OPT_BADGE_LINK,
 };
 
@@ -41,6 +41,7 @@ static const OptDef g_opts[] = {
     {OC_APPEARANCE, OK_CHOICE, OPT_TAB_STYLE, "Tab style", "Classic: the open tab joins the folder below it, above the navigation bar; Pills: rounded tabs centred in a box below it"},
     {OC_APPEARANCE, OK_CHOICE, OPT_TITLE_BAR, "Title bar", "Window buttons and dragging: the desktop's own title bar (System), or Explorer's own on every desktop (Default)"},
     {OC_APPEARANCE, OK_BOOL, OPT_WINDOW_BUTTONS, "Window buttons", "Minimise, maximise and close at the top right of Explorer's own title bar; without them, the desktop's keys close it"},
+    {OC_APPEARANCE, OK_CHOICE, OPT_WB_STYLE, "Window button style", "GNOME: round, placed and coloured like your desktop's (Automatic: on GNOME)"},
     {OC_APPEARANCE, OK_BOOL, OPT_ROUND_CORNERS, "Rounded corners", "Round the window's corners with a drop shadow"},
     {OC_BADGES, OK_BADGE, OPT_BADGE_GIT, "Git", "Git repository folders, and their tag (a swatch, or #RRGGBB / #RGB then Enter; empty: grey)"},
     {OC_BADGES, OK_BADGE, OPT_BADGE_BORG, "Borg", "Borg backup repositories, and their tag (a swatch, or #RRGGBB / #RGB then Enter; empty: grey)"},
@@ -131,6 +132,7 @@ static const char *g_sort_labels[SORT_COUNT] = {"Name", "Date modified", "Type",
 static const char *g_group_labels[GROUP_COUNT] = {"None", "Date", "Type", "Size"};
 static const char *g_spacing_labels[3] = {"Compact", "Normal", "Comfortable"};
 static const char *g_title_bar_labels[] = {"System", "Default"}; // TITLEBAR_*
+static const char *g_wb_style_labels[] = {"Automatic", "GNOME", "Windows"}; // WBTN_*
 static const char *g_renderers[] = {"auto", "vulkan", "opengl", "software"};
 static const char *g_renderer_labels[] = {"Automatic", "Vulkan", "OpenGL", "Software"};
 static bool g_renderer_auto_run; // this run started on Automatic (set in main): its label names what it picked
@@ -295,6 +297,7 @@ static int opt_choice_count(int id) {
     case OPT_ICON_THEME: return icon_theme_count();
     case OPT_TERM_LOOK: return 2;
     case OPT_TITLE_BAR: return (int)ARRAY_COUNT(g_title_bar_labels);
+    case OPT_WB_STYLE: return (int)ARRAY_COUNT(g_wb_style_labels);
     case OPT_BRAND_NAME: return (int)ARRAY_COUNT(g_brand_labels);
     case OPT_TAB_STYLE: return (int)ARRAY_COUNT(g_tab_style_labels);
     case OPT_REPO_TAG: return (int)ARRAY_COUNT(g_repo_tag_labels);
@@ -339,6 +342,7 @@ static const char *opt_choice_label(int id, int i) {
     case OPT_DEF_GROUP: return g_group_labels[i];
     case OPT_RENDERER: return i == 0 ? renderer_auto_label() : g_renderer_labels[i];
     case OPT_TITLE_BAR: return g_title_bar_labels[i];
+    case OPT_WB_STYLE: return g_wb_style_labels[i];
     case OPT_BRAND_NAME: return g_brand_labels[i];
     case OPT_TAB_STYLE: return g_tab_style_labels[i];
     case OPT_REPO_TAG: return g_repo_tag_labels[i];
@@ -364,6 +368,7 @@ static int opt_choice_get(int id) {
     case OPT_ICON_THEME: return g_icon_theme;
     case OPT_TERM_LOOK: return g_term_look_setting;
     case OPT_TITLE_BAR: return A.title_bar;
+    case OPT_WB_STYLE: return A.wb_style;
     case OPT_BRAND_NAME: return A.brand_name;
     case OPT_TAB_STYLE: return A.tab_style;
     case OPT_REPO_TAG: return A.repo_tag;
@@ -440,6 +445,7 @@ static void opt_choice_set(int id, int i) {
         break;
     case OPT_TERM_LOOK: g_term_look_setting = i; tc_reload_all(); break;
     case OPT_TITLE_BAR: A.title_bar = i; titlebar_apply(); break;
+    case OPT_WB_STYLE: A.wb_style = i; titlebar_apply(); break; // (rereads the desktop's layout and colours)
     case OPT_TAB_STYLE: A.tab_style = i; layout(); break;
     case OPT_REPO_TAG: A.repo_tag = i; layout(); break;
     case OPT_REPO_ICON: A.repo_icon = i; layout(); break;

@@ -1374,7 +1374,11 @@ static void handle_event(SDL_Event *e) {
     case SDL_EVENT_MOUSE_MOTION: on_mouse_motion(&e->motion); break;
     case SDL_EVENT_MOUSE_WHEEL: on_wheel(&e->wheel); break;
     case SDL_EVENT_WINDOW_MOUSE_LEAVE: A.mouse_in = false; A.redraw = true; break;
-    case SDL_EVENT_WINDOW_FOCUS_LOST: te_pointer_up(); break;
+    case SDL_EVENT_WINDOW_FOCUS_LOST:
+        te_pointer_up();
+        A.win_focused = false; // (unfocused GNOME buttons fade)
+        A.redraw = true;
+        break;
     case SDL_EVENT_WINDOW_MINIMIZED:
     case SDL_EVENT_WINDOW_HIDDEN:
     case SDL_EVENT_WINDOW_OCCLUDED:
@@ -1385,6 +1389,7 @@ static void handle_event(SDL_Event *e) {
     case SDL_EVENT_WINDOW_EXPOSED:
     case SDL_EVENT_WINDOW_MAXIMIZED:
     case SDL_EVENT_WINDOW_FOCUS_GAINED:
+        if (e->type == SDL_EVENT_WINDOW_FOCUS_GAINED) A.win_focused = true;
         trash_size_refresh(); // other apps may have used the trash meanwhile
         trash_roots_refresh(); // (also on another drive, for the first time)
         if (e->type == SDL_EVENT_WINDOW_FOCUS_GAINED) git_refresh_all(); // files may have been edited / committed elsewhere
