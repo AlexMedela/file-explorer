@@ -395,7 +395,7 @@ static void wb_layout(f32 W, f32 bh) {
         return;
     }
     f32 d = roundf(S(g_wb.themed ? 16 : 24)), gap = roundf(S(g_wb.themed ? 6 : 10)), m = roundf(S(12));
-    f32 cy = roundf(S(22)), pitch = d + gap, half = roundf(gap * 0.5f);
+    f32 pitch = d + gap, half = roundf(gap * 0.5f);
     // no name row above the sidebar (Name: hidden): no room at the top left, so they all go to the right
     int right[WB_COUNT], nright = 0, nleft = A.r_brand.h > 0 ? g_wb.nleft : 0;
     if (!nleft) for (int i = 0; i < g_wb.nleft; i++) right[nright++] = g_wb.left[i];
@@ -404,6 +404,7 @@ static void wb_layout(f32 W, f32 bh) {
         int n = side ? nright : nleft;
         if (!n) continue;
         const int *ks = side ? right : g_wb.left;
+        f32 cy = roundf((side ? bh : A.r_brand.h) * 0.5f); // centred in the tab bar; on the left, level with the logo
         f32 x0 = side ? W - m - pitch * (f32)n + gap : m; // first circle's left edge
         for (int i = 0; i < n; i++) {
             int k = ks[i];
