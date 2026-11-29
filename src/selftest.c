@@ -9061,6 +9061,11 @@ static void st_setup_grep(void) {
     f = fopen(GREP_BASE "/tree/bin.dat", "wb");
     fwrite("needle\0\x01\x02 needle", 1, 16, f);
     fclose(f);
+    f = fopen(GREP_BASE "/tree/big.bin", "wb"); // binary (a NUL early on), the word past the first 64 KB
+    static const char obj[] = "\x7f" "ELF\0\0\x01\x02 some bytes of an object file\n";
+    for (int i = 0; i < 2000; i++) fwrite(obj, 1, sizeof obj - 1, f);
+    fprintf(f, "needle\n");
+    fclose(f);
     st_write_text(GREP_BASE "/tree/.hidden/h.txt", "hidden needle\n");
     st_write_text(GREP_BASE "/tree/.git/config", "needle in git\n");
     for (int i = 0; i < 205; i++) { // 205 files x 100 lines: more than the 20,000-line limit
@@ -9214,9 +9219,9 @@ static int run_selftest_grep(void) {
     st_cs_search("needle");
     ST_CHECK(st_cs_done() && p->view == VIEW_DETAILS && p->cs_view == VIEW_GRID + 1);
     Listing *L = p->L;
-    ST_CHECK(L->nfiles == 3 && L->nmatches == 7); // a.c 3, sub/b.txt 3, sub/deep/big.md 1; not bin.dat, .hidden, .git
+    ST_CHECK(L->nfiles == 3 && L->nmatches == 7); // a.c 3, sub/b.txt 3, sub/deep/big.md 1; not bin.dat, big.bin, .hidden, .git
     ST_CHECK(st_cs_lines(p, "a.c") == 3 && st_cs_lines(p, "sub/b.txt") == 3 && st_cs_lines(p, "sub/deep/big.md") == 1);
-    ST_CHECK(st_cs_row(p, "bin.dat", 0) < 0 && st_cs_row(p, ".hidden/h.txt", 0) < 0 && st_cs_row(p, "plain.txt", 0) < 0);
+    ST_CHECK(st_cs_row(p, "bin.dat", 0) < 0 && st_cs_row(p, "big.bin", 0) < 0 && st_cs_row(p, ".hidden/h.txt", 0) < 0 && st_cs_row(p, "plain.txt", 0) < 0);
     i64 r3 = st_cs_row(p, "a.c", 3), r0 = st_cs_row(p, "a.c", 0);
     ST_CHECK(r0 >= 0 && r3 == r0 + 1 && st_cs_row(p, "a.c", 7) == r0 + 2 && st_cs_row(p, "a.c", 9) == r0 + 3);
     ST_CHECK(r0 == 0 && st_cs_row(p, "sub/b.txt", 0) == 4 && st_cs_row(p, "sub/deep/big.md", 0) == 8); // sorted by path
