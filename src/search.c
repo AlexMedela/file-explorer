@@ -685,14 +685,20 @@ static void *content_worker(void *arg) { // built-in search: folders from a shar
                     if (!S_ISREG(sx.stx_mode) || !sx.stx_size || sx.stx_size > CS_MAX_FILE) continue;
                     int ffd = openat(fd, nm, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NOCTTY);
                     if (ffd < 0) continue;
-                    size_t want = (size_t)sx.stx_size;
-                    if (want + 1 > fcap) { fcap = want + 1; fbuf = xrealloc(fbuf, fcap); }
-                    size_t got = 0;
-                    while (got < want) {
-                        ssize_t r = read(ffd, fbuf + got, want - got);
-                        if (r < 0 && errno == EINTR) continue;
-                        if (r <= 0) break;
-                        got += (size_t)r;
+                    // The first 64 KB first: a NUL there means binary (content_scan's test), and the rest of a
+                    // big image / video / object file isn't worth reading.
+                    size_t want = (size_t)sx.stx_size, head = MIN(want, (size_t)65536), got = 0;
+                    if (head + 1 > fcap) { fcap = head + 1; fbuf = xrealloc(fbuf, fcap); }
+                    for (size_t goal = head;; goal = want) {
+                        while (got < goal) {
+                            ssize_t r = read(ffd, fbuf + got, goal - got);
+                            if (r < 0 && errno == EINTR) continue;
+                            if (r <= 0) break;
+                            got += (size_t)r;
+                        }
+                        if (got < goal || goal == want) break; // (shorter than its size said: scan what's there)
+                        if (memchr(fbuf, 0, got)) { got = 0; break; }
+                        if (want + 1 > fcap) { fcap = want + 1; fbuf = xrealloc(fbuf, fcap); }
                     }
                     close(ffd);
                     if (got) content_scan(c, &b, r2, fbuf, got, &sx, hidden);
