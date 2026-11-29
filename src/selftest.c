@@ -10983,6 +10983,7 @@ static int run_selftest_borg(void) {
     const GitSub *g = st_borg_sub(p, "repo1");
     ST_CHECK(g && g->borg == BORG_V1 && (g = st_borg_sub(p, "repo2")) && g->borg == BORG_V2);
     ST_CHECK(!st_borg_sub(p, "fake") && !st_borg_sub(p, "plain") && !pane_borg_repo(p) && !p->ly.has_snapbar);
+    { GitSub self; ST_CHECK(!pane_self_sub(p, &self)); } // /home itself: a plain folder (its tab too)
     st_shot("borg-pills");
     int pview = p->view;
     p->view = VIEW_GRID;
@@ -11042,6 +11043,11 @@ static int run_selftest_borg(void) {
     do_action(p, ACT_BORG_RAW);
     st_borg_settle();
     ST_CHECK(!strcmp(p->path, BORG_BASE "/home/repo1") && pane_borg_repo(p) == BORG_V1 && p->ly.has_snapbar);
+    { // its tab: the folder as its row in /home shows it (the Borg repository, not a plain folder)
+        GitSub self;
+        const GitSub *sg = pane_self_sub(p, &self);
+        ST_CHECK(sg && sg->borg == BORG_V1 && !sg->mounted);
+    }
     st_shot("borg-raw");
     snapbar_layout(p, &bc, &br, &ba);
     snapbar_click(p, ba.x + 2, ba.y + 2);

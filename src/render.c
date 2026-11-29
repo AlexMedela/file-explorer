@@ -144,8 +144,7 @@ static u32 badge_color(int badge) { return A.badge_color[badge] ? A.badge_color[
                           // ends below the folder drawn in it, so badges on the box's edge looked low)
 
 // A badge (BADGE_*) on the icon at (x, y), size px: at the lower right; slot 1 sits left of slot 0, slot 2 left of
-// that. Drawn in one colour (badge_color) with a ring of the background round its shape, so the mark reads on any
-// folder colour. The artwork is the custom icon theme's emblem (its own colours, unless one is picked), the desktop
+// that. Drawn in one colour (badge_color). The artwork is the custom icon theme's emblem (its own colours, unless one is picked), the desktop
 // icon theme's, or the app's own.
 static bool draw_badge(f32 x, f32 y, f32 size, int badge, int slot, bool hidden) {
     int id = badge_art_id(badge);
@@ -161,12 +160,7 @@ static bool draw_badge(f32 x, f32 y, f32 size, int badge, int slot, bool hidden)
     draw_flush();
     SDL_SetTextureAlphaMod(t, (u8)(255.f * g_alpha * (hidden ? 0.55f : 1.f)));
     if (ink) {
-        Color r = C(g_icon_surface_bg ? g_icon_surface_bg : COL_BG), c = C(badge_color(badge));
-        SDL_SetTextureColorMod(t, (u8)(255 * r.r), (u8)(255 * r.g), (u8)(255 * r.b));
-        f32 o = MAX(1.f, roundf(S(1)));
-        for (int dy = -1; dy <= 1; dy++)
-            for (int dx = -1; dx <= 1; dx++)
-                if (dx || dy) SDL_RenderTexture(A.ren, t, NULL, &(SDL_FRect){bx + dx * o, by + dy * o, b, b});
+        Color c = C(badge_color(badge));
         SDL_SetTextureColorMod(t, (u8)(255 * c.r), (u8)(255 * c.g), (u8)(255 * c.b));
     } else {
         f32 tint = icon_texture_tint(t);
@@ -267,27 +261,25 @@ static SDL_Texture *repo_folder_tex(int folder, int px, u32 col) {
     return t;
 }
 
-// A repository folder may wear its own look (Options > Badges > Repository folder icon: Folder): repo_folder_tex, with
-// the repository's mark (the Git logo, Borg's clock) on its front in a lighter tint of the same colour. A custom
-// icon theme's own folder-git / folder-backup is drawn as it is. Small icons keep the badge.
-static bool draw_repo_dir_icon(Pane *p, const Entry *e, f32 x, f32 y, f32 s, bool hidden) {
-    if (A.repo_icon != REPO_ICON_MATCH) return false;
-    const GitSub *g = git_entry_sub(p, e);
-    if (!g) return false;
+// A repository folder's own look (Options > Badges > Repository folder icon: Folder): repo_folder_tex, with the
+// repository's mark (the Git logo, Borg's clock) on its front in a lighter tint of the same colour; below 24 px the
+// coloured folder alone (the mark would be a few pixels). A custom icon theme's own folder-git / folder-backup is drawn
+// as it is. name: the folder's (its icon set's folder for that name). False when it's not drawn that way.
+static bool draw_repo_folder(f32 x, f32 y, f32 s, const GitSub *g, const char *name, bool hidden) {
+    if (A.repo_icon != REPO_ICON_MATCH || !g) return false;
     int id = repo_folder_icon(g);
     CustomIconTheme *ct = icon_custom();
     if (id >= 0 && id < ICON_COUNT && ct && ct->svg[id]) return draw_icon_id(x, y, s, id, hidden);
-    if (s < S(24)) return false;
     int badge = g->borg ? BADGE_BORG : BADGE_GIT;
     u32 col = badge_color(badge);
-    SDL_Texture *t = repo_folder_tex(folder_icon_for_name(rel_base(e->name)), (int)roundf(s), col);
+    SDL_Texture *t = repo_folder_tex(folder_icon_for_name(name), (int)roundf(s), col);
     if (!t) return false;
     draw_flush();
     SDL_SetTextureAlphaMod(t, (u8)(255.f * g_alpha * (hidden ? 0.55f : 1.f)));
     SDL_RenderTexture(A.ren, t, NULL, &(SDL_FRect){roundf(x), roundf(y), roundf(s), roundf(s)});
     SDL_SetTextureAlphaMod(t, 255);
-    // the repository's mark (its badge's artwork) on the front, centred, in a lighter tint of the folder's colour
-    f32 m = roundf(s * 0.42f);
+    if (s < S(24)) return true;
+    f32 m = roundf(s * 0.42f); // the mark: centred on the front
     SDL_Texture *mt = big_icon_tex_ex(badge_art_id(badge), MAX(8, (int)m), true);
     if (mt) {
         Color c = C(rgb_mix(col, 0xFFFFFF, 0.6f));
@@ -298,6 +290,10 @@ static bool draw_repo_dir_icon(Pane *p, const Entry *e, f32 x, f32 y, f32 s, boo
         SDL_SetTextureAlphaMod(mt, 255);
     }
     return true;
+}
+
+static bool draw_repo_dir_icon(Pane *p, const Entry *e, f32 x, f32 y, f32 s, bool hidden) {
+    return draw_repo_folder(x, y, s, git_entry_sub(p, e), rel_base(e->name), hidden);
 }
 
 // A folder: the icon set's folder icon for this name (falls back to the built-in folder).
@@ -424,6 +420,24 @@ static bool path_under(const char *path, const char *root) {
     return l && !strncmp(path, root, l) && (path[l] == 0 || path[l] == '/');
 }
 
+// A tab on a repository or a shared folder: the folder as its row in the folder above shows it (the repository's
+// folder, the share's icon, the badges). False for any other folder.
+static bool draw_tab_folder(f32 x, f32 y, f32 s, Pane *p) {
+    GitSub gs;
+    const GitSub *g = pane_self_sub(p, &gs);
+    bool share = folder_is_share(p->path);
+    if (!g && !share) return false;
+    bool share_icon = false, repo_icon = draw_repo_folder(x, y, s, g, path_basename(p->path), false);
+    if (!repo_icon) {
+        int id = share ? share_folder_icon() : -1;
+        if (id >= 0 && draw_icon_id(x, y, s, id, false)) share_icon = true;
+        else draw_path_icon(x, y, s, p->path);
+    }
+    int b[3], n = entry_badges(true, false, g, p->path, share_icon, repo_icon, b);
+    for (int k = 0; k < n; k++) draw_badge(x, y, s, b[k], k, false);
+    return true;
+}
+
 // A tab's icon: what it shows (disk usage, snapshots), else where it is - inside a network share, a cloud remote, a
 // phone or a backup, at any depth (a tab deep inside one still says so) - else the folder's own icon.
 static void draw_tab_icon(f32 x, f32 y, f32 s, const Pane *p) {
@@ -447,6 +461,7 @@ static void draw_tab_icon(f32 x, f32 y, f32 s, const Pane *p) {
             int i = borg_saved_of_mount(k);
             if (draw_net_icon(x, y, s, i >= 0 && A.borgs[i].icon[0] ? A.borgs[i].icon : BORG_ICON_DEFAULT, 1.f)) return;
         }
+    if (draw_tab_folder(x, y, s, (Pane *)p)) return;
     draw_path_icon(x, y, s, path);
 }
 

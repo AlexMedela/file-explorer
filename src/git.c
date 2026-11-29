@@ -468,6 +468,7 @@ typedef struct GitSubsJob {
     bool git;     // look for git repositories (else only Borg ones)
     int self_borg; // the folder itself is a Borg repository
     bool self_borg_mounted; // the folder itself is an already-mounted borgfs
+    bool self_git; // the folder itself is a Git repository's top (its tab wears the repository's look)
 } GitSubsJob;
 
 static void git_subs_done(void *arg); // app.c
@@ -510,6 +511,12 @@ static void git_subs_job(void *arg) {
     char **bfs; // the Borg filesystems, read once for the whole folder
     int nbfs = borgfs_mounts_read(&bfs);
     if (!j->self_borg && borgfs_in(bfs, nbfs, j->path, false)) { j->self_borg = BORG_V1; j->self_borg_mounted = true; }
+    if (j->git && !j->self_borg) {
+        char probe[PATH_MAX + 8];
+        struct stat st;
+        snprintf(probe, sizeof probe, "%s/.git", j->path);
+        j->self_git = !lstat(probe, &st) && (S_ISDIR(st.st_mode) || S_ISREG(st.st_mode));
+    }
     for (int i = 0; i < j->n; i++) {
         char dir[PATH_MAX], probe[PATH_MAX + 8], gitdir[PATH_MAX];
         path_join(dir, sizeof dir, j->path, j->names[i]);
