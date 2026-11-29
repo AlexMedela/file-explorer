@@ -9170,6 +9170,23 @@ static int run_selftest_grep(void) {
     ST_CHECK(st_cq("ne+dle$", false, false, true, "a neeedle", 2, 7));
     ST_CHECK(st_cq("^int", false, false, true, "x int\nint y", 6, 3)); // REG_NEWLINE: ^ at each line
     ST_CHECK(st_cq("lo", false, true, true, "hello lo", 6, 2));
+    { // either case of the first letter far apart (past the look-ahead window), and a case that never appears
+        size_t big = 300000;
+        char *b = xmalloc(big + 16);
+        memset(b, 'n', big);
+        memcpy(b + big, "NEEDLE", 7);
+        ST_CHECK(st_cq("needle", false, false, false, b, big, 6)); // many 'n' candidates, the match in capitals
+        memset(b, '.', big);
+        memcpy(b + 70000, "N", 1);
+        memcpy(b + 200000, "nEeDlE", 7);
+        ST_CHECK(st_cq("needle", false, false, false, b, 200000, 6));
+        memset(b, 'x', big); // the old matcher looked for 'X' to the end at every 'x': ~45 billion bytes here
+        b[big] = 0;
+        u64 t = now_ns();
+        ST_CHECK(st_cq("xyz", false, false, false, b, (size_t)-1, 0));
+        ST_CHECK(now_ns() - t < 2000000000ull);
+        free(b);
+    }
     CQuery bad;
     ST_CHECK(!cq_init(&bad, "(", false, false, true));
     cq_free(&bad);
