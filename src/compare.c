@@ -21,6 +21,7 @@ typedef struct CmpJob {
     u64 t0, t1;
     bool delivered;           // main thread: its done callback ran (until then only that callback may free it)
     u64 dev[2];               // the roots' filesystems (folders on others aren't walked)
+    bool nest_check, nested;  // one root's path is inside the other's: nested if that's on the same filesystem too
 } CmpJob;
 
 typedef struct { char *name; u32 mode; u64 size; i64 mtime; u64 dev; } CmpEnt;
@@ -131,7 +132,8 @@ static void *cmp_thread(void *arg) {
     else {
         j->dev[0] = sa.st_dev;
         j->dev[1] = sb.st_dev;
-        cmp_walk(j, fa, fb, "", 0);
+        j->nested = j->nest_check && sa.st_dev == sb.st_dev; // (a snapshot inside the drive it's of is another one: fine)
+        if (!j->nested) cmp_walk(j, fa, fb, "", 0);
     }
     if (fa >= 0) close(fa);
     if (fb >= 0) close(fb);
@@ -149,8 +151,9 @@ static void *cmp_thread(void *arg) {
     return NULL;
 }
 
-static CmpJob *cmp_job_start(const char *ra, const char *rb, bool contents) {
+static CmpJob *cmp_job_start(const char *ra, const char *rb, bool contents, bool nest_check) {
     CmpJob *j = xcalloc(1, sizeof *j);
+    j->nest_check = nest_check;
     j->ra = strdup(ra);
     j->rb = strdup(rb);
     j->contents = contents;

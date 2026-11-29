@@ -10067,6 +10067,15 @@ static bool st_cmp_ready(void) {
 }
 
 static u8 st_cmp_rec(const char *rel) { return cmp_state_of(g_cmp.job, rel); }
+static bool st_cmp_followed(void) { return !g_cmp.follow_busy; }
+static bool st_cmp_off(void) { return !g_cmp.on; }
+// After a navigation: the other side's folder is looked up on a worker, then that side loads
+static void st_cmp_follow(void) {
+    st_wait();
+    ST_CHECK(st_wait_cond(st_cmp_followed, 5000));
+    st_wait();
+    st_frames(1);
+}
 
 static bool st_has_entry(Pane *p, const char *name) {
     for (u32 i = 0; i < p->count; i++)
@@ -10155,22 +10164,19 @@ static int run_selftest_cmp(void) {
 
     // --- going into a folder takes the other side along; back up too; a folder only on one side: the other stays
     pane_navigate(pa, CMP_BASE "/a/sub", true);
-    st_wait();
-    st_frames(1);
+    st_cmp_follow();
     ST_CHECK(!strcmp(pb->path, CMP_BASE "/b/sub"));
     pane_navigate(pb, CMP_BASE "/b/sub/deep", true);
-    st_wait();
-    st_frames(1);
+    st_cmp_follow();
     ST_CHECK(!strcmp(pa->path, CMP_BASE "/a/sub/deep") && st_cmp_state(pa, "changed.txt") == CMP_A_NEWER && st_cmp_state(pb, "changed.txt") == CMP_B_NEWER);
     set_active_pane(pa);
     st_key(SDLK_BACKSPACE, 0);
+    st_cmp_follow();
     st_key(SDLK_BACKSPACE, 0);
-    st_wait();
-    st_frames(1);
+    st_cmp_follow();
     ST_CHECK(!strcmp(pa->path, CMP_BASE "/a") && !strcmp(pb->path, CMP_BASE "/b") && g_cmp.on);
     pane_navigate(pa, CMP_BASE "/a/only_a_dir", true);
-    st_wait();
-    st_frames(1);
+    st_cmp_follow();
     ST_CHECK(g_cmp.on && !strcmp(pb->path, CMP_BASE "/b") && st_cmp_state(pa, "inner") == CMP_ONLY_A);
     pane_navigate(pa, CMP_BASE "/a", true);
     st_wait();
@@ -10257,7 +10263,7 @@ static int run_selftest_cmp(void) {
     pane_navigate(pb, CMP_BASE "/a/sub", true);
     st_wait();
     cmp_start(g_cmp_tab_of(pa), g_cmp_tab_of(pb));
-    ST_CHECK(!g_cmp.on);
+    ST_CHECK(st_wait_cond(st_cmp_off, 5000)); // (the comparison's thread finds it's the same filesystem too)
 
     // --- one panel: "Compare with..." offers the other tabs; picking one opens it in a split, compared
     set_active_pane(pb);
