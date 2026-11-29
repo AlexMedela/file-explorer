@@ -1684,11 +1684,14 @@ static int run_selftest_m5(void) {
     snprintf(A.brand_text, sizeof A.brand_text, "My files");
     A.tab_style = TABS_PILLS;
     A.compress_fmt = ARC_TXZ, A.compress_level = ARC_LVL_CUSTOM, A.compress_num = 4;
+    A.badge_color[BADGE_SHARE] = 0x01C0FFEEu;
     settings_save();
     int ntabs0 = A.ntabs;
     settings_load(); // resets to defaults first, then reads the file
     ST_CHECK(A.show_hidden && !A.folder_sizes && A.search_recursive && A.preview_on);
     ST_CHECK(!A.window_buttons && !A.brand_logo && A.brand_name == BRAND_CUSTOM && !strcmp(A.brand_text, "My files"));
+    ST_CHECK(A.badge_color[BADGE_SHARE] == 0x01C0FFEEu && !A.badge_color[BADGE_GIT]); // badge_color_share=#C0FFEE
+    A.badge_color[BADGE_SHARE] = 0;
     A.window_buttons = A.brand_logo = true;
     ST_CHECK(A.tab_style == TABS_PILLS);
     ST_CHECK(A.compress_fmt == ARC_TXZ && A.compress_level == ARC_LVL_CUSTOM && A.compress_num == 4);
@@ -5878,7 +5881,38 @@ static int run_selftest_m9(void) {
         ST_CHECK(repo_folder_icon(&g) == icon_find("folder-git")); // a Git repository
         g.borg = BORG_V2;
         ST_CHECK(repo_folder_icon(&g) == icon_find("folder-backup")); // a Borg one
-        ST_CHECK(repo_color(&g) != repo_color(&(GitSub){0})); // the two kinds differ
+        // the colours: the grey by default (the tag a plain chip); Options > Badges picks one per kind
+        ST_CHECK(!repo_color(&g) && !repo_color(&(GitSub){0}) && badge_color(BADGE_GIT) == COL_TEXT_DIM);
+        options_open_page(OC_BADGES);
+        st_frames(2);
+        st_opt_click(st_opt_hit(HP_SWATCH, OPT_BADGE_GIT, 5)); // the fifth preset: the orange, Git's own here
+        ST_CHECK(!strcmp(g_accents[4].name, "Orange") && A.badge_color[BADGE_GIT] == (0x01000000u | GIT_ORANGE));
+        ST_CHECK(repo_color(&(GitSub){0}) == A.badge_color[BADGE_GIT] && badge_color(BADGE_GIT) == GIT_ORANGE && !repo_color(&g)); // (g: Borg, grey)
+        st_shot("options-badges");
+        ST_CHECK(!st_opt_hit(HP_SWATCH, OPT_BADGE_GIT, ACCENT_COUNT + 1)); // (no swatch past the palette)
+        st_frames(1);
+        st_opt_click(st_opt_hit(HP_TEXT, OPT_BADGE_BORG, 0)); // a colour of one's own: typed, then Enter
+        ST_CHECK(g_opt.badge_focus == BADGE_BORG);
+        st_type("#1a2b3c");
+        st_key(SDLK_RETURN, 0);
+        ST_CHECK(A.badge_color[BADGE_BORG] == 0x011A2B3Cu && g_opt.badge_focus < 0 && repo_color(&g) == 0x011A2B3Cu);
+        st_opt_click(st_opt_hit(HP_TEXT, OPT_BADGE_BORG, 0));
+        te_set(&g_opt.badge_hex[BADGE_BORG], "#12", 3, 3); // not a colour: kept as it was
+        st_key(SDLK_RETURN, 0);
+        ST_CHECK(A.badge_color[BADGE_BORG] == 0x011A2B3Cu);
+        st_key(SDLK_ESCAPE, 0);
+        st_frames(1);
+        st_opt_click(st_opt_hit(HP_SWATCH, OPT_BADGE_GIT, 0)); // the default again
+        st_frames(1);
+        st_opt_click(st_opt_hit(HP_TEXT, OPT_BADGE_BORG, 0));
+        te_set(&g_opt.badge_hex[BADGE_BORG], "", 0, 0); // empty: the default too
+        st_key(SDLK_RETURN, 0);
+        ST_CHECK(!A.badge_color[BADGE_GIT] && !A.badge_color[BADGE_BORG]);
+        sheet_close();
+        // Folder mode: the folder made once per size and colour (then reused), the mark drawn on it
+        int fid = folder_icon_for_name("repo");
+        SDL_Texture *ft = repo_folder_tex(fid, 64, 0xF2913A);
+        ST_CHECK(ft && repo_folder_tex(fid, 64, 0xF2913A) == ft && repo_folder_tex(fid, 64, 0x4C9BFF) != ft);
     }
     { // own title bar: buttons at the top right, drag areas, resize edges, the strip above the preview
         ST_CHECK(!A.csd); // headless: the system bar unless opted in
@@ -10948,6 +10982,7 @@ static int run_selftest_borg(void) {
     const GitSub *g = st_borg_sub(p, "repo1");
     ST_CHECK(g && g->borg == BORG_V1 && (g = st_borg_sub(p, "repo2")) && g->borg == BORG_V2);
     ST_CHECK(!st_borg_sub(p, "fake") && !st_borg_sub(p, "plain") && !pane_borg_repo(p) && !p->ly.has_snapbar);
+    { GitSub self; ST_CHECK(!pane_self_sub(p, &self)); } // /home itself: a plain folder (its tab too)
     st_shot("borg-pills");
     int pview = p->view;
     p->view = VIEW_GRID;
@@ -11007,6 +11042,11 @@ static int run_selftest_borg(void) {
     do_action(p, ACT_BORG_RAW);
     st_borg_settle();
     ST_CHECK(!strcmp(p->path, BORG_BASE "/home/repo1") && pane_borg_repo(p) == BORG_V1 && p->ly.has_snapbar);
+    { // its tab: the folder as its row in /home shows it (the Borg repository, not a plain folder)
+        GitSub self;
+        const GitSub *sg = pane_self_sub(p, &self);
+        ST_CHECK(sg && sg->borg == BORG_V1 && !sg->mounted);
+    }
     st_shot("borg-raw");
     snapbar_layout(p, &bc, &br, &ba);
     snapbar_click(p, ba.x + 2, ba.y + 2);

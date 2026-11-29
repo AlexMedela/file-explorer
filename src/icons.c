@@ -32,6 +32,7 @@ static int g_icon_theme; // 0..ICON_THEMES-1 built in, then custom themes (icon_
 // Badges on an icon's lower right that a custom theme may draw itself (freedesktop emblem names); there are no
 // built-in SVGs for them: without the theme's own, render.c draws its usual marks.
 enum { BADGE_LINK, BADGE_GIT, BADGE_SHARE, BADGE_BORG, BADGE_COUNT };
+static const char *g_badge_keys[BADGE_COUNT] = {"link", "git", "share", "borg"}; // settings: badge_color_<key>
 static const char *g_badge_names[BADGE_COUNT] = {"emblem-symbolic-link", "emblem-git", "emblem-shared", "emblem-borg"};
 // Alternative emblem names a custom icon theme may use for the Borg badge (none ship "emblem-borg", but some
 // have a mounted/synchronizing emblem that fits a backup repository). Tried in order; the first one found wins.
@@ -752,21 +753,24 @@ static void draw_ui_icon(int ui, f32 x, f32 y, f32 s, Color c) {
 }
 
 // Large icons (grid view) get their own textures so they don't flood the glyph atlas.
-typedef struct { int id, px; SDL_Texture *tex; u64 used; f32 lightness; } BigIcon;
+typedef struct { int id, px; SDL_Texture *tex; u64 used; f32 lightness; bool ink; } BigIcon; // ink: see big_icon_tex_ex
 static BigIcon g_big_icons[96];
 static int g_nbig;
 static u64 g_big_clock;
 
-static SDL_Texture *big_icon_tex(int id, int px) {
+// ink: the artwork's shape only (every pixel white, its alpha kept), to be drawn in one colour (the badges).
+static SDL_Texture *big_icon_tex_ex(int id, int px, bool ink) {
     if (id < 0 || id >= icon_id_limit() || px <= 0 || px > 512) return NULL;
     g_big_clock++;
     for (int i = 0; i < g_nbig; i++)
-        if (g_big_icons[i].id == id && g_big_icons[i].px == px) {
+        if (g_big_icons[i].id == id && g_big_icons[i].px == px && g_big_icons[i].ink == ink) {
             g_big_icons[i].used = g_big_clock;
             return g_big_icons[i].tex;
         }
     u8 *buf = icon_raster(id, px, px);
     if (!buf) return NULL;
+    if (ink)
+        for (int i = 0; i < px * px; i++) buf[i * 4] = buf[i * 4 + 1] = buf[i * 4 + 2] = 255;
     SDL_Texture *tex = SDL_CreateTexture(g_ren, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_STATIC, px, px);
     if (tex) {
         SDL_UpdateTexture(tex, NULL, buf, px * 4);
@@ -785,9 +789,10 @@ static SDL_Texture *big_icon_tex(int id, int px) {
     } else {
         g_nbig++;
     }
-    g_big_icons[k] = (BigIcon){id, px, tex, g_big_clock, lightness};
+    g_big_icons[k] = (BigIcon){id, px, tex, g_big_clock, lightness, ink};
     return tex;
 }
+static SDL_Texture *big_icon_tex(int id, int px) { return big_icon_tex_ex(id, px, false); }
 
 static f32 icon_texture_tint(SDL_Texture *tex) {
     if (!g_icon_surface_bg) return 1.f;
@@ -1074,16 +1079,19 @@ static void icon_themes_readme(const char *dir) {
         "  desktop icon theme, then uses the built-in fallback badge.\n\n"
         "Borg repository folders\n"
         "-----------------------\n"
-        "  folder-backup.svg          Folder icon for Borg/BorgBase/borgfs repositories.\n"
-        "    Used when Options > Appearance > Repository folder icon is set to\n"
-        "    \"Folder\". Otherwise the repository badge is drawn.\n"
+        "  folder-backup.svg          Folder icon for Borg/BorgBase/borgfs repositories\n"
+        "    (folder-git.svg: for Git ones). Used as it is when Options > Badges >\n"
+        "    Repository folder icon is set to \"Folder\"; without it, the folder\n"
+        "    takes the badge's colour with the mark on it. \"Emblem\": the badge.\n"
         "    (folder-backup is also the icon used for folders named backup/bak/etc.)\n\n"
         "  Badge fallback chain (when no folder-backup icon is drawn):\n"
         "    1. backup.svg from the icon theme\n"
         "    2. emblem-borg.svg (or emblem-mounted, emblem-synchronizing,\n"
         "       emblem-shared, emblem-backup, emblem-history)\n"
         "    3. Desktop icon theme emblem\n"
-        "    4. Built-in Lucide rotate-ccw-clock mark (accent-coloured)\n\n"
+        "    4. Built-in Lucide rotate-ccw-clock mark\n"
+        "  Badges are drawn in one colour (Options > Badges; grey by default); a\n"
+        "  badge from this folder keeps its own colours until one is picked.\n\n"
         "Location/folder type icons\n"
         "--------------------------\n"
         "  folder-remote.svg\n"

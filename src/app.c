@@ -723,6 +723,7 @@ static struct {
     bool brand_logo;     // the logo before the name above the sidebar (setting)
     int repo_tag;        // REPO_TAG_*: the repository tag's style (setting)
     int repo_icon;       // REPO_ICON_*: a repository folder wears the icon that matches it (setting)
+    u32 badge_color[BADGE_COUNT]; // per BADGE_*: 0 = the default grey, else 0x01000000 | RGB (setting)
     int brand_name;      // BRAND_*: which name is shown there (setting; hidden: the sidebar starts at the top)
     char brand_text[96]; // the name for BRAND_CUSTOM (setting)
     int tab_style;       // TABS_*: the open tab as a card joining the toolbar, or rounded pills centred in a box (setting)
@@ -4922,7 +4923,7 @@ static void options_open(void);
 static void ipc_handle(char *msg);
 static bool exe_link_replaced(char *link);
 static bool options_is_open(void);
-enum { OC_APPEARANCE, OC_BEHAVIOUR, OC_VIEWS, OC_KEYBOARD, OC_LAYOUTS, OC_ACTIONS, OC_MENUS, OC_INTEGRATION, OC_UPDATES, OC_ADVANCED, OC_COUNT }; // Options pages
+enum { OC_APPEARANCE, OC_BEHAVIOUR, OC_VIEWS, OC_BADGES, OC_KEYBOARD, OC_LAYOUTS, OC_ACTIONS, OC_MENUS, OC_INTEGRATION, OC_UPDATES, OC_ADVANCED, OC_COUNT }; // Options pages
 static void options_open_page(int cat);
 typedef struct {
     char name[64];
@@ -9947,6 +9948,7 @@ static struct GitSubs { // the repositories among a folder's subfolders (branch 
     int n;
     int self_borg; // the folder itself is a Borg repository
     bool self_borg_mounted; // the folder itself is an already-mounted borgfs
+    bool self_git; // the folder itself is a Git repository's top
     u64 used;
 } g_gsubs[GIT_SUBDIRS];
 static int g_gsubs_busy; // jobs in flight
@@ -10154,6 +10156,7 @@ static void git_subs_done(void *arg) {
     d->n = j->nsubs;
     d->self_borg = j->self_borg;
     d->self_borg_mounted = j->self_borg_mounted;
+    d->self_git = j->self_git;
     d->used = now_ns();
     for (int i = 0; i < d->n; i++)
         if (d->v[i].remote[0]) git_remote_web(d->v[i].remote, d->v[i].disp, sizeof d->v[i].disp, NULL, 0);
@@ -10206,6 +10209,16 @@ static int pane_borg_repo(Pane *p) {
     struct GitSubs *d = git_subs_of(p);
     if (!d || d->self_borg_mounted) return 0; // an already-mounted borgfs is a folder, not a repo to mount
     return d->self_borg;
+}
+// The folder a pane shows as a repository - what its row in the folder above carries (a tab's icon draws it the same
+// way) - else NULL. out: the storage.
+static const GitSub *pane_self_sub(Pane *p, GitSub *out) {
+    if (!p->L || p->L->is_search || !gitsub_pane_ok(p)) return NULL;
+    struct GitSubs *d = git_subs_of(p);
+    if (!d) return NULL;
+    *out = (GitSub){0};
+    if (d->self_borg && borg_pane_eligible(p)) { out->borg = d->self_borg; out->mounted = d->self_borg_mounted; return out; }
+    return d->self_git && git_pane_eligible(p) ? out : NULL;
 }
 // The folder a pane shows is an already-mounted borgfs (so its backups are browsable, but we must not mount).
 static bool pane_borg_repo_mounted(Pane *p) {

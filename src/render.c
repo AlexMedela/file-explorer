@@ -137,31 +137,42 @@ static bool draw_icon_id(f32 x, f32 y, f32 s, int id, bool hidden) {
 
 #define BADGE_ART_PX 64 // the artwork is rasterized at this size and scaled down: the same mark at every zoom
 
-// A badge (BADGE_*) on the icon at (x, y), size px: lower right, slot 1 stacked above slot 0. The artwork is the
-// custom icon theme's emblem, the desktop icon theme's, or the app's own.
+// The colour a badge is drawn in (Options > Badges): the one picked, else the default grey.
+static u32 badge_color(int badge) { return A.badge_color[badge] ? A.badge_color[badge] & 0xFFFFFF : COL_TEXT_DIM; }
+
+#define BADGE_BOTTOM 0.9f // where a badge's bottom sits, of the icon's size: on the folder's lower edge (the icon box
+                          // ends below the folder drawn in it, so badges on the box's edge looked low)
+
+// A badge (BADGE_*) on the icon at (x, y), size px: at the lower right; slot 1 sits left of slot 0, slot 2 left of
+// that, at least 7 px. Drawn in one colour (badge_color), with a thin ring of the background. The artwork is the custom icon theme's emblem (its own colours, unless one is picked), the desktop
+// icon theme's, or the app's own.
 static bool draw_badge(f32 x, f32 y, f32 size, int badge, int slot, bool hidden) {
     int id = badge_art_id(badge);
-    f32 b = roundf(MAX(S(6), size * 0.32f));
+    f32 b = roundf(MAX(S(7), size * 0.32f));
     int px = MAX(8, (int)b);
-    f32 bx = roundf(x + size - b), by = roundf(y + size - b * (1 + slot));
+    f32 bx = roundf(x + size - b * (1 + slot)), by = roundf(y + size * BADGE_BOTTOM - b);
+    CustomIconTheme *ct = icon_custom();
+    bool ink = !(ct && ct->badge[badge]) || A.badge_color[badge];
     // Rasterize at the target size: scaling a small Lucide stroke makes thin lines look uneven.
-    SDL_Texture *t = big_icon_tex(id, px);
-    if (!t) { px = BADGE_ART_PX; t = big_icon_tex(id, px); }
+    SDL_Texture *t = big_icon_tex_ex(id, px, ink);
+    if (!t) { px = BADGE_ART_PX; t = big_icon_tex_ex(id, px, ink); }
     if (!t) return draw_icon_id(bx, by, b, id, hidden);
     draw_flush();
-    SDL_FRect dst = {bx, by, b, b};
     SDL_SetTextureAlphaMod(t, (u8)(255.f * g_alpha * (hidden ? 0.55f : 1.f)));
-    CustomIconTheme *ct = icon_custom();
-    bool custom = ct && ct->badge[badge];
-    if (badge == BADGE_BORG && !custom) {
-        u32 bc = theme_is_light(&T) ? rgb_mix(COL_ACCENT, 0x000000, 0.28f) : rgb_mix(COL_ACCENT, 0xFFFFFF, 0.18f);
-        Color c = C(bc);
+    if (ink) {
+        // a thin ring of the background round the shape (its four sides: a full one swallows a small mark), so the
+        // mark reads on any folder colour
+        Color r = C(g_icon_surface_bg ? g_icon_surface_bg : COL_BG), c = C(badge_color(badge));
+        SDL_SetTextureColorMod(t, (u8)(255 * r.r), (u8)(255 * r.g), (u8)(255 * r.b));
+        f32 o = MAX(1.f, roundf(S(1)));
+        static const int ring[4][2] = {{-1, 0}, {1, 0}, {0, -1}, {0, 1}};
+        for (int k = 0; k < 4; k++) SDL_RenderTexture(A.ren, t, NULL, &(SDL_FRect){bx + ring[k][0] * o, by + ring[k][1] * o, b, b});
         SDL_SetTextureColorMod(t, (u8)(255 * c.r), (u8)(255 * c.g), (u8)(255 * c.b));
     } else {
         f32 tint = icon_texture_tint(t);
         SDL_SetTextureColorMod(t, (u8)(255 * tint), (u8)(255 * tint), (u8)(255 * tint));
     }
-    SDL_RenderTexture(A.ren, t, NULL, &dst);
+    SDL_RenderTexture(A.ren, t, NULL, &(SDL_FRect){bx, by, b, b});
     SDL_SetTextureColorMod(t, 255, 255, 255);
     SDL_SetTextureAlphaMod(t, 255);
     return true;
@@ -207,7 +218,7 @@ static int entry_badges(bool dir, bool link, const GitSub *g, const char *path, 
     return n;
 }
 
-// The badges on a row's icon: a shared folder, a symlink, a repository - stacked upward on the icon's right edge.
+// The badges on a row's icon: a shared folder, a symlink, a repository - side by side from the lower right corner.
 static void draw_entry_badges(Pane *p, const Entry *e, f32 x, f32 y, f32 size, bool hidden, bool share_icon, bool repo_icon) {
     char path[PATH_MAX];
     const char *pp = NULL;
@@ -219,12 +230,76 @@ static void draw_entry_badges(Pane *p, const Entry *e, f32 x, f32 y, f32 size, b
 // The folder icon that matches a repository: Git, or the archive of a Borg backup.
 static int repo_folder_icon(const GitSub *g) { return g ? icon_find(g->borg ? "folder-backup" : "folder-git") : -1; }
 
-// A repository folder may wear the icon that matches it.
-static bool draw_repo_dir_icon(Pane *p, const Entry *e, f32 x, f32 y, f32 s, bool hidden) {
-    if (A.repo_icon != REPO_ICON_MATCH) return false;
-    const GitSub *g = git_entry_sub(p, e);
+// The repository folder (Options > Badges > Repository folder icon: Folder), made once per size and colour the way
+// themed folders are (Breeze, Yaru): the theme's folder shape, flat, in the badge's colour, its back (down to where
+// the front starts) a shade darker.
+typedef struct { int folder, px; u32 col; SDL_Texture *tex; u64 used; } RepoFolderTex;
+static RepoFolderTex g_repo_folder_tex[16];
+static u64 g_repo_folder_clock;
+
+static SDL_Texture *repo_folder_tex(int folder, int px, u32 col) {
+    RepoFolderTex *slot = &g_repo_folder_tex[0];
+    g_repo_folder_clock++;
+    for (int i = 0; i < (int)ARRAY_COUNT(g_repo_folder_tex); i++) {
+        RepoFolderTex *r = &g_repo_folder_tex[i];
+        if (r->tex && r->folder == folder && r->px == px && r->col == col) { r->used = g_repo_folder_clock; return r->tex; }
+        if (!r->tex || r->used < slot->used) slot = r;
+    }
+    u8 *f = icon_raster(folder, px, px);
+    if (!f) return NULL;
+    u32 back = rgb_mix(col, 0x000000, 0.22f);
+    for (int y = 0; y < px; y++)
+        for (int x = 0; x < px; x++) {
+            u8 *o = f + ((size_t)y * px + x) * 4;
+            u32 c = y < px / 3 ? back : col;
+            o[0] = (u8)(c >> 16), o[1] = (u8)(c >> 8), o[2] = (u8)c; // (alpha: the folder's own)
+        }
+    SDL_Texture *t = SDL_CreateTexture(A.ren, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_STATIC, px, px);
+    if (t) {
+        SDL_UpdateTexture(t, NULL, f, px * 4);
+        SDL_SetTextureBlendMode(t, SDL_BLENDMODE_BLEND);
+        SDL_SetTextureScaleMode(t, SDL_SCALEMODE_LINEAR);
+    }
+    free(f);
+    if (!t) return NULL;
+    if (slot->tex) SDL_DestroyTexture(slot->tex);
+    *slot = (RepoFolderTex){folder, px, col, t, g_repo_folder_clock};
+    return t;
+}
+
+// A repository folder's own look (Options > Badges > Repository folder icon: Folder): repo_folder_tex, with the
+// repository's mark (the Git logo, Borg's clock) on its front in a lighter tint of the same colour; below 24 px the
+// coloured folder alone (the mark would be a few pixels). A custom icon theme's own folder-git / folder-backup is drawn
+// as it is. name: the folder's (its icon set's folder for that name). False when it's not drawn that way.
+static bool draw_repo_folder(f32 x, f32 y, f32 s, const GitSub *g, const char *name, bool hidden) {
+    if (A.repo_icon != REPO_ICON_MATCH || !g) return false;
     int id = repo_folder_icon(g);
-    return id >= 0 && icon_has_art(id) && draw_icon_id(x, y, s, id, hidden);
+    CustomIconTheme *ct = icon_custom();
+    if (id >= 0 && id < ICON_COUNT && ct && ct->svg[id]) return draw_icon_id(x, y, s, id, hidden);
+    int badge = g->borg ? BADGE_BORG : BADGE_GIT;
+    u32 col = badge_color(badge);
+    SDL_Texture *t = repo_folder_tex(folder_icon_for_name(name), (int)roundf(s), col);
+    if (!t) return false;
+    draw_flush();
+    SDL_SetTextureAlphaMod(t, (u8)(255.f * g_alpha * (hidden ? 0.55f : 1.f)));
+    SDL_RenderTexture(A.ren, t, NULL, &(SDL_FRect){roundf(x), roundf(y), roundf(s), roundf(s)});
+    SDL_SetTextureAlphaMod(t, 255);
+    if (s < S(24)) return true;
+    f32 m = roundf(s * 0.42f); // the mark: centred on the front
+    SDL_Texture *mt = big_icon_tex_ex(badge_art_id(badge), MAX(8, (int)m), true);
+    if (mt) {
+        Color c = C(rgb_mix(col, 0xFFFFFF, 0.6f));
+        SDL_SetTextureColorMod(mt, (u8)(255 * c.r), (u8)(255 * c.g), (u8)(255 * c.b));
+        SDL_SetTextureAlphaMod(mt, (u8)(255.f * g_alpha * (hidden ? 0.55f : 1.f)));
+        SDL_RenderTexture(A.ren, mt, NULL, &(SDL_FRect){roundf(x + (s - m) * 0.5f), roundf(y + s * 0.585f - m * 0.5f), m, m});
+        SDL_SetTextureColorMod(mt, 255, 255, 255);
+        SDL_SetTextureAlphaMod(mt, 255);
+    }
+    return true;
+}
+
+static bool draw_repo_dir_icon(Pane *p, const Entry *e, f32 x, f32 y, f32 s, bool hidden) {
+    return draw_repo_folder(x, y, s, git_entry_sub(p, e), rel_base(e->name), hidden);
 }
 
 // A folder: the icon set's folder icon for this name (falls back to the built-in folder).
@@ -351,6 +426,24 @@ static bool path_under(const char *path, const char *root) {
     return l && !strncmp(path, root, l) && (path[l] == 0 || path[l] == '/');
 }
 
+// A tab on a repository or a shared folder: the folder as its row in the folder above shows it (the repository's
+// folder, the share's icon, the badges). False for any other folder.
+static bool draw_tab_folder(f32 x, f32 y, f32 s, Pane *p) {
+    GitSub gs;
+    const GitSub *g = pane_self_sub(p, &gs);
+    bool share = folder_is_share(p->path);
+    if (!g && !share) return false;
+    bool share_icon = false, repo_icon = draw_repo_folder(x, y, s, g, path_basename(p->path), false);
+    if (!repo_icon) {
+        int id = share ? share_folder_icon() : -1;
+        if (id >= 0 && draw_icon_id(x, y, s, id, false)) share_icon = true;
+        else draw_path_icon(x, y, s, p->path);
+    }
+    int b[3], n = entry_badges(true, false, g, p->path, share_icon, repo_icon, b);
+    for (int k = 0; k < n; k++) draw_badge(x, y, s, b[k], k, false);
+    return true;
+}
+
 // A tab's icon: what it shows (disk usage, snapshots), else where it is - inside a network share, a cloud remote, a
 // phone or a backup, at any depth (a tab deep inside one still says so) - else the folder's own icon.
 static void draw_tab_icon(f32 x, f32 y, f32 s, const Pane *p) {
@@ -374,6 +467,7 @@ static void draw_tab_icon(f32 x, f32 y, f32 s, const Pane *p) {
             int i = borg_saved_of_mount(k);
             if (draw_net_icon(x, y, s, i >= 0 && A.borgs[i].icon[0] ? A.borgs[i].icon : BORG_ICON_DEFAULT, 1.f)) return;
         }
+    if (draw_tab_folder(x, y, s, (Pane *)p)) return;
     draw_path_icon(x, y, s, path);
 }
 
@@ -679,14 +773,14 @@ static void draw_tab_drop(void) {
 }
 
 // Git branch glyph (ICON_BRANCH, an SVG tinted with ic): left edge x, centred on cy, about S(12) wide.
-static void draw_branch_icon(f32 x, f32 cy, Color ic) {
-    int px = (int)roundf(S(14));
+static void draw_branch_icon_px(f32 x, f32 cy, int px, Color ic) {
     Glyph *g = icon_glyph(ICON_BRANCH, px);
     if (!g) return;
     f32 margin = floorf((f32)px * (1.f - 577.f / 677.f) * 0.5f); // the square raster is wider than the glyph
     f32 t = icon_glyph_tint(ICON_BRANCH, px);
     draw_glyph(g, roundf(x - margin), roundf(cy - (f32)px * 0.5f), (Color){ic.r * t, ic.g * t, ic.b * t, ic.a});
 }
+static void draw_branch_icon(f32 x, f32 cy, Color ic) { draw_branch_icon_px(x, cy, (int)roundf(S(14)), ic); }
 
 // Path as text (Options): the whole path, its start cut off ("\xE2\x80\xA6/deep/folder") when it doesn't fit; the
 // branch chip keeps the right end.
@@ -1605,8 +1699,8 @@ static const char *repo_pill_text(const GitSub *g) {
     return g->branch[0] ? g->branch : "no commits";
 }
 
-// The tag's colour: a Git repository wears the Git orange, a Borg backup the blue.
-static u32 repo_color(const GitSub *g) { return g && g->borg ? 0x4C9BFFu : 0xE64A19u; }
+// The tag's colour: its badge's, once one is picked in Options > Badges (0: the plain grey chip).
+static u32 repo_color(const GitSub *g) { return A.badge_color[g && g->borg ? BADGE_BORG : BADGE_GIT]; }
 
 static f32 repo_pill_w(const GitSub *g) {
     if (A.repo_tag == REPO_TAG_HIDDEN) return 0;
@@ -1623,16 +1717,16 @@ static void draw_repo_pill(const GitSub *g, f32 x, f32 y, f32 h, f32 maxw, bool 
     if (!pw || pw < S(24)) return;
     x = roundf(x);
     f32 py = roundf(y + (h - ph) * 0.5f);
-    u32 rc = repo_color(g);
-    draw_rrect(x, py, pw, ph, ph * 0.5f, bright ? CA(COL_SEL_TEXT, 0.18f) : CA(rc, 0.18f)); // the repository's own colour
-    Color ic = bright ? C(COL_SEL_DIM) : C(rc);
+    u32 rc = repo_color(g); // (0: the grey chip)
+    draw_rrect(x, py, pw, ph, ph * 0.5f, bright ? CA(COL_SEL_TEXT, 0.18f) : rc ? CA(rc & 0xFFFFFF, 0.18f) : C(COL_CHIP));
+    Color ic = bright ? C(COL_SEL_DIM) : rc ? C(rc & 0xFFFFFF) : C(COL_TEXT_DIM);
     if (g->borg) {
         f32 is = roundf(S(12));
         draw_ui_icon(UI_ROTATE_CCW_CLOCK, x + S(7), roundf(py + (ph - is) * 0.5f), is, ic);
-    } else draw_branch_icon(x + S(6), py + ph * 0.5f, ic);
+    } else draw_branch_icon_px(x + S(7), py + ph * 0.5f, (int)roundf(S(11)), ic); // (the text's height, as Borg's clock)
     if (A.repo_tag == REPO_TAG_ICON) return; // the mark alone
     f32 tx = x + S(23);
-    draw_text_fit(fs, tx, text_y(fs, py, ph), x + pw - S(8) - tx, b, (int)strlen(b), bright ? C(COL_SEL_TEXT) : C(COL_TEXT), 0);
+    draw_text_fit(fs, tx, text_y(fs, py, ph), x + pw - S(8) - tx, b, (int)strlen(b), bright ? C(COL_SEL_TEXT) : rc ? C(COL_TEXT) : C(COL_TEXT2), 0);
     f32 rx = x + pw + S(8);
     if (g->disp[0] && x + maxw - rx > S(40))
         draw_text_fit(fs, rx, text_y(fs, y, h), x + maxw - rx, g->disp, (int)strlen(g->disp), bright ? C(COL_SEL_DIM) : C(COL_TEXT_FAINT), 0);

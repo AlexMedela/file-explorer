@@ -1,8 +1,8 @@
 // options.c - Options window (Ctrl+,): every setting in one searchable sheet (included from ui_tools.c)
 
-static const char *g_opt_cats[OC_COUNT] = {"Appearance", "Behaviour", "Views", "Keyboard", "Layouts", "Actions", "Context menus", "Integration", "Updates", "Advanced"};
+static const char *g_opt_cats[OC_COUNT] = {"Appearance", "Behaviour", "Views", "Badges", "Keyboard", "Layouts", "Actions", "Context menus", "Integration", "Updates", "Advanced"};
 
-enum { OK_BOOL, OK_CHOICE, OK_INT, OK_ACCENT, OK_BUTTON, OK_TEXT };
+enum { OK_BOOL, OK_CHOICE, OK_INT, OK_ACCENT, OK_BUTTON, OK_TEXT, OK_BADGE };
 
 enum {
     OPT_THEME, OPT_THEME_LIGHT, OPT_THEME_DARK, OPT_ACCENT, OPT_ACCENT_DESKTOP, OPT_SCROLL_COLOR, OPT_ICON_THEME, OPT_APP_ICON, OPT_TITLE_ICON, OPT_FONT, OPT_FONT_SIZE, OPT_ROW_SPACING, OPT_ZOOM, OPT_DIM_INACTIVE,
@@ -11,7 +11,7 @@ enum {
     OPT_HIDDEN, OPT_FOLDER_SIZES, OPT_GIT_STATUS, OPT_SEARCH_SUB, OPT_RESTORE, OPT_PREVIEW, OPT_SINGLE_CLICK, OPT_DBLCLICK_UP, OPT_DROP_ASK, OPT_TRANSFERS, OPT_VERIFY, OPT_EXEC_OPEN, OPT_KEYS_RESET, OPT_SINGLE_INSTANCE, OPT_AUTOSTART, OPT_TRAY, OPT_HIDE_SINGLE_TAB,
     OPT_DEF_VIEW, OPT_VIEW_PER_FOLDER, OPT_DEF_SORT, OPT_SORT_DESC, OPT_FOLDERS_FIRST, OPT_DEF_GROUP,
     OPT_RENDERER, OPT_SETTINGS_FILE, OPT_REINDEX, OPT_TAB_STYLE, OPT_TITLE_BAR, OPT_WINDOW_BUTTONS, OPT_ROUND_CORNERS, OPT_REPO_TAG, OPT_REPO_ICON, OPT_IG_DEFAULT_FM, OPT_IG_FM1, OPT_IG_PICKER, OPT_IG_UPDATES, OPT_TERMINAL_PATH,
-    OPT_UPD_NOW, OPT_UPD_HOW, OPT_UPD_NOTES, OPT_UPD_AUTO,
+    OPT_UPD_NOW, OPT_UPD_HOW, OPT_UPD_NOTES, OPT_UPD_AUTO, OPT_BADGE_GIT, OPT_BADGE_BORG, OPT_BADGE_SHARE, OPT_BADGE_LINK,
 };
 
 typedef struct {
@@ -42,8 +42,12 @@ static const OptDef g_opts[] = {
     {OC_APPEARANCE, OK_CHOICE, OPT_TITLE_BAR, "Title bar", "Window buttons and dragging: the desktop's own title bar (System), or Explorer's own on every desktop (Default)"},
     {OC_APPEARANCE, OK_BOOL, OPT_WINDOW_BUTTONS, "Window buttons", "Minimise, maximise and close at the top right of Explorer's own title bar; without them, the desktop's keys close it"},
     {OC_APPEARANCE, OK_BOOL, OPT_ROUND_CORNERS, "Rounded corners", "Round the window's corners with a drop shadow"},
-    {OC_APPEARANCE, OK_CHOICE, OPT_REPO_TAG, "Repository tag", "The tag on a repository folder: its branch, its icon alone, or none"},
-    {OC_APPEARANCE, OK_CHOICE, OPT_REPO_ICON, "Repository folder icon", "Emblem: the repository badge on the folder's own icon. Folder: the matching folder icon (Git, Borg)"},
+    {OC_BADGES, OK_BADGE, OPT_BADGE_GIT, "Git", "Git repository folders, and their tag (a swatch, or #RRGGBB / #RGB then Enter; empty: grey)"},
+    {OC_BADGES, OK_BADGE, OPT_BADGE_BORG, "Borg", "Borg backup repositories, and their tag (a swatch, or #RRGGBB / #RGB then Enter; empty: grey)"},
+    {OC_BADGES, OK_BADGE, OPT_BADGE_SHARE, "Shared folder", "Folders shared over the network, mounted from a server, or a cloud's (Samba, NFS, WebDAV, rclone)"},
+    {OC_BADGES, OK_BADGE, OPT_BADGE_LINK, "Symbolic link", "Links to files and folders"},
+    {OC_BADGES, OK_CHOICE, OPT_REPO_TAG, "Repository tag", "The tag on a repository folder: its branch, its icon alone, or none"},
+    {OC_BADGES, OK_CHOICE, OPT_REPO_ICON, "Repository folder icon", "Emblem: the badge at the folder's corner. Folder: the folder in the badge's colour, the Git or Borg mark on it"},
     {OC_APPEARANCE, OK_CHOICE, OPT_BRAND_NAME, "Name above the sidebar", "Explorer, this computer's name, your own text, or none (the sidebar then starts at the top)"},
     {OC_APPEARANCE, OK_BOOL, OPT_BRAND_LOGO, "Logo", "Show the icon before the name above the sidebar; off hides a custom title bar icon too"},
     {OC_APPEARANCE, OK_INT, OPT_SIDEBAR_ICON_SIZE, "Sidebar icon size", "Size of icons in the sidebar places list (16-32 px); useful for icon themes with small/large variants"},
@@ -111,7 +115,7 @@ static const OptDef g_opts[] = {
 static const struct { int id; const char *title; } g_opt_sections[] = {
     {OPT_THEME, "Theme"}, {OPT_FONT, "Text"}, {OPT_DIM_INACTIVE, "Display"}, {OPT_UNIFIED, "Surfaces"}, {OPT_TERM_LOOK, "Terminal"}, {OPT_THEME_NEW, "Custom themes"},
     {OPT_HIDDEN, "Files and folders"}, {OPT_RESTORE, "Startup"}, {OPT_SINGLE_CLICK, "Mouse"}, {OPT_TRANSFERS, "Copying and moving"}, {OPT_EXEC_OPEN, "Programs"},
-    {OPT_KEYS_RESET, "Shortcuts"}, {OPT_DEF_VIEW, "New folders"}, {OPT_RENDERER, "Rendering"}, {OPT_SETTINGS_FILE, "Maintenance"},
+    {OPT_KEYS_RESET, "Shortcuts"}, {OPT_BADGE_GIT, "Badge colours"}, {OPT_REPO_TAG, "Repositories"}, {OPT_DEF_VIEW, "New folders"}, {OPT_RENDERER, "Rendering"}, {OPT_SETTINGS_FILE, "Maintenance"},
     {OPT_IG_DEFAULT_FM, "Desktop roles (yours to give: installing never takes them)"}, {OPT_TERMINAL_PATH, "External terminal"},
     {OPT_UPD_NOW, "Version"}, {OPT_IG_UPDATES, "Automatic updates"},
 };
@@ -213,6 +217,8 @@ static struct {
     // the scrollbar colour (OK_TEXT, applied with Enter or Apply)
     TextEdit scroll_color;
     bool scroll_focus;
+    TextEdit badge_hex[BADGE_COUNT]; // Options > Badges: a colour typed for each badge
+    int badge_focus;    // the badge field with the keyboard (-1: none)
     // actions page: the list, or (act_edit >= 0: an index in g_ua, UA_MAX for a new one) the editor
     int act_edit;
     bool act_new;
@@ -623,6 +629,40 @@ static void opt_int_fmt(int id, char *buf, size_t cap) {
     else snprintf(buf, cap, "%d px", opt_int_get(id));
 }
 
+#define GIT_ORANGE 0xF05032 // Git's own colour (git-scm.com): the badges' orange
+
+// A badge row's swatch colour: 0 the default grey, 1.. the accent presets (their orange is Git's).
+static u32 opt_badge_swatch(int i) {
+    if (i == 0) return COL_TEXT_DIM;
+    return !strcmp(g_accents[i - 1].name, "Orange") ? GIT_ORANGE : g_accents[i - 1].rgb;
+}
+
+// Options > Badges: the badge (BADGE_*) a row sets, -1 for any other row.
+static int opt_badge_of(int id) {
+    return id == OPT_BADGE_GIT ? BADGE_GIT : id == OPT_BADGE_BORG ? BADGE_BORG : id == OPT_BADGE_SHARE ? BADGE_SHARE : id == OPT_BADGE_LINK ? BADGE_LINK : -1;
+}
+
+// A badge's field shows its colour as saved (empty: the default grey).
+static void opt_badge_show(int b) {
+    char buf[16] = "";
+    if (A.badge_color[b]) snprintf(buf, sizeof buf, "#%06X", A.badge_color[b] & 0xFFFFFF);
+    te_set(&g_opt.badge_hex[b], buf, (int)strlen(buf), (int)strlen(buf));
+}
+
+static void opt_badge_set(int b, u32 c) {
+    A.badge_color[b] = c;
+    A.settings_dirty = true;
+    opt_badge_show(b);
+}
+
+// Enter in a badge's field: what's typed (empty: the default grey).
+static void opt_badge_apply(int b) {
+    u32 c;
+    if (!scroll_color_parse(g_opt.badge_hex[b].buf, &c)) { toast("Badge colour: #RRGGBB or #RGB (empty: the default grey)"); return; }
+    opt_badge_set(b, c);
+    g_opt.badge_focus = -1;
+}
+
 static bool opt_scroll_color_auto(void) { return g_scroll_custom == 0; }
 
 // Scrollbar colour: Enter or Apply takes what's typed (empty: Auto); the field then shows it as saved.
@@ -861,6 +901,8 @@ static void options_open(void) {
     char sc[16] = "";
     if (g_scroll_custom) snprintf(sc, sizeof sc, "#%06X", g_scroll_custom & 0xFFFFFF);
     te_set(&g_opt.scroll_color, sc, (int)strlen(sc), (int)strlen(sc));
+    for (int b = 0; b < BADGE_COUNT; b++) opt_badge_show(b);
+    g_opt.badge_focus = -1;
     te_set(&g_opt.app_icon, g_app_icon_path, (int)strlen(g_app_icon_path), (int)strlen(g_app_icon_path));
     te_set(&g_opt.title_icon, g_title_icon_path, (int)strlen(g_title_icon_path), (int)strlen(g_title_icon_path));
     te_set(&g_opt.terminal_path, g_external_terminal, (int)strlen(g_external_terminal), (int)strlen(g_external_terminal));
@@ -1106,6 +1148,29 @@ static void opt_draw_control(const OptDef *o, f32 x, f32 cy, f32 w) {
                 draw_text(fs, x0 - tw - S(12), text_y(fs, y, ch), buf, (int)strlen(buf), C(COL_TEXT_DIM));
             }
         }
+        break;
+    }
+    case OK_BADGE: { // the default grey, the accent palette (with Git's orange), and a field for any colour
+        int b = opt_badge_of(o->id);
+        f32 sz = roundf(S(18)), gap = roundf(S(6)), fw = roundf(S(86));
+        int n = 1 + ACCENT_COUNT;
+        f32 x0 = x + w - (sz + gap) * (f32)n + gap;
+        u32 cur = A.badge_color[b];
+        for (int i = 0; i < n; i++) {
+            Rect r = {x0 + (sz + gap) * (f32)i, roundf(cy - sz * 0.5f), sz, sz};
+            u32 col = opt_badge_swatch(i);
+            bool on = i == 0 ? !cur : cur == (0x01000000u | col);
+            if (opt_hover(r) || on)
+                draw_rrect_outline(r.x - S(3), r.y - S(3), sz + S(6), sz + S(6), (sz + S(6)) * 0.5f, MAX(1.f, S(1.5f)),
+                                   C(on ? COL_TEXT : COL_TEXT_FAINT));
+            draw_rrect(r.x, r.y, sz, sz, sz * 0.5f, C(col));
+            if (i == 0) // the default (not a preset): small dot, as on the accent row
+                draw_rrect(r.x + sz * 0.35f, r.y + sz * 0.35f, sz * 0.3f, sz * 0.3f, sz * 0.15f, C(COL_POPUP));
+            opt_hit(r, HP_SWATCH, o->id, i);
+        }
+        Rect r = {x0 - S(14) - fw, y, fw, ch};
+        sheet_field(r, &g_opt.badge_hex[b], g_opt.badge_focus == b, "#RRGGBB");
+        opt_hit(r, HP_TEXT, o->id, 0);
         break;
     }
     case OK_BUTTON: {
@@ -1867,7 +1932,7 @@ static void options_draw(void) {
     // search field
     f32 sw = MIN(roundf(S(300)), w * 0.45f), sh = roundf(S(30));
     Rect sr = {cr.x - S(10) - sw, r.y + pad - S(6), sw, sh};
-    bool sfocus = g_opt.search_focus && g_opt.drop_opt < 0 && !g_opt.lname_focus && !g_opt.brand_focus && !g_opt.scroll_focus && g_opt.act_focus < 0 && !g_opt.app_icon_focus && !g_opt.title_icon_focus && !g_opt.terminal_path_focus;
+    bool sfocus = g_opt.search_focus && g_opt.drop_opt < 0 && !g_opt.lname_focus && !g_opt.brand_focus && !g_opt.scroll_focus && g_opt.act_focus < 0 && !g_opt.app_icon_focus && !g_opt.title_icon_focus && !g_opt.terminal_path_focus && g_opt.badge_focus < 0;
     sheet_field(sr, &g_opt.search, sfocus, "Search settings");
     opt_hit(sr, HP_SEARCH, -1, 0);
     // nav (same active style as the sidebar: accent-tinted row with a full-height accent edge)
@@ -2027,10 +2092,12 @@ static void options_draw(void) {
 static bool options_text_focus(TextEdit *edit, bool focused) {
     if (g_opt.rec_def >= 0) return false; // the click ends recording a shortcut first (options_click)
     if (g_opt.drop_opt >= 0) return edit == &g_opt.drop_filter;
-    int act = -1;
+    int act = -1, badge = -1;
     for (int k = 0; k < 5; k++)
         if (edit == &g_opt.act_te[k]) act = k;
-    if (edit != &g_opt.search && edit != &g_opt.lname && edit != &g_opt.brand && edit != &g_opt.scroll_color && edit != &g_opt.app_icon &&
+    for (int b = 0; b < BADGE_COUNT; b++)
+        if (edit == &g_opt.badge_hex[b]) badge = b;
+    if (badge < 0 && edit != &g_opt.search && edit != &g_opt.lname && edit != &g_opt.brand && edit != &g_opt.scroll_color && edit != &g_opt.app_icon &&
         edit != &g_opt.title_icon && edit != &g_opt.terminal_path && act < 0)
         return focused;
     g_opt.search_focus = edit == &g_opt.search;
@@ -2041,6 +2108,7 @@ static bool options_text_focus(TextEdit *edit, bool focused) {
     g_opt.title_icon_focus = edit == &g_opt.title_icon;
     g_opt.terminal_path_focus = edit == &g_opt.terminal_path;
     g_opt.act_focus = act;
+    g_opt.badge_focus = badge;
     return true;
 }
 
@@ -2069,7 +2137,7 @@ static void options_click(f32 x, f32 y, int clicks) {
     }
     if (!in_rect(g_sheet.r, x, y)) { sheet_close(); return; }
     if (sheet_scrollbar_press(x, y)) return;
-    g_opt.act_focus = -1;
+    g_opt.act_focus = g_opt.badge_focus = -1;
     g_opt.search_focus = g_opt.lname_focus = g_opt.brand_focus = g_opt.scroll_focus = g_opt.app_icon_focus = g_opt.title_icon_focus = g_opt.terminal_path_focus = false; // a click elsewhere drops the keyboard (typing a letter still searches)
     for (int k = g_opt.nhits - 1; k >= 0; k--) {
         OptHit *hp = &g_opt.hits[k];
@@ -2090,6 +2158,10 @@ static void options_click(f32 x, f32 y, int clicks) {
         case HP_MINUS: opt_int_step(hp->opt, -1); return;
         case HP_PLUS: opt_int_step(hp->opt, +1); return;
         case HP_SWATCH:
+            if (opt_badge_of(hp->opt) >= 0) { // a badge colour: the default grey or a preset
+                opt_badge_set(opt_badge_of(hp->opt), hp->arg == 0 ? 0 : 0x01000000u | opt_badge_swatch(hp->arg));
+                return;
+            }
             g_accent_desktop = false;
             g_accent_custom = hp->arg == 0 ? 0 : 0x01000000u | g_accents[hp->arg - 1].rgb;
             theme_apply();
@@ -2102,7 +2174,8 @@ static void options_click(f32 x, f32 y, int clicks) {
             return;
         case HP_LNAME: g_opt.lname_focus = true; return;
         case HP_TEXT:
-            if (hp->opt == OPT_TERMINAL_PATH) g_opt.terminal_path_focus = true;
+            if (opt_badge_of(hp->opt) >= 0) g_opt.badge_focus = opt_badge_of(hp->opt);
+            else if (hp->opt == OPT_TERMINAL_PATH) g_opt.terminal_path_focus = true;
             else if (hp->arg == 3) g_opt.title_icon_focus = true;
             else if (hp->arg == 2) g_opt.app_icon_focus = true;
             else if (hp->arg) g_opt.scroll_focus = true;
@@ -2197,6 +2270,12 @@ static void options_key(SDL_Keycode k, SDL_Keymod mod) {
         else if (te_key(&g_opt.brand, k, mod)) opt_brand_sync();
         return;
     }
+    if (g_opt.badge_focus >= 0 && g_opt.drop_opt < 0) {
+        if (k == SDLK_RETURN || k == SDLK_KP_ENTER) opt_badge_apply(g_opt.badge_focus);
+        else if (k == SDLK_ESCAPE) g_opt.badge_focus = -1;
+        else te_key(&g_opt.badge_hex[g_opt.badge_focus], k, mod);
+        return;
+    }
     if (g_opt.scroll_focus && g_opt.drop_opt < 0) {
         if (k == SDLK_RETURN || k == SDLK_KP_ENTER) opt_scroll_color_apply();
         else if (k == SDLK_ESCAPE) g_opt.scroll_focus = false;
@@ -2271,6 +2350,7 @@ static void options_text(const char *text) {
     if (g_opt.lname_focus && g_opt.drop_opt < 0) { te_insert(&g_opt.lname, text); return; }
     if (g_opt.act_focus >= 0 && g_opt.drop_opt < 0) { te_insert(&g_opt.act_te[g_opt.act_focus], text); return; }
     if (g_opt.scroll_focus && g_opt.drop_opt < 0) { te_insert(&g_opt.scroll_color, text); return; }
+    if (g_opt.badge_focus >= 0 && g_opt.drop_opt < 0) { te_insert(&g_opt.badge_hex[g_opt.badge_focus], text); return; }
     if (g_opt.app_icon_focus && g_opt.drop_opt < 0) { te_insert(&g_opt.app_icon, text); return; }
     if (g_opt.title_icon_focus && g_opt.drop_opt < 0) { te_insert(&g_opt.title_icon, text); return; }
     if (g_opt.terminal_path_focus && g_opt.drop_opt < 0) { te_insert(&g_opt.terminal_path, text); return; }

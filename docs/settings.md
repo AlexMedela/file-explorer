@@ -64,10 +64,19 @@ desktops that close and tile windows from the keyboard; the tab strip then runs 
 `brand_name=app|host|custom|hidden` (Options -> Appearance -> Name above the sidebar) shows Explorer, this computer's
 name, your own `brand_text=` (typed under it in Options), or nothing: the sidebar then starts at the top.
 `brand_logo=0` (Options -> Appearance -> Logo) shows that name without the logo.
-`repo_tag=full|icon|hidden` (Options -> Appearance -> Repository tag) styles the tag on a repository folder: its
-branch, its mark alone, or none (the name then takes the room). `repo_icon=keep|match` (Options -> Appearance ->
-Repository folder icon) lets a repository folder keep its own icon or wear the one that matches it (the Git folder,
-the archive of a Borg backup).
+`sidebar_icon_size=16` (Options -> Appearance -> Sidebar icon size, 16-32 px) sizes the icons of the sidebar's places.
+
+**Badges** (Options -> Badges): a folder's icon carries small marks at its lower right, side by side: a shared folder
+(Samba, NFS, WebDAV, a mounted server, a cloud), a symbolic link, a Git or Borg repository. They're grey by default;
+`badge_color_git=`, `badge_color_borg=`, `badge_color_share=`, `badge_color_link=` take `#RRGGBB` (a swatch, or typed
+then Enter; empty is the grey). The repository's colour tints its tag too (a grey chip otherwise). A custom icon theme's
+own badge artwork keeps its colours until one is picked.
+`repo_tag=full|icon|hidden` (Options -> Badges -> Repository tag) styles the tag on a repository folder: its
+branch, its mark alone, or none (the name then takes the room). `repo_icon=keep|match` (Options -> Badges ->
+Repository folder icon: Emblem / Folder) puts the Git / Borg mark on the folder's corner as a badge, or gives the
+folder the badge's colour with the mark on its front in a lighter tint (below 24 px: the coloured folder alone).
+A tab on a repository or a shared folder shows its icon the same way. A custom icon theme's
+own `folder-git.svg` / `folder-backup.svg` is used as it is in Folder mode.
 `round_corners=1` (Options -> Appearance -> Rounded corners, off by default) rounds the window's corners with Explorer's own title bar,
 and draws a drop shadow round it the way GTK apps do (square and without shadow when maximised or snapped). On X11 this
 needs a compositor (else the corners stay square) and the OpenGL renderer (Automatic picks it there); the shadow needs a
