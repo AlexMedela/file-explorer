@@ -752,14 +752,14 @@ static void draw_tab_drop(void) {
 }
 
 // Git branch glyph (ICON_BRANCH, an SVG tinted with ic): left edge x, centred on cy, about S(12) wide.
-static void draw_branch_icon(f32 x, f32 cy, Color ic) {
-    int px = (int)roundf(S(14));
+static void draw_branch_icon_px(f32 x, f32 cy, int px, Color ic) {
     Glyph *g = icon_glyph(ICON_BRANCH, px);
     if (!g) return;
     f32 margin = floorf((f32)px * (1.f - 577.f / 677.f) * 0.5f); // the square raster is wider than the glyph
     f32 t = icon_glyph_tint(ICON_BRANCH, px);
     draw_glyph(g, roundf(x - margin), roundf(cy - (f32)px * 0.5f), (Color){ic.r * t, ic.g * t, ic.b * t, ic.a});
 }
+static void draw_branch_icon(f32 x, f32 cy, Color ic) { draw_branch_icon_px(x, cy, (int)roundf(S(14)), ic); }
 
 // Path as text (Options): the whole path, its start cut off ("\xE2\x80\xA6/deep/folder") when it doesn't fit; the
 // branch chip keeps the right end.
@@ -1702,7 +1702,7 @@ static void draw_repo_pill(const GitSub *g, f32 x, f32 y, f32 h, f32 maxw, bool 
     if (g->borg) {
         f32 is = roundf(S(12));
         draw_ui_icon(UI_ROTATE_CCW_CLOCK, x + S(7), roundf(py + (ph - is) * 0.5f), is, ic);
-    } else draw_branch_icon(x + S(6), py + ph * 0.5f, ic);
+    } else draw_branch_icon_px(x + S(7), py + ph * 0.5f, (int)roundf(S(11)), ic); // (the text's height, as Borg's clock)
     if (A.repo_tag == REPO_TAG_ICON) return; // the mark alone
     f32 tx = x + S(23);
     draw_text_fit(fs, tx, text_y(fs, py, ph), x + pw - S(8) - tx, b, (int)strlen(b), bright ? C(COL_SEL_TEXT) : rc ? C(COL_TEXT) : C(COL_TEXT2), 0);
