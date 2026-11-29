@@ -11302,6 +11302,16 @@ static int run_selftest_borg(void) {
     ST_CHECK(borg_classify("something odd\n\n", err, sizeof err) == BORG_E_OTHER && !strcmp(err, "something odd"));
     ST_CHECK(borg_repo_kind(BORG_BASE "/home/repo1") == BORG_V1 && borg_repo_kind(BORG_BASE "/home/repo2") == BORG_V2);
     ST_CHECK(!borg_repo_kind(BORG_BASE "/home/fake") && !borg_repo_kind(BORG_BASE "/home/plain") && !borg_repo_kind(BORG_BASE "/nothing"));
+    // Borg 2 from b18 on keeps its readme inside config/config as comments, not a separate config/readme
+    {
+        const char *r2 = BORG_BASE "/home/repo2-modern";
+        char p[PATH_MAX];
+        snprintf(p, sizeof p, "%s/archives", r2); mkdir_p(p, 0755);
+        snprintf(p, sizeof p, "%s/config", r2); mkdir_p(p, 0755);
+        snprintf(p, sizeof p, "%s/config/config", r2);
+        st_write_text(p, "# This is a Borg Backup repository.\n# See https://borgbackup.readthedocs.io/\n[repository]\nversion = 2\n");
+        ST_CHECK(borg_repo_kind(r2) == BORG_V2);
+    }
     // a repository mounted by someone else (borgfs, borgmatic): the mount table is what says so
     char mf[PATH_MAX];
     snprintf(mf, sizeof mf, "%s/mounts", BORG_BASE);
