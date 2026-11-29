@@ -92,6 +92,8 @@ typedef struct Listing {
     u32 nmatches, nfiles; // so far
     bool ctrunc;          // stopped at the result limit
     CQuery *cq;
+    // Main thread: per-entry answers to lookups that drawing repeats every frame (app.c, entry_memo_get).
+    struct EntryMemo { u64 key; u32 gen, n; u32 *stamp; i32 *val; } memo[2];
 } Listing;
 
 #define CI_COLLAPSED 0x80000000u
@@ -150,6 +152,10 @@ static void listing_release(Listing *L) {
     if (L->cq) {
         if (L->cq->re_ok) regfree(&L->cq->re);
         free(L->cq);
+    }
+    for (int i = 0; i < 2; i++) {
+        free(L->memo[i].stamp);
+        free(L->memo[i].val);
     }
     pthread_mutex_destroy(&L->prio_mtx);
     free(L);
