@@ -637,6 +637,34 @@ static Glyph *icon_glyph(int id, int px) {
     return &s->g;
 }
 
+// The icon as a one-colour mask in the atlas (white, its own alpha): drawn tinted like text, in the same batch as
+// everything else (badges: no texture switch and flush each). Shares icon_glyph's slots under a flagged id; doesn't
+// count as the icon shown (g_icon_shown: the badges go by the artwork under them).
+#define ICON_MASK_FLAG 0x40000000
+static Glyph *icon_glyph_mask(int id, int px) {
+    if (id < 0 || id >= icon_id_limit() || px <= 0 || px > 256) return NULL;
+    int key = id | ICON_MASK_FLAG;
+    for (int i = 0; i < g_icon_cache_n; i++)
+        if (g_icon_cache[i].id == key && g_icon_cache[i].px == px) return &g_icon_cache[i].g;
+    if (g_icon_cache_n >= (int)ARRAY_COUNT(g_icon_cache)) g_icon_cache_n = 0; // (as icon_glyph)
+    u8 *buf = icon_raster(id, px, px);
+    if (!buf) return NULL;
+    for (int i = 0; i < px * px; i++) buf[i * 4] = buf[i * 4 + 1] = buf[i * 4 + 2] = 255;
+    int ax, ay;
+    if (!atlas_pack(px, px, &ax, &ay)) { free(buf); return NULL; }
+    for (int y = 0; y < px; y++) memcpy(&g_atlas[((size_t)(ay + y) * ATLAS_SIZE + ax) * 4], buf + (size_t)y * px * 4, (size_t)px * 4);
+    free(buf);
+    IconSlot *s = &g_icon_cache[g_icon_cache_n++];
+    memset(s, 0, sizeof *s);
+    s->id = key;
+    s->px = px;
+    s->g.x = (u16)ax;
+    s->g.y = (u16)ay;
+    s->g.w = (u16)px;
+    s->g.h = (u16)px;
+    return &s->g;
+}
+
 static f32 icon_glyph_tint(int id, int px) {
     if (!g_icon_surface_bg) return 1.f;
     for (int i = 0; i < g_icon_cache_n; i++)

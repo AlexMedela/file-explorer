@@ -13803,7 +13803,7 @@ static bool shot_ready(void) {
 // --bench-frames N: once the window is ready (as for a screenshot), N frames while the active list scrolls; then the
 // time spent drawing (CPU), presenting, and from one counted frame to the next (includes waiting, e.g. for
 // thumbnails of rows scrolled in: frames that aren't ready aren't counted).
-static struct { int n, i; bool counted; u64 last; f64 *draw, *present, *gap; } g_fbench;
+static struct { int n, i; bool counted; u64 last, calls0; f64 *draw, *present, *gap; } g_fbench;
 
 static int fbench_cmp(const void *a, const void *b) { f64 x = *(const f64 *)a, y = *(const f64 *)b; return (x > y) - (x < y); }
 static void fbench_line(const char *what, f64 *v, int n) {
@@ -13816,11 +13816,13 @@ static void fbench_line(const char *what, f64 *v, int n) {
 
 static void fbench_drawn(bool ready) {
     g_fbench.counted = ready && g_fbench.i < g_fbench.n;
+    if (g_fbench.counted && !g_fbench.i) g_fbench.calls0 = g_draw_calls;
     if (g_fbench.counted) { g_fbench.draw[g_fbench.i] = A.frame_ms; return; }
     if (!ready || g_fbench.i < g_fbench.n) return;
     Pane *p = active_pane();
     printf("%s: %d frames, %s view, %dx%d, scale %.2f\n", p->path, g_fbench.n,
            p->view == VIEW_GRID ? "grid" : p->view == VIEW_LIST ? "list" : "details", A.W, A.H, A.scale);
+    printf("  batches  avg %7.1f per frame (draw calls of the atlas geometry)\n", (f64)(g_draw_calls - g_fbench.calls0) / g_fbench.n);
     fbench_line("draw", g_fbench.draw, g_fbench.n);
     fbench_line("present", g_fbench.present, g_fbench.n);
     fbench_line("interval", g_fbench.gap, g_fbench.n - 1);
