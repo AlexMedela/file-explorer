@@ -295,6 +295,19 @@ typedef struct Pane {
     PaneLayout ly;
     u64 elig_draw;   // g_draw_no when elig was worked out (pane_elig: once per drawn frame)
     u8 elig;         // PE_* bits
+    u32 sel_gen;     // bumped when the selection or the shown items change (keys the totals below)
+    // Totals over every shown item that drawing needs each frame (status bar, preview, size bars, search bar):
+    // worked out again only when what they're made of changes (render.c, pane_totals).
+    struct PaneTotals {
+        const void *L, *order, *sel;
+        u64 t_start;
+        u32 lcount, count, sel_gen, meta, sizes;
+        bool hidden;
+        u8 have;                  // PT_* parts worked out for this key
+        bool sel_ready, sel_known; // every selected item's details read; every selected folder's size measured
+        u32 sel_dirs, nonhidden;  // selected folders; items of the listing that hidden-file filtering keeps
+        u64 sel_size, size_max;   // selected items' total size; largest shown item (size bars)
+    } tot;
 } Pane;
 
 typedef struct FolderView {
@@ -3346,6 +3359,7 @@ static void recent_push(const char *path);
 static void sel_clear(Pane *p) {
     if (p->sel && p->L) memset(p->sel, 0, MAX(p->L->count, 1u));
     p->sel_count = 0;
+    p->sel_gen++;
 }
 
 static void sel_set(Pane *p, i64 pos, bool v) {
@@ -3353,6 +3367,7 @@ static void sel_set(Pane *p, i64 pos, bool v) {
     if (p->sel[e] != v) {
         p->sel[e] = v;
         p->sel_count += v ? 1 : (u32)-1;
+        p->sel_gen++;
     }
 }
 
@@ -3560,6 +3575,7 @@ static void search_refine(Pane *p, const char *q) {
         }
     }
     p->count = w;
+    p->sel_gen++;
     if (p->cursor < 0 && w) p->cursor = 0;
     p->anchor = p->cursor;
     snprintf(p->search_q, sizeof p->search_q, "%s", q);
@@ -3923,6 +3939,7 @@ static void groups_build(Pane *p) {
     }
     p->order = ord;
     p->count = m;
+    p->sel_gen++;
     p->row_of = row_of;
     p->hdr = hdr;
     p->nhdr = nh;
@@ -3983,6 +4000,7 @@ static void sort_done(void *arg) {
         free(p->sel);
         p->sel = ns;
         p->sel_count = nsel;
+        p->sel_gen++;
         free(p->order);
         p->order = r->order;
         p->count = r->count;
@@ -9640,6 +9658,7 @@ static void content_rows(Pane *p) {
     free(p->order);
     p->order = o;
     p->count = m;
+    p->sel_gen++;
     // the cursor stays on its row, or moves to the file when its line got folded away
     if (cur_e != UINT32_MAX && (L->entries[cur_e].flags & ENT_MATCH) && (L->cinfo[cur_e - L->cinfo[cur_e]] & CI_COLLAPSED))
         cur_e -= L->cinfo[cur_e];
@@ -11324,6 +11343,7 @@ static void cmp_filter(Pane *p) {
         p->order[m++] = ei;
     }
     p->count = m;
+    p->sel_gen++;
     p->cursor = nc >= 0 ? nc : m ? 0 : -1;
     p->anchor = p->cursor;
 }
@@ -13932,6 +13952,14 @@ static void fbench_line(const char *what, f64 *v, int n) {
 }
 
 static void fbench_drawn(bool ready) {
+    static bool sel_all;
+    if (ready && !sel_all && getenv("FE_BENCH_SELECT_ALL")) { // (frames with everything selected: totals of the selection)
+        sel_all = true;
+        do_action(active_pane(), ACT_SELECT_ALL);
+        A.redraw = true;
+        g_fbench.counted = false;
+        return;
+    }
     g_fbench.counted = ready && g_fbench.i < g_fbench.n;
     if (g_fbench.counted && !g_fbench.i) g_fbench.calls0 = g_draw_calls;
     if (g_fbench.counted) { g_fbench.draw[g_fbench.i] = A.frame_ms; return; }

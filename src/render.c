@@ -2722,6 +2722,53 @@ static void draw_snapbar(Pane *p) {
     sheet_button(ba, borg ? "All backups" : "All snapshots", false, true);
 }
 
+// Totals over every shown item (a folder can hold 100k+), asked for every frame: kept per pane and worked out again
+// only when the listing, the shown items, the selection, the details read or the folder sizes measured change.
+enum { PT_SEL = 1, PT_MAX = 2, PT_NONHIDDEN = 4 };
+static struct PaneTotals *pane_totals(Pane *p, int want) {
+    Listing *L = p->L;
+    struct PaneTotals *t = &p->tot;
+    u32 meta = atomic_load_explicit(&L->meta_done, memory_order_acquire);
+    u32 sizes = atomic_load_explicit(&L->sizes_gen, memory_order_acquire);
+    if (t->L != L || t->t_start != L->t_start || t->lcount != L->count || t->order != p->order || t->sel != p->sel ||
+        t->count != p->count || t->sel_gen != p->sel_gen || t->meta != meta || t->sizes != sizes || t->hidden != A.show_hidden) {
+        *t = (struct PaneTotals){.L = L, .order = p->order, .sel = p->sel, .t_start = L->t_start, .lcount = L->count,
+                                 .count = p->count, .sel_gen = p->sel_gen, .meta = meta, .sizes = sizes, .hidden = A.show_hidden};
+    }
+    if ((want & PT_SEL) && !(t->have & PT_SEL)) {
+        t->sel_ready = t->sel_known = true;
+        for (u32 i = 0; i < p->count; i++) {
+            Entry *e = &L->entries[p->order[i]];
+            if (!p->sel[p->order[i]] || (e->flags & ENT_MATCH)) continue; // (a matching line's size is its number)
+            bool rd = atomic_load_explicit(&e->meta, memory_order_acquire) == META_READY;
+            t->sel_ready &= rd;
+            if (e->flags & ENT_DIR) {
+                bool k;
+                t->sel_dirs++;
+                t->sel_size += entry_dir_size(e, &k);
+                t->sel_known &= k;
+            } else if (rd) {
+                t->sel_size += e->size;
+            }
+        }
+        t->have |= PT_SEL;
+    }
+    if ((want & PT_MAX) && !(t->have & PT_MAX)) {
+        for (u32 i = 0; i < p->count; i++) {
+            Entry *e = &L->entries[p->order[i]];
+            if (atomic_load_explicit(&e->meta, memory_order_acquire) != META_READY || (e->flags & ENT_MATCH)) continue;
+            u64 sz = (e->flags & ENT_DIR) ? entry_dir_size(e, NULL) : e->size;
+            if (sz > t->size_max) t->size_max = sz;
+        }
+        t->have |= PT_MAX;
+    }
+    if ((want & PT_NONHIDDEN) && !(t->have & PT_NONHIDDEN)) {
+        for (u32 i = 0; i < L->count; i++) t->nonhidden += A.show_hidden || !(L->entries[i].flags & ENT_HIDDEN);
+        t->have |= PT_NONHIDDEN;
+    }
+    return t;
+}
+
 static void draw_list(Pane *p, bool active) {
     Listing *L = p->L;
     PaneLayout *ly = &p->ly;
@@ -2784,9 +2831,10 @@ static void draw_list(Pane *p, bool active) {
     bool hashes = (col_visible(COL_CRC32) || col_visible(COL_SHA256)) && !L->is_archive && !path_is_remote(p->path) &&
                   !path_on_phone(p->path);
     u64 size_max = 0; // for size bars: largest item in the folder (visible rows only for huge folders)
-    if (A.size_bars && col_visible(COL_SIZE)) {
-        i64 from = p->count <= 200000 ? 0 : first, to = p->count <= 200000 ? (i64)p->count : MIN((i64)p->count, first + 200);
-        for (i64 i = from; i < to; i++) {
+    if (A.size_bars && col_visible(COL_SIZE) && p->count <= 200000) {
+        size_max = pane_totals(p, PT_MAX)->size_max;
+    } else if (A.size_bars && col_visible(COL_SIZE)) {
+        for (i64 i = first; i < MIN((i64)p->count, first + 200); i++) {
             Entry *e = &L->entries[p->order[i]];
             if (atomic_load_explicit(&e->meta, memory_order_acquire) != META_READY || (e->flags & ENT_MATCH)) continue;
             u64 sz = (e->flags & ENT_DIR) ? entry_dir_size(e, NULL) : e->size;
@@ -3105,9 +3153,7 @@ static void draw_searchbar(Pane *p) {
             int st = atomic_load(&L->state);
             snprintf(cnt, sizeof cnt, "%s%s", a, st == LST_COMPLETE ? (p->count == 1 ? " result" : " results") : "\xE2\x80\xA6");
         } else {
-            u32 total = 0;
-            for (u32 i = 0; i < L->count; i++) total += A.show_hidden || !(L->entries[i].flags & ENT_HIDDEN);
-            fmt_count(b, total);
+            fmt_count(b, pane_totals(p, PT_NONHIDDEN)->nonhidden);
             snprintf(cnt, sizeof cnt, "%s of %s", a, b);
         }
     }
@@ -3280,24 +3326,12 @@ static void draw_status(void) {
             fmt_count(n2, p->sel_count);
             k += snprintf(left + k, sizeof left - k, "   \xC2\xB7   %s selected", n2);
             if (p->sel_count <= 100000) {
-                u64 total = 0;
-                bool all = true;
-                for (u32 i = 0; i < p->count; i++) {
-                    Entry *e = &L->entries[p->order[i]];
-                    if (!p->sel[p->order[i]] || (e->flags & ENT_MATCH)) continue; // (a matching line's size is its number)
-                    if (atomic_load_explicit(&e->meta, memory_order_acquire) != META_READY) { all = false; break; }
-                    if (e->flags & ENT_DIR) {
-                        bool known;
-                        u64 ds = entry_dir_size(e, &known);
-                        if (!known && A.folder_sizes && !L->is_search) { all = false; break; }
-                        total += ds;
-                    } else {
-                        total += e->size;
-                    }
-                }
-                if (all && total) {
+                struct PaneTotals *t = pane_totals(p, PT_SEL);
+                // (folders not measured yet only leave the total out while folder sizes are being measured)
+                bool all = t->sel_ready && (t->sel_known || !A.folder_sizes || L->is_search);
+                if (all && t->sel_size) {
                     char sz[32];
-                    fmt_size(sz, sizeof sz, total);
+                    fmt_size(sz, sizeof sz, t->sel_size);
                     snprintf(left + k, sizeof left - k, "   \xC2\xB7   %s", sz);
                 }
             }
@@ -4347,15 +4381,9 @@ static void draw_preview(void) {
         snprintf(line, sizeof line, "%s items selected", a);
         draw_text(f, x + (w - text_width(f, line, (int)strlen(line))) * 0.5f, y, line, (int)strlen(line), C(COL_TEXT));
         y += roundf(f->line_h * 2);
-        u64 total = 0;
-        u32 nd = 0;
-        for (u32 i = 0; i < p->count; i++) {
-            Entry *e = &L->entries[p->order[i]];
-            if (!p->sel[p->order[i]] || (e->flags & ENT_MATCH)) continue;
-            if (e->flags & ENT_DIR) { nd++; total += entry_dir_size(e, NULL); }
-            else if (atomic_load_explicit(&e->meta, memory_order_acquire) == META_READY) total += e->size;
-        }
-        fmt_size(b, sizeof b, total);
+        struct PaneTotals *t = pane_totals(p, PT_SEL);
+        u32 nd = t->sel_dirs;
+        fmt_size(b, sizeof b, t->sel_size);
         y = pv_row(fs, x, y, w, "Total size", b);
         snprintf(line, sizeof line, "%u folder%s, %u file%s", nd, nd == 1 ? "" : "s", p->sel_count - nd, p->sel_count - nd == 1 ? "" : "s");
         y = pv_row(fs, x, y, w, "Contains", line);

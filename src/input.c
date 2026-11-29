@@ -1001,6 +1001,7 @@ static void on_mouse_motion(SDL_MouseMotionEvent *m) {
                 u32 n = 0;
                 for (u32 i = 0; i < p->L->count; i++) n += p->sel[i];
                 p->sel_count = n;
+                p->sel_gen++;
             }
             band_update(p);
         }

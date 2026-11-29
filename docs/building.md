@@ -40,7 +40,7 @@ At runtime:
 that misbehave on some desktop.
 ## Tools and self-tests
 - `./build/file-explorer --bench DIR [QUERY]` – headless benchmark: listing, re-sorting, grouped sorts, which subfolders are repositories, folder sizes; with QUERY also a recursive search (time, CPU, peak memory)
-- `./build/file-explorer --bench-frames N [DIR]` – opens DIR as for a screenshot, then draws N frames while the list scrolls: time drawing (CPU), presenting and between frames (avg / p50 / p95 / max), and draw batches per frame. Uses your settings for the view; point `XDG_CONFIG_HOME` at another folder to try others, `SDL_VIDEODRIVER=wayland` (or `x11`) for the real GPU path
+- `./build/file-explorer --bench-frames N [DIR]` – opens DIR as for a screenshot, then draws N frames while the list scrolls: time drawing (CPU), presenting and between frames (avg / p50 / p95 / max), and draw batches per frame. Uses your settings for the view; point `XDG_CONFIG_HOME` at another folder to try others, `SDL_VIDEODRIVER=wayland` (or `x11`) for the real GPU path; `FE_BENCH_SELECT_ALL=1` selects every item first (what the totals of a big selection cost)
 Self-tests and screenshots run headless (SDL's offscreen video driver + software renderer): no window appears,
 nothing touches your settings or recent list, and a running instance is left alone. Set `SDL_VIDEODRIVER=wayland`
 (or `x11`) to watch them in a real window.
