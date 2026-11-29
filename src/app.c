@@ -723,6 +723,7 @@ static struct {
     bool brand_logo;     // the logo before the name above the sidebar (setting)
     int repo_tag;        // REPO_TAG_*: the repository tag's style (setting)
     int repo_icon;       // REPO_ICON_*: a repository folder wears the icon that matches it (setting)
+    u32 badge_color[BADGE_COUNT]; // per BADGE_*: 0 = the default grey, else 0x01000000 | RGB (setting)
     int brand_name;      // BRAND_*: which name is shown there (setting; hidden: the sidebar starts at the top)
     char brand_text[96]; // the name for BRAND_CUSTOM (setting)
     int tab_style;       // TABS_*: the open tab as a card joining the toolbar, or rounded pills centred in a box (setting)
@@ -4922,7 +4923,7 @@ static void options_open(void);
 static void ipc_handle(char *msg);
 static bool exe_link_replaced(char *link);
 static bool options_is_open(void);
-enum { OC_APPEARANCE, OC_BEHAVIOUR, OC_VIEWS, OC_KEYBOARD, OC_LAYOUTS, OC_ACTIONS, OC_MENUS, OC_INTEGRATION, OC_UPDATES, OC_ADVANCED, OC_COUNT }; // Options pages
+enum { OC_APPEARANCE, OC_BEHAVIOUR, OC_VIEWS, OC_BADGES, OC_KEYBOARD, OC_LAYOUTS, OC_ACTIONS, OC_MENUS, OC_INTEGRATION, OC_UPDATES, OC_ADVANCED, OC_COUNT }; // Options pages
 static void options_open_page(int cat);
 typedef struct {
     char name[64];

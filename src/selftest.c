@@ -1684,11 +1684,14 @@ static int run_selftest_m5(void) {
     snprintf(A.brand_text, sizeof A.brand_text, "My files");
     A.tab_style = TABS_PILLS;
     A.compress_fmt = ARC_TXZ, A.compress_level = ARC_LVL_CUSTOM, A.compress_num = 4;
+    A.badge_color[BADGE_SHARE] = 0x01C0FFEEu;
     settings_save();
     int ntabs0 = A.ntabs;
     settings_load(); // resets to defaults first, then reads the file
     ST_CHECK(A.show_hidden && !A.folder_sizes && A.search_recursive && A.preview_on);
     ST_CHECK(!A.window_buttons && !A.brand_logo && A.brand_name == BRAND_CUSTOM && !strcmp(A.brand_text, "My files"));
+    ST_CHECK(A.badge_color[BADGE_SHARE] == 0x01C0FFEEu && !A.badge_color[BADGE_GIT]); // badge_color_share=#C0FFEE
+    A.badge_color[BADGE_SHARE] = 0;
     A.window_buttons = A.brand_logo = true;
     ST_CHECK(A.tab_style == TABS_PILLS);
     ST_CHECK(A.compress_fmt == ARC_TXZ && A.compress_level == ARC_LVL_CUSTOM && A.compress_num == 4);
@@ -5878,7 +5881,32 @@ static int run_selftest_m9(void) {
         ST_CHECK(repo_folder_icon(&g) == icon_find("folder-git")); // a Git repository
         g.borg = BORG_V2;
         ST_CHECK(repo_folder_icon(&g) == icon_find("folder-backup")); // a Borg one
-        ST_CHECK(repo_color(&g) != repo_color(&(GitSub){0})); // the two kinds differ
+        // the colours: the grey by default (the tag a plain chip); Options > Badges picks one per kind
+        ST_CHECK(!repo_color(&g) && !repo_color(&(GitSub){0}) && badge_color(BADGE_GIT) == COL_TEXT_DIM);
+        options_open_page(OC_BADGES);
+        st_frames(2);
+        st_opt_click(st_opt_hit(HP_SWATCH, OPT_BADGE_GIT, 5)); // the fifth preset
+        ST_CHECK(A.badge_color[BADGE_GIT] == (0x01000000u | g_accents[4].rgb) && repo_color(&(GitSub){0}) == A.badge_color[BADGE_GIT]);
+        ST_CHECK(badge_color(BADGE_GIT) == g_accents[4].rgb && !repo_color(&g)); // (g is the Borg one: still grey)
+        st_shot("options-badges");
+        st_opt_click(st_opt_hit(HP_TEXT, OPT_BADGE_BORG, 0)); // a colour of one's own: typed, then Enter
+        ST_CHECK(g_opt.badge_focus == BADGE_BORG);
+        st_type("#1a2b3c");
+        st_key(SDLK_RETURN, 0);
+        ST_CHECK(A.badge_color[BADGE_BORG] == 0x011A2B3Cu && g_opt.badge_focus < 0 && repo_color(&g) == 0x011A2B3Cu);
+        st_opt_click(st_opt_hit(HP_TEXT, OPT_BADGE_BORG, 0));
+        te_set(&g_opt.badge_hex[BADGE_BORG], "#12", 3, 3); // not a colour: kept as it was
+        st_key(SDLK_RETURN, 0);
+        ST_CHECK(A.badge_color[BADGE_BORG] == 0x011A2B3Cu);
+        st_key(SDLK_ESCAPE, 0);
+        st_frames(1);
+        st_opt_click(st_opt_hit(HP_SWATCH, OPT_BADGE_GIT, 0)); // the default again
+        st_frames(1);
+        st_opt_click(st_opt_hit(HP_TEXT, OPT_BADGE_BORG, 0));
+        te_set(&g_opt.badge_hex[BADGE_BORG], "", 0, 0); // empty: the default too
+        st_key(SDLK_RETURN, 0);
+        ST_CHECK(!A.badge_color[BADGE_GIT] && !A.badge_color[BADGE_BORG]);
+        sheet_close();
     }
     { // own title bar: buttons at the top right, drag areas, resize edges, the strip above the preview
         ST_CHECK(!A.csd); // headless: the system bar unless opted in
