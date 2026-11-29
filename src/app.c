@@ -3882,7 +3882,7 @@ static void groups_build(Pane *p) {
     u32 cur_e = p->cursor >= 0 && p->cursor < (i64)p->count ? p->order[p->cursor] : UINT32_MAX;
     u32 anc_e = p->anchor >= 0 && p->anchor < (i64)p->count ? p->order[p->anchor] : UINT32_MAX;
     bool meta = atomic_load(&L->state) == LST_COMPLETE;
-    i64 day0 = local_midnight(time(NULL));
+    DateBounds db = date_bounds(time(NULL));
     u32 n = p->count;
     p->gall = p->order;
     p->gall_n = n;
@@ -3894,7 +3894,7 @@ static void groups_build(Pane *p) {
     for (u32 i = 0; i < n; i++) {
         u32 ei = p->gall[i];
         char label[64];
-        int rk = group_rank(&L->entries[ei], p->group, meta, day0, label, sizeof label);
+        int rk = group_rank(&L->entries[ei], p->group, meta, &db, label, sizeof label);
         if (!nh || rk != prev_rank || strcmp(label, prev_label)) {
             if (nh == caph) {
                 caph = caph ? caph * 2 : 16;

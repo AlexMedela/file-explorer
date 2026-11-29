@@ -178,13 +178,17 @@ static bool name_matches(const char *q, const char *name, int len) {
 
 enum { GROUP_NONE, GROUP_DATE, GROUP_TYPE, GROUP_SIZE, GROUP_COUNT };
 
+// Where the date groups start (local time), worked out once per sort / grouping: localtime_r and mktime take a lock
+// and look at /etc/localtime on every call, far too slow for every comparison of a big folder.
+typedef struct { i64 day0, week0, lastweek0, month0, lastmonth0, year0; } DateBounds;
+
 typedef struct {
     const Entry *ents;
     char *const *links;
     int key;
     bool desc, meta;
     int group;
-    i64 day0; // local midnight today (date groups)
+    DateBounds db; // date groups
     bool dirs_first;
 } SortCtx;
 
@@ -199,8 +203,29 @@ static i64 local_midnight(time_t now) {
     return (i64)mktime(&tm);
 }
 
+static DateBounds date_bounds(time_t now) {
+    DateBounds b;
+    b.day0 = local_midnight(now);
+    struct tm t0;
+    time_t d0 = (time_t)b.day0;
+    localtime_r(&d0, &t0);
+    int wday = (t0.tm_wday + 6) % 7; // Monday = 0
+    b.week0 = b.day0 - (i64)wday * 86400;
+    b.lastweek0 = b.week0 - 7 * 86400;
+    struct tm m = t0;
+    m.tm_mday = 1;
+    b.month0 = (i64)mktime(&m);
+    m.tm_mon -= 1;
+    b.lastmonth0 = (i64)mktime(&m);
+    struct tm y = t0;
+    y.tm_mday = 1;
+    y.tm_mon = 0;
+    b.year0 = (i64)mktime(&y);
+    return b;
+}
+
 // Group of an entry: rank orders the groups; label (optional) names it.
-static int group_rank(const Entry *e, int group, bool meta, i64 day0, char *label, size_t cap) {
+static int group_rank(const Entry *e, int group, bool meta, const DateBounds *db, char *label, size_t cap) {
     bool dir = e->flags & ENT_DIR;
     if (group == GROUP_DATE && dir && atomic_load(&g_folders_first)) { // folders together on top, as with type / size
         if (label) snprintf(label, cap, "Folders");
@@ -237,23 +262,9 @@ static int group_rank(const Entry *e, int group, bool meta, i64 day0, char *labe
     // GROUP_DATE (modification time), newest first
     static const char *names[] = {"Today", "Yesterday", "Earlier this week", "Last week", "Earlier this month",
                                   "Last month", "Earlier this year", "A long time ago", "In the future"};
-    struct tm t0;
-    time_t d0 = (time_t)day0;
-    localtime_r(&d0, &t0);
-    int wday = (t0.tm_wday + 6) % 7; // Monday = 0
-    i64 week0 = day0 - (i64)wday * 86400, lastweek0 = week0 - 7 * 86400;
-    struct tm m = t0;
-    m.tm_mday = 1;
-    i64 month0 = (i64)mktime(&m);
-    m.tm_mon -= 1;
-    i64 lastmonth0 = (i64)mktime(&m);
-    struct tm y = t0;
-    y.tm_mday = 1;
-    y.tm_mon = 0;
-    i64 year0 = (i64)mktime(&y);
     i64 t = e->mtime;
-    int r = t >= day0 + 86400 ? 8 : t >= day0 ? 0 : t >= day0 - 86400 ? 1 : t >= week0 ? 2 : t >= lastweek0 ? 3
-          : t >= month0 ? 4 : t >= lastmonth0 ? 5 : t >= year0 ? 6 : 7;
+    int r = t >= db->day0 + 86400 ? 8 : t >= db->day0 ? 0 : t >= db->day0 - 86400 ? 1 : t >= db->week0 ? 2 : t >= db->lastweek0 ? 3
+          : t >= db->month0 ? 4 : t >= db->lastmonth0 ? 5 : t >= db->year0 ? 6 : 7;
     if (label) snprintf(label, cap, "%s", names[r]);
     return r == 8 ? -1 : r;
 }
@@ -283,7 +294,7 @@ static int ent_depth(const Listing *L, const char *name) {
 }
 
 static int cmp_group(const SortCtx *c, const Entry *x, const Entry *y) {
-    int a = group_rank(x, c->group, c->meta, c->day0, NULL, 0), b = group_rank(y, c->group, c->meta, c->day0, NULL, 0);
+    int a = group_rank(x, c->group, c->meta, &c->db, NULL, 0), b = group_rank(y, c->group, c->meta, &c->db, NULL, 0);
     if (a != b) return a < b ? -1 : 1;
     if (c->group == GROUP_TYPE && a == 1) return natcmp(x->ext ? x->name + x->ext : "", y->ext ? y->name + y->ext : "");
     return 0;
@@ -449,7 +460,7 @@ static void listing_build_order_ex(const Listing *L, const OrderOpts *op, u32 **
     }
     int key = op->key, group = op->group;
     bool desc = op->desc, meta = op->meta;
-    SortCtx ctx = {L->entries, L->links, key, desc, meta, group, group ? local_midnight(time(NULL)) : 0, atomic_load(&g_folders_first)};
+    SortCtx ctx = {L->entries, L->links, key, desc, meta, group, group == GROUP_DATE ? date_bounds(time(NULL)) : (DateBounds){0}, atomic_load(&g_folders_first)};
     qsort_r(o, m, sizeof(u32), cmp_entries, &ctx);
     if (op->tree && m) m = tree_order(L, o, m);
     *out = o;
