@@ -91,9 +91,17 @@ static void atlas_upload(void) {
     g_dirty_x1 = g_dirty_y1 = 0;
 }
 
+// fontconfig's first FcInit reads its configuration and caches (milliseconds): main() starts it on a thread before
+// the window is made (fc_warm_start), atlas_init waits for it.
+static pthread_t g_fc_warm;
+static bool g_fc_warming;
+static void *fc_warm(void *arg) { (void)arg; FcInit(); return NULL; }
+static void fc_warm_start(void) { g_fc_warming = pthread_create(&g_fc_warm, NULL, fc_warm, NULL) == 0; }
+
 static bool atlas_init(SDL_Renderer *ren) {
     g_atlas_ren = ren;
     if (FT_Init_FreeType(&g_ft)) return false;
+    if (g_fc_warming) { pthread_join(g_fc_warm, NULL); g_fc_warming = false; }
     FcInit();
     g_atlas = xmalloc((size_t)ATLAS_SIZE * ATLAS_SIZE * 4);
     g_atlas_tex = SDL_CreateTexture(ren, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_STATIC, ATLAS_SIZE, ATLAS_SIZE);

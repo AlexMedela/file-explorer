@@ -14328,6 +14328,7 @@ int main(int argc, char **argv) {
     // SDL asks X11 compositors (picom, KWin, xfwm4) to stop compositing its windows, which suits full-screen games:
     // for a desktop app it makes the screen blink whenever the compositor switches between the two.
     SDL_SetHint(SDL_HINT_VIDEO_X11_NET_WM_BYPASS_COMPOSITOR, "0");
+    fc_warm_start(); // (fonts: fontconfig loads while SDL makes the window)
     if (!SDL_Init(SDL_INIT_VIDEO)) { fprintf(stderr, "SDL_Init: %s\n", SDL_GetError()); return 1; }
     g_wake_event = SDL_RegisterEvents(1);
     pool_init();
