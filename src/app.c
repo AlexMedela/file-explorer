@@ -8210,44 +8210,139 @@ static bool trash_item_paths(const char *name, char *file, char *info, size_t ca
     return true;
 }
 
-// Original path and deletion date of an item in the Trash (small cache).
-static bool trash_info(const char *name, char *orig, size_t cap, char *date, size_t dcap) {
-    static struct { char name[PATH_MAX]; char orig[PATH_MAX]; char date[32]; } cache[256];
-    static int n;
-    static u32 gen;
-    if (gen != g_trash_gen) { gen = g_trash_gen; n = 0; } // (a name trashed again: another origin and date)
-    for (int i = 0; i < n; i++)
-        if (!strcmp(cache[i].name, name)) {
-            snprintf(orig, cap, "%s", cache[i].orig);
-            snprintf(date, dcap, "%s", cache[i].date);
-            return cache[i].orig[0] != 0;
+// Original path and deletion date of items in the Trash, from their .trashinfo files: a hash map by the item's name
+// (its name in the Trash, or its absolute path on another drive), emptied whenever the trash may have changed
+// (g_trash_gen). Drawing never reads the files: rows missing theirs are read on a worker in one batch per frame
+// (trash_info_shown / trash_info_flush); restoring reads any still missing itself (trash_info).
+typedef struct { char *name, *orig; char date[32]; bool pending, loaded; } TrashInfo; // loaded: read (orig NULL: no such file)
+static struct { TrashInfo *v; u32 cap, n, gen; } g_ti;
+
+static TrashInfo *ti_slot(const char *name, bool add) {
+    if (g_ti.gen != g_trash_gen) { // (a name trashed again: another origin and date)
+        for (u32 i = 0; i < g_ti.cap; i++) { free(g_ti.v[i].name); free(g_ti.v[i].orig); }
+        if (g_ti.v) memset(g_ti.v, 0, g_ti.cap * sizeof *g_ti.v);
+        g_ti.n = 0;
+        g_ti.gen = g_trash_gen;
+    }
+    if (add && (g_ti.n + 1) * 4 >= g_ti.cap * 3) { // grow (and rehash) at three quarters
+        u32 oc = g_ti.cap;
+        TrashInfo *ov = g_ti.v;
+        g_ti.cap = oc ? oc * 2 : 1024;
+        g_ti.v = xcalloc(g_ti.cap, sizeof *g_ti.v);
+        for (u32 i = 0; i < oc; i++) {
+            if (!ov[i].name) continue;
+            u32 k = str_hash(ov[i].name) & (g_ti.cap - 1);
+            while (g_ti.v[k].name) k = (k + 1) & (g_ti.cap - 1);
+            g_ti.v[k] = ov[i];
         }
+        free(ov);
+    }
+    if (!g_ti.cap) return NULL;
+    u32 k = str_hash(name) & (g_ti.cap - 1);
+    while (g_ti.v[k].name) {
+        if (!strcmp(g_ti.v[k].name, name)) return &g_ti.v[k];
+        k = (k + 1) & (g_ti.cap - 1);
+    }
+    if (!add) return NULL;
+    g_ti.v[k].name = strdup(name);
+    g_ti.n++;
+    return &g_ti.v[k];
+}
+
+// Reads one .trashinfo (any thread). top: the folder its relative Path= is under ("" for the home trash).
+static void trashinfo_read(const char *ip, const char *top, char **orig, char *date, size_t dcap) {
+    *orig = NULL;
+    date[0] = 0;
+    FILE *f = ip[0] ? fopen(ip, "r") : NULL;
+    if (!f) return;
+    char line[PATH_MAX * 3];
+    while (fgets(line, sizeof line, f)) {
+        line[strcspn(line, "\r\n")] = 0;
+        if (!strncmp(line, "Path=", 5)) { // (on another drive: relative to its top folder)
+            char tmp[PATH_MAX + 16], dec[PATH_MAX], full[PATH_MAX * 2];
+            bool rel = line[5] != '/';
+            snprintf(tmp, sizeof tmp, "file://%s%s", rel ? "/" : "", line + 5);
+            if (!uri_to_path(tmp, dec, sizeof dec)) snprintf(dec, sizeof dec, "%s%s", rel ? "/" : "", line + 5);
+            snprintf(full, sizeof full, "%s%s", rel ? top : "", dec);
+            free(*orig);
+            *orig = strdup(full);
+        } else if (!strncmp(line, "DeletionDate=", 13)) {
+            snprintf(date, dcap, "%.16s", line + 13);
+            for (char *q = date; *q; q++) if (*q == 'T') *q = ' ';
+        }
+    }
+    fclose(f);
+}
+
+static bool ti_out(const TrashInfo *t, char *orig, size_t cap, char *date, size_t dcap) {
+    snprintf(orig, cap, "%s", t->orig ? t->orig : "");
+    snprintf(date, dcap, "%s", t->date);
+    return t->orig && t->orig[0];
+}
+
+static bool trash_info(const char *name, char *orig, size_t cap, char *date, size_t dcap) {
+    TrashInfo *t = ti_slot(name, true);
+    if (t->loaded) return ti_out(t, orig, cap, date, dcap);
     char fp[PATH_MAX + 16], ip[PATH_MAX + 16], top[PATH_MAX];
     if (!trash_item_paths(name, fp, ip, sizeof ip, top, sizeof top)) ip[0] = 0;
-    int k = n < 256 ? n++ : (int)(str_hash(name) % 256);
-    snprintf(cache[k].name, sizeof cache[k].name, "%s", name);
-    cache[k].orig[0] = cache[k].date[0] = 0;
-    FILE *f = ip[0] ? fopen(ip, "r") : NULL;
-    if (f) {
-        char line[PATH_MAX * 3];
-        while (fgets(line, sizeof line, f)) {
-            line[strcspn(line, "\r\n")] = 0;
-            if (!strncmp(line, "Path=", 5)) { // (on another drive: relative to its top folder)
-                char tmp[PATH_MAX + 16], dec[PATH_MAX];
-                bool rel = line[5] != '/';
-                snprintf(tmp, sizeof tmp, "file://%s%s", rel ? "/" : "", line + 5);
-                if (!uri_to_path(tmp, dec, sizeof dec)) snprintf(dec, sizeof dec, "%s%s", rel ? "/" : "", line + 5);
-                snprintf(cache[k].orig, sizeof cache[k].orig, "%s%s", rel ? top : "", dec);
-            } else if (!strncmp(line, "DeletionDate=", 13)) {
-                snprintf(cache[k].date, sizeof cache[k].date, "%.16s", line + 13);
-                for (char *q = cache[k].date; *q; q++) if (*q == 'T') *q = ' ';
-            }
-        }
-        fclose(f);
+    free(t->orig);
+    trashinfo_read(ip, top, &t->orig, t->date, sizeof t->date);
+    t->pending = false; // (a worker's answer for it, when it comes, is the same)
+    t->loaded = true;
+    return ti_out(t, orig, cap, date, dcap);
+}
+
+typedef struct { u32 gen; int n; char **name, **ip, **top, **orig; char (*date)[32]; } TrashInfoJob;
+static struct { int n, cap; char **name; } g_ti_want; // missing in the frame being drawn
+
+static void trash_info_done(void *arg) { // (main thread)
+    TrashInfoJob *j = arg;
+    for (int i = 0; i < j->n; i++) {
+        TrashInfo *t = j->gen == g_trash_gen ? ti_slot(j->name[i], false) : NULL;
+        if (t && t->pending) { t->orig = j->orig[i]; j->orig[i] = NULL; snprintf(t->date, sizeof t->date, "%s", j->date[i]); t->pending = false; t->loaded = true; }
+        free(j->name[i]); free(j->ip[i]); free(j->top[i]); free(j->orig[i]);
     }
-    snprintf(orig, cap, "%s", cache[k].orig);
-    snprintf(date, dcap, "%s", cache[k].date);
-    return cache[k].orig[0] != 0;
+    free(j->name); free(j->ip); free(j->top); free(j->orig); free(j->date); free(j);
+    A.redraw = true;
+}
+
+static void trash_info_job(void *arg) { // (worker)
+    TrashInfoJob *j = arg;
+    for (int i = 0; i < j->n; i++) trashinfo_read(j->ip[i], j->top[i], &j->orig[i], j->date[i], sizeof j->date[i]);
+    main_post(trash_info_done, j);
+}
+
+// Drawing: what's known of an item, without reading files (false and nothing filled while it's on its way).
+static bool trash_info_shown(const char *name, char *orig, size_t cap, char *date, size_t dcap) {
+    TrashInfo *t = ti_slot(name, true);
+    if (t->pending) return false;
+    if (t->loaded) return ti_out(t, orig, cap, date, dcap);
+    t->pending = true;
+    if (g_ti_want.n == g_ti_want.cap) { g_ti_want.cap = g_ti_want.cap ? g_ti_want.cap * 2 : 64; g_ti_want.name = xrealloc(g_ti_want.name, (size_t)g_ti_want.cap * sizeof(char *)); }
+    g_ti_want.name[g_ti_want.n++] = strdup(name);
+    return false;
+}
+
+// After a frame: the rows it found missing go to a worker together.
+static void trash_info_flush(void) {
+    if (!g_ti_want.n) return;
+    TrashInfoJob *j = xcalloc(1, sizeof *j);
+    j->gen = g_trash_gen;
+    j->n = g_ti_want.n;
+    j->name = g_ti_want.name;
+    j->ip = xcalloc((size_t)j->n, sizeof(char *));
+    j->top = xcalloc((size_t)j->n, sizeof(char *));
+    j->orig = xcalloc((size_t)j->n, sizeof(char *));
+    j->date = xcalloc((size_t)j->n, sizeof *j->date);
+    for (int i = 0; i < j->n; i++) {
+        char fp[PATH_MAX + 16], ip[PATH_MAX + 16], top[PATH_MAX];
+        if (!trash_item_paths(j->name[i], fp, ip, sizeof ip, top, sizeof top)) ip[0] = top[0] = 0;
+        j->ip[i] = strdup(ip);
+        j->top[i] = strdup(top);
+    }
+    g_ti_want.n = g_ti_want.cap = 0;
+    g_ti_want.name = NULL;
+    pool_submit(trash_info_job, j);
 }
 
 // Restore (or permanently delete) items of the trash view.
@@ -13896,6 +13991,7 @@ static void frame(void) {
         g_in_draw = true;
         frame_draw();
         g_in_draw = false;
+        trash_info_flush(); // (Trash rows missing their origin and date: read on a worker)
         if (!g_atlas_full) break;
         if (attempt == 0 || !atlas_grow()) atlas_reset();
     }

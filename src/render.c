@@ -2881,7 +2881,7 @@ static void draw_list(Pane *p, bool active) {
             const char *b = ent_label(e); // (other drives' items: named by absolute path)
             f32 ex = nx + MIN(text_width(f, b, (int)strlen(b)), maxw);
             draw_text_fit(f, nx, ty, maxw, b, (int)strlen(b), name_c, 0);
-            if (trash_info(e->name, orig, sizeof orig, date, sizeof date)) {
+            if (trash_info_shown(e->name, orig, sizeof orig, date, sizeof date)) {
                 parent_of(orig, par, sizeof par);
                 tilde_path(par, tp, sizeof tp);
                 snprintf(extra, sizeof extra, "from %s  \xC2\xB7  deleted %s", tp, date);
