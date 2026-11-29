@@ -159,6 +159,23 @@ static bool draw_badge(f32 x, f32 y, f32 size, int badge, int slot, bool hidden)
     f32 bx = roundf(right - b * (1 + slot)), by = roundf(bottom - b);
     CustomIconTheme *ct = icon_custom();
     bool ink = !(ct && ct->badge[badge]) || A.badge_color[badge];
+    if (ink) { // one colour (the usual case): a mask in the atlas, drawn in the batch like text
+        int gp = MAX(1, (int)b); // (rasterized at the drawn size, drawn 1:1: a scaled small stroke looks uneven)
+        Glyph *g = icon_glyph_mask(id, gp);
+        if (g) {
+            f32 a = hidden ? 0.55f : 1.f, sc = b / (f32)gp;
+            Color r = C(g_icon_surface_bg ? g_icon_surface_bg : COL_BG), c = C(badge_color(badge));
+            r.a *= a;
+            c.a *= a;
+            // a thin ring of the background round the shape (its four sides: a full one swallows a small mark), so the
+            // mark reads on any folder colour
+            f32 o = MAX(1.f, roundf(S(1)));
+            static const int ring[4][2] = {{-1, 0}, {1, 0}, {0, -1}, {0, 1}};
+            for (int k = 0; k < 4; k++) draw_glyph_scale_xy(g, bx + ring[k][0] * o, by + ring[k][1] * o, sc, sc, r);
+            draw_glyph_scale_xy(g, bx, by, sc, sc, c);
+            return true;
+        }
+    }
     // Rasterize at the target size: scaling a small Lucide stroke makes thin lines look uneven.
     SDL_Texture *t = big_icon_tex_ex(id, px, ink);
     if (!t) { px = BADGE_ART_PX; t = big_icon_tex_ex(id, px, ink); }

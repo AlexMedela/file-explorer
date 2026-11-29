@@ -54,9 +54,11 @@ static inline void di4(int a, int b, int c, int d) {
     di3(a, c, d);
 }
 
+static u64 g_draw_calls; // batches sent (--bench-frames: per frame)
+
 static void draw_flush(void) {
     atlas_upload();
-    if (g_ni) SDL_RenderGeometry(g_ren, g_atlas_tex, g_v, g_nv, g_idx, g_ni);
+    if (g_ni) { SDL_RenderGeometry(g_ren, g_atlas_tex, g_v, g_nv, g_idx, g_ni); g_draw_calls++; }
     g_nv = g_ni = 0;
 }
 
