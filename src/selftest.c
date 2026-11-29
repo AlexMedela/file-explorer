@@ -5885,12 +5885,11 @@ static int run_selftest_m9(void) {
         ST_CHECK(!repo_color(&g) && !repo_color(&(GitSub){0}) && badge_color(BADGE_GIT) == COL_TEXT_DIM);
         options_open_page(OC_BADGES);
         st_frames(2);
-        st_opt_click(st_opt_hit(HP_SWATCH, OPT_BADGE_GIT, 5)); // the fifth preset
-        ST_CHECK(A.badge_color[BADGE_GIT] == (0x01000000u | g_accents[4].rgb) && repo_color(&(GitSub){0}) == A.badge_color[BADGE_GIT]);
-        ST_CHECK(badge_color(BADGE_GIT) == g_accents[4].rgb && !repo_color(&g)); // (g is the Borg one: still grey)
+        st_opt_click(st_opt_hit(HP_SWATCH, OPT_BADGE_GIT, 5)); // the fifth preset: the orange, Git's own here
+        ST_CHECK(!strcmp(g_accents[4].name, "Orange") && A.badge_color[BADGE_GIT] == (0x01000000u | GIT_ORANGE));
+        ST_CHECK(repo_color(&(GitSub){0}) == A.badge_color[BADGE_GIT] && badge_color(BADGE_GIT) == GIT_ORANGE && !repo_color(&g)); // (g: Borg, grey)
         st_shot("options-badges");
-        st_opt_click(st_opt_hit(HP_SWATCH, OPT_BADGE_GIT, ACCENT_COUNT + 1)); // Git's own orange (the Git row only)
-        ST_CHECK(A.badge_color[BADGE_GIT] == (0x01000000u | GIT_ORANGE) && !st_opt_hit(HP_SWATCH, OPT_BADGE_BORG, ACCENT_COUNT + 1));
+        ST_CHECK(!st_opt_hit(HP_SWATCH, OPT_BADGE_GIT, ACCENT_COUNT + 1)); // (no swatch past the palette)
         st_frames(1);
         st_opt_click(st_opt_hit(HP_TEXT, OPT_BADGE_BORG, 0)); // a colour of one's own: typed, then Enter
         ST_CHECK(g_opt.badge_focus == BADGE_BORG);

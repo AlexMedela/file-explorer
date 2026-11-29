@@ -144,11 +144,11 @@ static u32 badge_color(int badge) { return A.badge_color[badge] ? A.badge_color[
                           // ends below the folder drawn in it, so badges on the box's edge looked low)
 
 // A badge (BADGE_*) on the icon at (x, y), size px: at the lower right; slot 1 sits left of slot 0, slot 2 left of
-// that. Drawn in one colour (badge_color). The artwork is the custom icon theme's emblem (its own colours, unless one is picked), the desktop
+// that, at least 7 px. Drawn in one colour (badge_color), with a thin ring of the background. The artwork is the custom icon theme's emblem (its own colours, unless one is picked), the desktop
 // icon theme's, or the app's own.
 static bool draw_badge(f32 x, f32 y, f32 size, int badge, int slot, bool hidden) {
     int id = badge_art_id(badge);
-    f32 b = roundf(MAX(S(6), size * 0.32f));
+    f32 b = roundf(MAX(S(7), size * 0.32f));
     int px = MAX(8, (int)b);
     f32 bx = roundf(x + size - b * (1 + slot)), by = roundf(y + size * BADGE_BOTTOM - b);
     CustomIconTheme *ct = icon_custom();
@@ -160,7 +160,13 @@ static bool draw_badge(f32 x, f32 y, f32 size, int badge, int slot, bool hidden)
     draw_flush();
     SDL_SetTextureAlphaMod(t, (u8)(255.f * g_alpha * (hidden ? 0.55f : 1.f)));
     if (ink) {
-        Color c = C(badge_color(badge));
+        // a thin ring of the background round the shape (its four sides: a full one swallows a small mark), so the
+        // mark reads on any folder colour
+        Color r = C(g_icon_surface_bg ? g_icon_surface_bg : COL_BG), c = C(badge_color(badge));
+        SDL_SetTextureColorMod(t, (u8)(255 * r.r), (u8)(255 * r.g), (u8)(255 * r.b));
+        f32 o = MAX(1.f, roundf(S(1)));
+        static const int ring[4][2] = {{-1, 0}, {1, 0}, {0, -1}, {0, 1}};
+        for (int k = 0; k < 4; k++) SDL_RenderTexture(A.ren, t, NULL, &(SDL_FRect){bx + ring[k][0] * o, by + ring[k][1] * o, b, b});
         SDL_SetTextureColorMod(t, (u8)(255 * c.r), (u8)(255 * c.g), (u8)(255 * c.b));
     } else {
         f32 tint = icon_texture_tint(t);

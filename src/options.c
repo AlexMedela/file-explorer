@@ -42,7 +42,7 @@ static const OptDef g_opts[] = {
     {OC_APPEARANCE, OK_CHOICE, OPT_TITLE_BAR, "Title bar", "Window buttons and dragging: the desktop's own title bar (System), or Explorer's own on every desktop (Default)"},
     {OC_APPEARANCE, OK_BOOL, OPT_WINDOW_BUTTONS, "Window buttons", "Minimise, maximise and close at the top right of Explorer's own title bar; without them, the desktop's keys close it"},
     {OC_APPEARANCE, OK_BOOL, OPT_ROUND_CORNERS, "Rounded corners", "Round the window's corners with a drop shadow"},
-    {OC_BADGES, OK_BADGE, OPT_BADGE_GIT, "Git", "Git repository folders, and their tag: grey, Git's own orange, a swatch, or #RRGGBB then Enter"},
+    {OC_BADGES, OK_BADGE, OPT_BADGE_GIT, "Git", "Git repository folders, and their tag (a swatch, or #RRGGBB / #RGB then Enter; empty: grey)"},
     {OC_BADGES, OK_BADGE, OPT_BADGE_BORG, "Borg", "Borg backup repositories, and their tag (a swatch, or #RRGGBB / #RGB then Enter; empty: grey)"},
     {OC_BADGES, OK_BADGE, OPT_BADGE_SHARE, "Shared folder", "Folders shared over the network, mounted from a server, or a cloud's (Samba, NFS, WebDAV, rclone)"},
     {OC_BADGES, OK_BADGE, OPT_BADGE_LINK, "Symbolic link", "Links to files and folders"},
@@ -629,10 +629,13 @@ static void opt_int_fmt(int id, char *buf, size_t cap) {
     else snprintf(buf, cap, "%d px", opt_int_get(id));
 }
 
-#define GIT_ORANGE 0xF05032 // Git's own colour (git-scm.com), a swatch on the Git row
+#define GIT_ORANGE 0xF05032 // Git's own colour (git-scm.com): the badges' orange
 
-// A badge row's swatch colour: 0 the default grey, 1.. the accent presets, ACCENT_COUNT + 1 Git's orange.
-static u32 opt_badge_swatch(int i) { return i == 0 ? COL_TEXT_DIM : i <= ACCENT_COUNT ? g_accents[i - 1].rgb : GIT_ORANGE; }
+// A badge row's swatch colour: 0 the default grey, 1.. the accent presets (their orange is Git's).
+static u32 opt_badge_swatch(int i) {
+    if (i == 0) return COL_TEXT_DIM;
+    return !strcmp(g_accents[i - 1].name, "Orange") ? GIT_ORANGE : g_accents[i - 1].rgb;
+}
 
 // Options > Badges: the badge (BADGE_*) a row sets, -1 for any other row.
 static int opt_badge_of(int id) {
@@ -1147,16 +1150,14 @@ static void opt_draw_control(const OptDef *o, f32 x, f32 cy, f32 w) {
         }
         break;
     }
-    case OK_BADGE: { // the default grey, Git's own orange (Git row), the accent palette, and a field for any colour
+    case OK_BADGE: { // the default grey, the accent palette (with Git's orange), and a field for any colour
         int b = opt_badge_of(o->id);
         f32 sz = roundf(S(18)), gap = roundf(S(6)), fw = roundf(S(86));
-        bool brand = b == BADGE_GIT;
-        int n = 1 + brand + ACCENT_COUNT;
+        int n = 1 + ACCENT_COUNT;
         f32 x0 = x + w - (sz + gap) * (f32)n + gap;
         u32 cur = A.badge_color[b];
-        for (int k = 0; k < n; k++) {
-            int i = k == 0 ? 0 : brand && k == 1 ? ACCENT_COUNT + 1 : k - brand; // (swatch arg: 0 grey, 1.. presets, then Git's)
-            Rect r = {x0 + (sz + gap) * (f32)k, roundf(cy - sz * 0.5f), sz, sz};
+        for (int i = 0; i < n; i++) {
+            Rect r = {x0 + (sz + gap) * (f32)i, roundf(cy - sz * 0.5f), sz, sz};
             u32 col = opt_badge_swatch(i);
             bool on = i == 0 ? !cur : cur == (0x01000000u | col);
             if (opt_hover(r) || on)
