@@ -196,7 +196,9 @@ static void settings_migrate(int from) {
     (void)from; // (none yet: version 1 is the first)
 }
 
+static void settings_save_wait(void);
 static void settings_load(void) {
+    settings_save_wait(); // (a save still being written would otherwise land on what's loaded)
     settings_defaults();
     g_settings_other_len = 0;
     g_settings_other[0] = 0;
@@ -442,7 +444,8 @@ static void settings_load(void) {
 }
 
 static void layout_serialize(Node *n, char *buf, size_t cap, size_t *o);
-static void folders_save(void);
+static void folders_file(char *out, size_t cap);
+static bool g_fv_dirty; // (below, with folders.conf)
 
 // Session: panel tree + tabs (ptab=<panel>\t<is current>\t<path>\t<view>:<icon px>)
 static void session_write(FILE *f) {
@@ -678,29 +681,119 @@ static void settings_snapshot(void) {
     g_settings_disk = file_read_all(path);
 }
 
-static void settings_save(void) {
-    if (picker_active()) return; // a file chooser window never changes the settings or the session
-    char dir[PATH_MAX], path[PATH_MAX], tmp[PATH_MAX + 8];
-    settings_file(dir, sizeof dir, true);
-    settings_file(path, sizeof path, false);
-    mkdir_p(dir, 0700);
-    snprintf(tmp, sizeof tmp, "%s.tmp.%d", path, (int)getpid()); // (per process: two saving at once don't mix)
+// A save: what to write is taken on the main thread (settings_save_begin); reading the file, merging and writing
+// (settings_save_io) may run on a worker, as the main loop's saves after changes do (a config folder on a slow or
+// network disk would otherwise stall the window every few seconds while browsing).
+typedef struct {
+    char dir[PATH_MAX], path[PATH_MAX], fpath[PATH_MAX];
+    char *mine, *base, *disk_base; // this process's settings now, and at the last sync (settings_merge)
+    char *folders;                 // folders.conf as it should be; NULL: unchanged
+    char *text;                    // what was written to settings.conf
+    _Atomic int done;
+    bool applied;                  // the main thread took the result (settings_save_apply)
+} SetSave;
+static SetSave *g_setsave; // the one running on a worker
+
+static char *folders_text(void);
+
+static SetSave *settings_save_begin(void) {
     char *mine = settings_text();
-    if (!mine) return;
-    char *disk = file_read_all(path);
-    char *text = settings_merge(mine, g_settings_base, disk, g_settings_disk);
+    if (!mine) return NULL;
+    SetSave *j = xcalloc(1, sizeof *j);
+    j->mine = mine;
+    j->base = g_settings_base ? strdup(g_settings_base) : NULL;
+    j->disk_base = g_settings_disk ? strdup(g_settings_disk) : NULL;
+    settings_file(j->dir, sizeof j->dir, true);
+    settings_file(j->path, sizeof j->path, false);
+    if (g_fv_dirty) {
+        j->folders = folders_text();
+        folders_file(j->fpath, sizeof j->fpath);
+        g_fv_dirty = false;
+    }
+    A.settings_dirty = false; // (changes from here on are for the next save)
+    return j;
+}
+
+static void settings_save_io(SetSave *j) {
+    char tmp[PATH_MAX + 16];
+    mkdir_p(j->dir, 0700);
+    snprintf(tmp, sizeof tmp, "%s.tmp.%d", j->path, (int)getpid()); // (per process: two saving at once don't mix)
+    char *disk = file_read_all(j->path);
+    j->text = settings_merge(j->mine, j->base, disk, j->disk_base);
+    free(disk);
     FILE *f = fopen(tmp, "w");
-    bool ok = f && fputs(text, f) >= 0;
-    if (f && fclose(f) == 0 && ok) rename(tmp, path);
+    bool ok = f && fputs(j->text, f) >= 0;
+    if (f && fclose(f) == 0 && ok) rename(tmp, j->path);
     else unlink(tmp);
+    if (j->folders) {
+        snprintf(tmp, sizeof tmp, "%s.tmp", j->fpath);
+        f = fopen(tmp, "w");
+        ok = f && fputs(j->folders, f) >= 0;
+        if (f && fclose(f) == 0 && ok) rename(tmp, j->fpath);
+        else if (f) unlink(tmp);
+    }
+}
+
+static void settings_save_apply(SetSave *j) {
     free(g_settings_base);
     free(g_settings_disk);
-    g_settings_base = mine; // synced: ours as they are, the file as written
-    g_settings_disk = text;
-    free(disk);
-    folders_save();
-    A.settings_dirty = false;
+    g_settings_base = j->mine; // synced: ours as they were taken, the file as written
+    g_settings_disk = j->text;
+    j->mine = j->text = NULL;
+    j->applied = true;
     A.settings_saved = now_ns();
+}
+
+static void settings_save_free(SetSave *j) {
+    free(j->mine);
+    free(j->base);
+    free(j->disk_base);
+    free(j->folders);
+    free(j->text);
+    free(j);
+}
+
+static void settings_save_done(void *arg) {
+    SetSave *j = arg;
+    if (!j->applied) settings_save_apply(j);
+    if (g_setsave == j) g_setsave = NULL;
+    settings_save_free(j); // (only here: the worker's main_post comes last)
+}
+
+static void settings_save_job(void *arg) {
+    SetSave *j = arg;
+    settings_save_io(j);
+    atomic_store(&j->done, 1);
+    main_post(settings_save_done, j);
+}
+
+static bool settings_save_busy(void) { return g_setsave != NULL; }
+
+// Wait for a save on a worker to finish and take its result (before another save, a load, quitting).
+static void settings_save_wait(void) {
+    if (!g_setsave) return;
+    while (!atomic_load(&g_setsave->done)) SDL_Delay(1);
+    settings_save_apply(g_setsave);
+    g_setsave = NULL; // (settings_save_done frees it)
+}
+
+// Save now, here: the last save at quit, and where the file must be written before going on.
+static void settings_save(void) {
+    settings_save_wait();
+    if (picker_active()) return; // a file chooser window never changes the settings or the session
+    SetSave *j = settings_save_begin();
+    if (!j) return;
+    settings_save_io(j);
+    settings_save_apply(j);
+    settings_save_free(j);
+}
+
+// The main loop: changes saved a few seconds after they're made, on a worker.
+static void settings_save_tick(void) {
+    if (!A.settings_dirty || A.screenshot || g_setsave || now_ns() - A.settings_saved <= 3000000000ull) return;
+    if (picker_active()) { A.settings_dirty = false; return; }
+    if (!(g_setsave = settings_save_begin())) return;
+    pool_submit(settings_save_job, g_setsave);
 }
 
 // Layout tree as text: P<panel>, H<ratio>(a,b), V<ratio>(a,b)
@@ -993,20 +1086,17 @@ static void folders_load(void) {
     fclose(f);
 }
 
-static void folders_save(void) {
-    if (!g_fv_dirty) return;
-    char path[PATH_MAX], tmp[PATH_MAX + 8], dir[PATH_MAX];
-    settings_file(dir, sizeof dir, true);
-    mkdir_p(dir, 0700);
-    folders_file(path, sizeof path);
-    snprintf(tmp, sizeof tmp, "%s.tmp", path);
-    FILE *f = fopen(tmp, "w");
-    if (!f) return;
+// folders.conf as text (written with settings.conf, see settings_save_begin).
+static char *folders_text(void) {
+    char *buf = NULL;
+    size_t len = 0;
+    FILE *f = open_memstream(&buf, &len);
+    if (!f) return NULL;
     for (int i = 0; i < g_nfv; i++)
         if (!strpbrk(g_fv[i].path, "\n\r")) fprintf(f, "%d %d %d %d %d %d %d %d\t%s\n", g_fv[i].view, g_fv[i].icon, g_fv[i].sort, g_fv[i].desc, g_fv[i].group,
                 g_fv[i].recursive, g_fv[i].list, g_fv[i].listv, g_fv[i].path);
-    if (fclose(f) == 0) rename(tmp, path);
-    g_fv_dirty = false;
+    fclose(f);
+    return buf;
 }
 
 static FolderView *folder_view_find(const char *path, bool exact) {

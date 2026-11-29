@@ -7049,6 +7049,8 @@ static Tab *st_tab_at(const char *path) {
     return NULL;
 }
 
+static bool st_settings_saved(void) { return !settings_save_busy(); }
+
 static int run_selftest_m10(void) {
     st_wait();
     // --- command line + single instance ---
@@ -8624,7 +8626,27 @@ static int run_selftest_m10(void) {
         st_read_text(sp, text, sizeof text);
         ST_CHECK(strstr(text, "title_bar=app") && strstr(text, A.dim_inactive ? "dim_inactive=1" : "dim_inactive=0"));
         ST_CHECK(strstr(text, "settings_version=") != NULL);
+        // the same from the main loop's save, which runs on a worker: the file is written once it's done
+        tb = strstr(text, "title_bar=app");
+        if (tb) memcpy(tb, "title_bar=xyz", 13);
+        st_write_text(sp, text);
         A.dim_inactive = dim;
+        A.settings_dirty = true;
+        A.settings_saved = 0;
+        settings_save_tick();
+        ST_CHECK(settings_save_busy() && !A.settings_dirty);
+        ST_CHECK(st_wait_cond(st_settings_saved, 5000));
+        st_read_text(sp, text, sizeof text);
+        ST_CHECK(strstr(text, "title_bar=xyz") && strstr(text, A.dim_inactive ? "dim_inactive=1" : "dim_inactive=0"));
+        A.dim_inactive = !dim; // and a save right after one on a worker waits for it
+        A.settings_dirty = true;
+        A.settings_saved = 0;
+        settings_save_tick();
+        A.dim_inactive = dim;
+        settings_save();
+        ST_CHECK(!settings_save_busy());
+        st_read_text(sp, text, sizeof text);
+        ST_CHECK(strstr(text, A.dim_inactive ? "dim_inactive=1" : "dim_inactive=0") != NULL);
         // a file from before settings_version: backed up on load (settings_migrate runs on the original)
         char bak[PATH_MAX + 8];
         snprintf(bak, sizeof bak, "%s.bak", sp);
