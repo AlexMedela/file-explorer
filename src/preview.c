@@ -175,6 +175,114 @@ static bool newer_than(const char *a, i64 mtime) {
     return stat(a, &st) == 0 && st.st_size > 0 && st.st_mtime >= mtime;
 }
 
+// --- PNG writing (thumbnail cache, launcher icon) ------------------------------
+// RGBA8 PNGs written directly (SDL's PNG writer is newer than the oldest SDL we support). Compressed with zlib when
+// the system has it (loaded at run time: no build dependency), else stored deflate blocks.
+
+static u32 png_crc_table[256];
+static pthread_once_t g_png_once = PTHREAD_ONCE_INIT;
+static int (*z_compress2)(u8 *, unsigned long *, const u8 *, unsigned long, int);
+static unsigned long (*z_compress_bound)(unsigned long);
+
+static void png_init(void) {
+    for (u32 i = 0; i < 256; i++) {
+        u32 c = i;
+        for (int k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320u ^ (c >> 1) : c >> 1;
+        png_crc_table[i] = c;
+    }
+    void *z = dlopen("libz.so.1", RTLD_NOW | RTLD_LOCAL);
+    if (z) {
+        *(void **)&z_compress2 = dlsym(z, "compress2");
+        *(void **)&z_compress_bound = dlsym(z, "compressBound");
+        if (!z_compress2 || !z_compress_bound) z_compress2 = NULL;
+    }
+}
+
+static u32 png_crc32(u32 crc, const u8 *p, size_t n) {
+    for (crc ^= 0xFFFFFFFFu; n--; p++) crc = png_crc_table[(crc ^ *p) & 0xFF] ^ (crc >> 8);
+    return crc ^ 0xFFFFFFFFu;
+}
+
+static bool png_chunk(FILE *f, const char *type, const u8 *data, u32 n) {
+    u8 len[4] = {(u8)(n >> 24), (u8)(n >> 16), (u8)(n >> 8), (u8)n};
+    if (fwrite(len, 1, 4, f) != 4 || fwrite(type, 1, 4, f) != 4) return false;
+    if (n && fwrite(data, 1, n, f) != n) return false;
+    u32 c = png_crc32(png_crc32(0, (const u8 *)type, 4), data, n);
+    u8 b[4] = {(u8)(c >> 24), (u8)(c >> 16), (u8)(c >> 8), (u8)c};
+    return fwrite(b, 1, 4, f) == 4;
+}
+
+// dst written through a temporary file and renamed (readers never see half a file), with mode (less the umask).
+// text: tEXt chunks as "key", "value" pairs, NULL-terminated (may be NULL). compress: zlib when available.
+static bool png_write(const char *dst, const u8 *rgba, int w, int h, const char *const *text, bool compress, mode_t mode) {
+    pthread_once(&g_png_once, png_init);
+    size_t stride = (size_t)w * 4 + 1, raw_n = (size_t)h * stride;
+    u8 *raw = xmalloc(raw_n); // per row a filter byte (0: none) followed by the RGBA pixels
+    for (int y = 0; y < h; y++) {
+        raw[(size_t)y * stride] = 0;
+        memcpy(raw + (size_t)y * stride + 1, rgba + (size_t)y * w * 4, (size_t)w * 4);
+    }
+    u8 *idat = NULL;
+    size_t off = 0;
+    if (compress && z_compress2) {
+        unsigned long zn = z_compress_bound((unsigned long)raw_n);
+        idat = xmalloc(zn);
+        if (z_compress2(idat, &zn, raw, (unsigned long)raw_n, 6) == 0) off = zn;
+        else { free(idat); idat = NULL; }
+    }
+    if (!idat) {
+        size_t nblocks = (raw_n + 65534) / 65535;
+        idat = xmalloc(raw_n + nblocks * 5 + 8);
+        idat[off++] = 0x78; // zlib header: deflate, 32K window
+        idat[off++] = 0x01;
+        for (size_t left = raw_n; left; ) {
+            u32 blk = (u32)MIN(left, 65535);
+            idat[off] = blk == left; // BFINAL on the last block, BTYPE=00 (stored)
+            idat[off + 1] = blk & 0xFF;
+            idat[off + 2] = (u8)(blk >> 8);
+            idat[off + 3] = ~idat[off + 1];
+            idat[off + 4] = ~idat[off + 2];
+            off += 5;
+            memcpy(idat + off, raw + raw_n - left, blk);
+            off += blk;
+            left -= blk;
+        }
+        u32 a = 1, b = 0; // adler32 of the uncompressed bytes
+        for (size_t i = 0; i < raw_n; i++) {
+            a = (a + raw[i]) % 65521;
+            b = (b + a) % 65521;
+        }
+        idat[off++] = (u8)(b >> 8);
+        idat[off++] = (u8)b;
+        idat[off++] = (u8)(a >> 8);
+        idat[off++] = (u8)a;
+    }
+    u8 ihdr[13] = {(u8)(w >> 24), (u8)(w >> 16), (u8)(w >> 8), (u8)w,
+                   (u8)(h >> 24), (u8)(h >> 16), (u8)(h >> 8), (u8)h, 8, 6, 0, 0, 0};
+    static const u8 sig[8] = {137, 80, 78, 71, 13, 10, 26, 10};
+    char tmp[PATH_MAX + 80];
+    snprintf(tmp, sizeof tmp, "%s.%d.tmp", dst, (int)syscall(SYS_gettid)); // (thumbnail workers may write the same one)
+    int fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, mode);
+    FILE *f = fd >= 0 ? fdopen(fd, "wb") : NULL;
+    if (!f && fd >= 0) close(fd);
+    bool ok = f && fwrite(sig, 1, 8, f) == 8 && png_chunk(f, "IHDR", ihdr, 13);
+    for (int i = 0; ok && text && text[i] && text[i + 1]; i += 2) {
+        char chunk[PATH_MAX * 3 + 64];
+        size_t kl = strlen(text[i]), vl = strlen(text[i + 1]);
+        if (kl + 1 + vl > sizeof chunk) continue;
+        memcpy(chunk, text[i], kl + 1); // keyword, NUL, text
+        memcpy(chunk + kl + 1, text[i + 1], vl);
+        ok = png_chunk(f, "tEXt", (const u8 *)chunk, (u32)(kl + 1 + vl));
+    }
+    ok = ok && png_chunk(f, "IDAT", idat, (u32)off) && png_chunk(f, "IEND", NULL, 0);
+    if (f) ok = fclose(f) == 0 && ok;
+    free(raw);
+    free(idat);
+    if (!ok) { unlink(tmp); return false; }
+    if (rename(tmp, dst) != 0) { unlink(tmp); return false; }
+    return true;
+}
+
 // --- freedesktop thumbnailers ----------------------------------------------
 
 typedef struct { char *exec; char *mimes; } Thumbnailer; // mimes: ";a/b;c/d;"
@@ -495,6 +603,71 @@ static bool thumb_capable(const char *name) {
     return ext_in(ext, STB_EXTS) || mime_for_ext(ext) != NULL;
 }
 
+// The shared freedesktop thumbnail cache: its size folders (the longest side of what they hold), and where a size's
+// thumbnail of uri lives.
+static const struct { const char *dir; int px; } g_fd_sizes[] = {{"normal", 128}, {"large", 256}, {"x-large", 512}, {"xx-large", 1024}};
+
+static void fd_thumb_dir(char *out, size_t cap, const char *size_dir) {
+    const char *xc = getenv("XDG_CACHE_HOME"), *home = getenv("HOME");
+    if (xc && xc[0] == '/') snprintf(out, cap, "%s/thumbnails/%s", xc, size_dir);
+    else snprintf(out, cap, "%s/.cache/thumbnails/%s", home ? home : "/tmp", size_dir);
+}
+
+// For a thumbnail drawn at px: shrinks by a whole factor, but not below px - up to 1.5x px stays (the GPU scales it
+// down smoothly), where downscale's "at most px" could halve a 256 px picture for a 200 px cell and blur it.
+static u8 *downscale_thumb(u8 *src, int w, int h, int px, int *ow, int *oh) {
+    int l = MAX(w, h), f = MAX(1, (int)ceil(l / (1.5 * px)));
+    return downscale(src, w, h, (l + f - 1) / f, ow, oh);
+}
+
+static bool load_thumb_png(PreviewResult *r, const char *file, int px) {
+    int w, h, n;
+    u8 *p = stbi_load(file, &w, &h, &n, 4);
+    if (!p) return false;
+    r->rgba = downscale_thumb(p, w, h, px, &r->w, &r->h);
+    r->kind = PV_IMAGE;
+    return true;
+}
+
+// A picture's grid thumbnail. Pictures the app decodes itself (stb_image): first the shared cache, at a size no
+// smaller than asked (never blurrier than decoding); else the original, and when that was big (a photo: slow to
+// decode), its thumbnail goes into the shared cache (freedesktop spec: Thumb::URI / Thumb::MTime), so the next time -
+// and other file managers - find it there.
+static bool thumb_picture(ThumbReq *r, PreviewResult *out, i64 mtime) {
+    char enc[PATH_MAX * 3], uri[PATH_MAX * 3 + 8], md5[33], dir[PATH_MAX], f[PATH_MAX + 64];
+    url_encode_path(r->path, enc, sizeof enc);
+    snprintf(uri, sizeof uri, "file://%s", enc);
+    md5_hex(uri, strlen(uri), md5);
+    int b = 0;
+    while (b + 1 < (int)ARRAY_COUNT(g_fd_sizes) && g_fd_sizes[b].px < r->px) b++;
+    for (int i = b; i < (int)ARRAY_COUNT(g_fd_sizes); i++) {
+        fd_thumb_dir(dir, sizeof dir, g_fd_sizes[i].dir);
+        snprintf(f, sizeof f, "%s/%s.png", dir, md5);
+        if (newer_than(f, mtime) && load_thumb_png(out, f, r->px)) return true;
+    }
+    int w = 0, h = 0, n = 0;
+    if (!stbi_info(r->path, &w, &h, &n) || (i64)w * h > 60000000) return false;
+    u8 *px = stbi_load(r->path, &w, &h, &n, 4);
+    if (!px) return false;
+    int bp = g_fd_sizes[b].px;
+    fd_thumb_dir(dir, sizeof dir, g_fd_sizes[b].dir);
+    bool in_cache = !strncmp(r->path, dir, strlen(dir) - strlen(g_fd_sizes[b].dir)); // (never thumbnails of thumbnails)
+    if ((i64)w * h > 4ll * bp * bp && !in_cache) {
+        int cw, ch;
+        px = downscale(px, w, h, bp, &cw, &ch); // (frees the original when it shrinks)
+        w = cw;
+        h = ch;
+        char mt[32];
+        snprintf(mt, sizeof mt, "%lld", (long long)mtime);
+        const char *text[] = {"Thumb::URI", uri, "Thumb::MTime", mt, "Software", "File Explorer", NULL};
+        snprintf(f, sizeof f, "%s/%s.png", dir, md5);
+        if (mkdir_p(dir, 0700) == 0) png_write(f, px, w, h, text, true, 0600);
+    }
+    out->rgba = downscale_thumb(px, w, h, r->px, &out->w, &out->h);
+    out->kind = PV_IMAGE;
+    return true;
+}
+
 static void thumb_build(ThumbReq *r) {
     char ext[24];
     path_ext_lower(r->path, ext, sizeof ext);
@@ -504,10 +677,7 @@ static void thumb_build(ThumbReq *r) {
     struct stat st;
     bool ok = false;
     if (stat(r->path, &st) == 0) {
-        if (ext_in(ext, STB_EXTS) && st.st_size < (80ll << 20)) {
-            int w = 0, h = 0, n = 0;
-            if (stbi_info(r->path, &w, &h, &n) && (i64)w * h <= 60000000) ok = load_image(&tmp, r->path);
-        }
+        if (ext_in(ext, STB_EXTS) && st.st_size < (80ll << 20)) ok = thumb_picture(r, &tmp, st.st_mtime);
         if (!ok) ok = try_thumbnail(&tmp, r->path, st.st_mtime, ext);
         if (!ok && !strcmp(ext, "svg")) ok = load_svg_preview(&tmp, r->path);
     }
