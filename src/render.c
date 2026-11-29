@@ -2103,7 +2103,8 @@ static void du_small_label(char *out, size_t cap, u64 files) {
     snprintf(out, cap, "%s small file%s", n, files == 1 ? "" : "s");
 }
 
-// Lay out and draw a folder's contents inside r; nested folders get a title strip and their own contents.
+// Lay out a folder's contents inside r (cells; du_draw_cells draws them); nested folders get a title strip and their
+// own contents.
 static void du_tm_folder(DuView *v, DuItem *it, Rect r, int depth) {
     int n;
     DuEnt *e = du_ents(it, &n);
@@ -2128,36 +2129,12 @@ static void du_tm_folder(DuView *v, DuItem *it, Rect r, int depth) {
         c->files = e[i].files;
         c->kind = e[i].kind;
         c->depth = (u8)MIN(depth, 255);
-        if (e[i].kind == DUC_SMALL) {
-            Color bg = du_small_col();
-            draw_rect(cr.x, cr.y, cr.w, cr.h, bg);
-            char lb[64];
-            du_small_label(lb, sizeof lb, e[i].files);
-            du_leaf_text(cr, lb, e[i].size, bg);
-        } else if (e[i].kind == DUC_FILE) {
-            Color bg = du_file_col(e[i].it->cat);
-            draw_rect(cr.x, cr.y, cr.w, cr.h, bg);
-            du_leaf_text(cr, e[i].it->name, e[i].size, bg);
-        } else {
+        if (e[i].kind == DUC_FOLDER) {
             f32 th = roundf(fs->line_h + S(5));
             bool nest = cr.w >= S(44) && cr.h >= th + S(18) && depth < 12 && v->ncells < 40000 &&
                         atomic_load_explicit(&e[i].it->kids, memory_order_acquire);
-            if (!nest) {
-                Color bg = du_dir_col(e[i].it);
-                draw_rect(cr.x, cr.y, cr.w, cr.h, bg);
-                du_leaf_text(cr, e[i].it->name, e[i].size, bg);
-                continue;
-            }
+            if (!nest) continue;
             c->kind = DUC_FRAME;
-            Color fb = du_mix(COL_BG, COL_TEXT, MIN(0.07f + 0.035f * (f32)depth, 0.24f));
-            draw_rect(cr.x, cr.y, cr.w, cr.h, fb);
-            char sz[32];
-            fmt_size(sz, sizeof sz, e[i].size);
-            f32 sw = text_width(fs, sz, (int)strlen(sz)), pad = roundf(S(5));
-            f32 tyy = text_y(fs, cr.y, th);
-            bool fits = cr.w > sw + S(60);
-            draw_text_fit(fs, cr.x + pad, tyy, cr.w - pad * 2 - (fits ? sw + S(8) : 0), e[i].it->name, (int)strlen(e[i].it->name), C(COL_TEXT), 0);
-            if (fits) draw_text(fs, cr.x + cr.w - pad - sw, tyy, sz, (int)strlen(sz), C(COL_TEXT_DIM));
             Rect in = {cr.x + roundf(S(2)), cr.y + th, cr.w - roundf(S(4)), cr.h - th - roundf(S(2))};
             du_tm_folder(v, e[i].it, in, depth + 1);
         }
@@ -2167,8 +2144,8 @@ static void du_tm_folder(DuView *v, DuItem *it, Rect r, int depth) {
     free(e);
 }
 
-// Sunburst: rings outwards from the folder in the middle, each child an arc sized by its share. Colours as in the
-// treemap (folders slate, files by type); neighbouring folders alternate shades.
+// Sunburst: rings outwards from the folder in the middle, each child an arc sized by its share (cells, drawn by
+// du_draw_cells).
 static void du_sb_folder(DuView *v, DuItem *it, f64 a0, f64 a1, int depth, int maxd, f32 ring) {
     int n;
     DuEnt *e = du_ents(it, &n);
@@ -2177,24 +2154,13 @@ static void du_sb_folder(DuView *v, DuItem *it, f64 a0, f64 a1, int depth, int m
     for (int i = 0; i < n; i++) total += (f64)e[i].size;
     f32 r0 = v->hole + (f32)(depth - 1) * ring, r1 = r0 + ring - MAX(1.f, roundf(S(1.5f)));
     f64 a = a0;
-    Font *fs = &A.font_small;
     for (int i = 0; i < n; i++) {
         f64 span = (a1 - a0) * (f64)e[i].size / total;
         f64 b0 = a, b1 = a + span;
         a = b1;
         if (span * r1 < S(1.2f)) continue; // too thin to see
-        Color col;
-        if (e[i].kind == DUC_SMALL) col = du_small_col();
-        else if (e[i].kind == DUC_FILE) col = du_file_col(e[i].it->cat);
-        else {
-            Color fc = du_dir_col(e[i].it), tc = C(i & 1 ? COL_BG : COL_TEXT), bg = C(COL_BG);
-            f32 t = (i & 1) ? 0.12f : 0.08f, d = MIN(0.06f * (f32)(depth - 1), 0.3f);
-            col = (Color){fc.r + (tc.r - fc.r) * t, fc.g + (tc.g - fc.g) * t, fc.b + (tc.b - fc.b) * t, 1.f};
-            col = (Color){col.r + (bg.r - col.r) * d, col.g + (bg.g - col.g) * d, col.b + (bg.b - col.b) * d, 1.f};
-        }
-        f64 g = MIN(span * 0.25, (f64)S(0.75f) / r1); // a hairline between segments
-        draw_arc_band(v->cx, v->cy, r0, r1, (f32)(b0 + g), (f32)(b1 - g), col);
         DuCell *c = du_cell_add(v);
+        c->odd = i & 1;
         c->ring = true;
         c->r0 = r0;
         c->r1 = r1;
@@ -2206,19 +2172,59 @@ static void du_sb_folder(DuView *v, DuItem *it, f64 a0, f64 a1, int depth, int m
         c->files = e[i].files;
         c->kind = e[i].kind;
         c->depth = (u8)depth;
-        if (depth == 1 && e[i].it && e[i].it->name && ring > fs->line_h + S(4)) { // names on the inner ring
-            f32 mid = (r0 + r1) * 0.5f, am = (f32)((b0 + b1) * 0.5);
-            const char *nm = e[i].it->name;
-            f32 room = MIN((f32)(span * mid) * 0.8f, ring * 1.6f), tw = text_width(fs, nm, (int)strlen(nm));
-            if (room > S(36)) {
-                f32 w = MIN(tw, room);
-                Color tc = du_lum(col) > 0.55f ? C(0x15171C) : C(0xF4F5F7);
-                draw_text_fit(fs, v->cx + cosf(am) * mid - w * 0.5f, v->cy + sinf(am) * mid - fs->line_h * 0.5f, room, nm, (int)strlen(nm), tc, 0);
-            }
-        }
         if (e[i].kind == DUC_FOLDER && depth < maxd && v->ncells < 40000) du_sb_folder(v, e[i].it, b0, b1, depth + 1, maxd, ring);
     }
     free(e);
+}
+
+// The map from its cells (laid out once for each size, folder and scan state): treemap cells, or sunburst arcs.
+// Colours are worked out here, so a theme change needs no new layout.
+static void du_draw_cells(DuView *v) {
+    Font *fs = &A.font_small;
+    f32 th = roundf(fs->line_h + S(5)), pad = roundf(S(5));
+    for (int i = 0; i < v->ncells; i++) {
+        DuCell *c = &v->cells[i];
+        Color col = c->kind == DUC_SMALL ? du_small_col() : c->kind == DUC_FILE ? du_file_col(c->it->cat) : du_dir_col(c->it);
+        if (c->ring) { // folders: neighbours alternate shades, deeper rings fade into the background
+            if (c->kind != DUC_SMALL && c->kind != DUC_FILE) {
+                Color tc = C(c->odd ? COL_BG : COL_TEXT), bg = C(COL_BG);
+                f32 t = c->odd ? 0.12f : 0.08f, d = MIN(0.06f * (f32)(c->depth - 1), 0.3f);
+                col = (Color){col.r + (tc.r - col.r) * t, col.g + (tc.g - col.g) * t, col.b + (tc.b - col.b) * t, 1.f};
+                col = (Color){col.r + (bg.r - col.r) * d, col.g + (bg.g - col.g) * d, col.b + (bg.b - col.b) * d, 1.f};
+            }
+            f64 span = (f64)c->a1 - (f64)c->a0;
+            f64 g = MIN(span * 0.25, (f64)S(0.75f) / c->r1); // a hairline between segments
+            draw_arc_band(v->cx, v->cy, c->r0, c->r1, (f32)(c->a0 + g), (f32)(c->a1 - g), col);
+            if (c->depth == 1 && c->it && c->it->name && v->ring > fs->line_h + S(4)) { // names on the inner ring
+                f32 mid = (c->r0 + c->r1) * 0.5f, am = (f32)(((f64)c->a0 + (f64)c->a1) * 0.5);
+                const char *nm = c->it->name;
+                f32 room = MIN((f32)(span * mid) * 0.8f, v->ring * 1.6f), tw = text_width(fs, nm, (int)strlen(nm));
+                if (room > S(36)) {
+                    f32 w = MIN(tw, room);
+                    Color tc = du_lum(col) > 0.55f ? C(0x15171C) : C(0xF4F5F7);
+                    draw_text_fit(fs, v->cx + cosf(am) * mid - w * 0.5f, v->cy + sinf(am) * mid - fs->line_h * 0.5f, room, nm, (int)strlen(nm), tc, 0);
+                }
+            }
+            continue;
+        }
+        Rect cr = c->r;
+        if (c->kind != DUC_FRAME) {
+            draw_rect(cr.x, cr.y, cr.w, cr.h, col);
+            char lb[64];
+            if (c->kind == DUC_SMALL) du_small_label(lb, sizeof lb, c->files);
+            du_leaf_text(cr, c->kind == DUC_SMALL ? lb : c->it->name, c->size, col);
+            continue;
+        }
+        Color fb = du_mix(COL_BG, COL_TEXT, MIN(0.07f + 0.035f * (f32)c->depth, 0.24f));
+        draw_rect(cr.x, cr.y, cr.w, cr.h, fb);
+        char sz[32];
+        fmt_size(sz, sizeof sz, c->size);
+        f32 sw = text_width(fs, sz, (int)strlen(sz));
+        f32 tyy = text_y(fs, cr.y, th);
+        bool fits = cr.w > sw + S(60);
+        draw_text_fit(fs, cr.x + pad, tyy, cr.w - pad * 2 - (fits ? sw + S(8) : 0), c->it->name, (int)strlen(c->it->name), C(COL_TEXT), 0);
+        if (fits) draw_text(fs, cr.x + cr.w - pad - sw, tyy, sz, (int)strlen(sz), C(COL_TEXT_DIM));
+    }
 }
 
 static void du_outline(Rect r, f32 t, Color c) {
@@ -2431,21 +2437,39 @@ static void draw_diskuse(Pane *p, bool active) {
     v->legend = (Rect){v->map.x, v->map.y + v->map.h, v->map.w, lgh};
     du_rows(v);
     draw_du_header(p, v);
-    v->ncells = 0;
     Rect mr = v->map;
-    if (v->cur && mr.w > S(40) && mr.h > S(40)) {
-        ClipSave cs = draw_clip_push((SDL_Rect){(int)mr.x, (int)mr.y, (int)mr.w, (int)mr.h});
-        if (A.du_style == 0) {
-            draw_rect(mr.x, mr.y, mr.w, mr.h, du_mix(COL_BG, COL_TEXT, 0.05f));
-            du_tm_folder(v, v->cur, mr, 0);
-        } else {
+    bool show = v->cur && mr.w > S(40) && mr.h > S(40);
+    // the layout (up to 40,000 cells, sorted folder by folder) is kept while nothing it depends on changes
+    bool fin = atomic_load_explicit(&v->s->finished, memory_order_acquire);
+    if (!show || !fin || !v->lay.ok || v->lay.s != v->s || v->lay.t_start != v->s->t_start || v->lay.cur != v->cur ||
+        memcmp(&v->lay.map, &mr, sizeof mr) || v->lay.scale != A.scale || v->lay.line_h != fs->line_h ||
+        v->lay.style != A.du_style || v->lay.gen != g_du_gen) {
+        v->ncells = 0;
+        if (show && A.du_style == 0) du_tm_folder(v, v->cur, mr, 0);
+        else if (show) {
             v->cx = roundf(mr.x + mr.w * 0.5f);
             v->cy = roundf(mr.y + mr.h * 0.5f);
             f32 R = MIN(mr.w, mr.h) * 0.5f - S(4);
             v->hole = MAX(S(36), R * 0.2f);
             int maxd = CLAMP((int)((R - v->hole) / S(34)), 2, 6);
-            f32 ring = (R - v->hole) / (f32)maxd;
-            du_sb_folder(v, v->cur, -M_PI * 0.5, M_PI * 1.5, 1, maxd, ring);
+            v->ring = (R - v->hole) / (f32)maxd;
+            du_sb_folder(v, v->cur, -M_PI * 0.5, M_PI * 1.5, 1, maxd, v->ring);
+        }
+        v->lay.ok = show && fin;
+        v->lay.s = v->s;
+        v->lay.t_start = v->s->t_start;
+        v->lay.cur = v->cur;
+        v->lay.map = mr;
+        v->lay.scale = A.scale;
+        v->lay.line_h = fs->line_h;
+        v->lay.style = A.du_style;
+        v->lay.gen = g_du_gen;
+    }
+    if (show) {
+        ClipSave cs = draw_clip_push((SDL_Rect){(int)mr.x, (int)mr.y, (int)mr.w, (int)mr.h});
+        if (A.du_style == 0) draw_rect(mr.x, mr.y, mr.w, mr.h, du_mix(COL_BG, COL_TEXT, 0.05f));
+        du_draw_cells(v);
+        if (A.du_style != 0) {
             bool ch = hand_if(A.mouse_in && hypotf(A.mx - v->cx, A.my - v->cy) < v->hole && A.drag == DRAG_NONE && !A.menu.open);
             draw_arc_band(v->cx, v->cy, 0, v->hole - S(2), 0, 2 * (f32)M_PI, C(ch ? COL_CONTROL_HOVER : COL_CHIP));
             char sz[32];

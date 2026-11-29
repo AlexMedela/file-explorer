@@ -10595,15 +10595,19 @@ static void git_action(Pane *p, int act) {
 // kind: a folder with its children drawn inside, a folder too small for that, a file, a folder's small files
 // grouped, a sunburst segment of any of those (r0..r1, a0..a1)
 enum { DUC_FRAME, DUC_FOLDER, DUC_FILE, DUC_SMALL };
-typedef struct { Rect r; DuItem *it, *parent; u64 size, files; u8 kind, depth; bool ring; f32 r0, r1, a0, a1; } DuCell;
+typedef struct { Rect r; DuItem *it, *parent; u64 size, files; u8 kind, depth; bool ring, odd; f32 r0, r1, a0, a1; } DuCell;
 
 typedef struct DuView {
     DuScan *s;
     DuItem *cur;  // the item for the pane's folder (NULL until that part is read)
     DuItem *pick; // selected in the map or the list
     char cur_path[PATH_MAX];
-    DuCell *cells; // what the last frame drew, parents before children (hit testing)
+    DuCell *cells; // what the map shows, parents before children (drawing, hit testing)
     int ncells, capcells;
+    // what the cells were laid out for: kept until one of these changes (a finished scan doesn't change but for
+    // items removed, g_du_gen; one still running is laid out again each frame)
+    struct { DuScan *s; u64 t_start; DuItem *cur; Rect map; f32 scale, line_h; int style; u32 gen; bool ok; } lay;
+    f32 ring;      // sunburst: the width of a ring
     DuItem **rows; // the list beside the map: cur's children, biggest first
     int nrows, caprows;
     int lcur;      // pick's row (-1: none or deeper)
@@ -10700,6 +10704,7 @@ static void du_view_attach(Pane *p, DuScan *s) {
     v->cur = v->pick = NULL;
     v->cur_path[0] = 0;
     v->ncells = v->nrows = 0;
+    v->lay.ok = false;
     v->lcur = -1;
 }
 
