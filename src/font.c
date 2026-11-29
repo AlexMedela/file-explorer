@@ -23,7 +23,10 @@ typedef struct {
     f32 ascent, descent, line_h;
     Glyph *tab;
     u32 tab_cap, tab_count;
+    u32 nocover[256]; // codepoints (+1) no installed font has: font_fallback doesn't ask fontconfig again
 } Font;
+
+static u32 g_text_gen = 1; // bumped when any font's faces or size change: shape.c's cached runs are stale then
 
 static FT_Library g_ft;
 static const char *g_ui_families[] = {"Inter", "Segoe UI", "Noto Sans", "Open Sans", "Cantarell", "DejaVu Sans", "sans-serif"};
@@ -169,6 +172,7 @@ static bool font_add_face(Font *f, const char *path, int index) {
 static bool font_init(Font *f, const char *path, int px) {
     memset(f, 0, sizeof *f);
     f->px = px;
+    g_text_gen++;
     if (!font_add_face(f, path, 0)) return false;
     font_update_metrics(f);
     f->tab_cap = 1024;
@@ -180,6 +184,7 @@ static bool font_init(Font *f, const char *path, int px) {
 
 static void font_set_px(Font *f, int px) {
     f->px = px;
+    g_text_gen++;
     for (int i = 0; i < f->nfaces; i++) {
         if (FT_IS_SCALABLE(f->faces[i])) {
             FT_Set_Pixel_Sizes(f->faces[i], 0, (FT_UInt)px);
@@ -207,6 +212,8 @@ static bool font_replace(Font *f, const char *path) {
     f->faces[0] = face;
     f->paths[0] = strdup(path);
     f->nfaces = 1;
+    memset(f->nocover, 0, sizeof f->nocover); // (fallbacks are looked up again for the new family)
+    g_text_gen++;
     font_update_metrics(f);
     font_clear_cache(f);
     return true;
@@ -299,6 +306,8 @@ static int font_fallback(Font *f, u32 cp) {
     for (int i = 1; i < f->nfaces; i++)
         if (FT_Get_Char_Index(f->faces[i], cp)) return i;
     if (f->nfaces >= FONT_MAX_FACES) return -1;
+    u32 *nc = &f->nocover[(cp * 2654435761u) >> 24];
+    if (*nc == cp + 1) return -1; // known: nothing covers it (FcFontMatch takes long; shaping asks every time)
     int result = -1;
     FcPattern *pat = FcPatternCreate();
     FcCharSet *cs = FcCharSetCreate();
@@ -327,6 +336,7 @@ static int font_fallback(Font *f, u32 cp) {
     }
     FcCharSetDestroy(cs);
     FcPatternDestroy(pat);
+    if (result < 0) *nc = cp + 1;
     return result;
 }
 

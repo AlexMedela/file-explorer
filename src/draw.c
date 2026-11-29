@@ -478,8 +478,11 @@ static void draw_text_fit(Font *f, f32 x, f32 y, f32 maxw, const char *s, int le
     if (avail <= 0) return;
     if (text_complex(s, len) && len < 4096) {
         // Shaped widths don't add up per character: find the longest prefix that fits by bisection, and lay it
-        // out together with the ellipsis so it lands on the correct side of right-to-left text.
+        // out together with the ellipsis so it lands on the correct side of right-to-left text. The cut is
+        // remembered with the text's cached run: the same name is elided to the same width frame after frame.
+        ShapeEntry *e = shape_find(f, s, len);
         int lo = 0, hi = len;
+        if (e && e->fit_avail == avail) lo = hi = e->fit_lo;
         while (lo < hi) {
             int mid = (lo + hi + 1) / 2;
             while (mid > lo && ((u8)s[mid] & 0xC0) == 0x80) mid--; // character boundary
@@ -491,6 +494,7 @@ static void draw_text_fit(Font *f, f32 x, f32 y, f32 maxw, const char *s, int le
             else hi = mid - 1;
         }
         while (lo > 0 && ((u8)s[lo] & 0xC0) == 0x80) lo--;
+        if ((e = shape_find(f, s, len))) e->fit_avail = avail, e->fit_lo = lo; // (again: measuring may have evicted it)
         char buf[4096 + 4];
         memcpy(buf, s, (size_t)lo);
         memcpy(buf + lo, ELLIPSIS, 3);
