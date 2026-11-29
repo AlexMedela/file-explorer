@@ -28,7 +28,8 @@ At runtime:
 - A polkit authentication agent for "Retry as administrator" (desktops ship one; on tiling compositors start e.g.
   `hyprpolkitagent` or `polkit-gnome`).
 - Optional: `xdg-utils` (files open with the default app from the desktop entries; xdg-open is the fallback), freedesktop
-  thumbnailers (ffmpegthumbnailer, evince, glycin, ...) for video/PDF/HEIF previews (SVGs are also drawn built in when none is installed), `udisks2` to mount drives,
+  thumbnailers (ffmpegthumbnailer, evince, glycin, ...) for video/PDF/HEIF previews (SVGs are also drawn built in when none is installed), `libjpeg-turbo` (`libturbojpeg0` / `turbojpeg`) for faster photo
+  thumbnails (loaded at run time; without it JPEGs are decoded whole), `udisks2` to mount drives,
   `gvfs` for network locations, `rclone` for cloud storage. Phones and cameras on a cable use the built-in connector
   (`gvfs-mtp` / `gvfs-gphoto2` are fallbacks).
 
