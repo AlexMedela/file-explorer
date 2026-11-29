@@ -11463,6 +11463,9 @@ static struct {
     CmpJob *old;                // the previous one, shown until the new one is done
     bool diff_only, contents;
     u32 cnt[2][4];              // per side: only here, newer here, differ (same date), file vs folder
+    bool nest_check;            // one root's path is inside the other's: the first comparison checks the filesystems
+    u32 follow_gen;             // the latest look-up of the folder to take the other side to (cmp_tick)
+    bool follow_busy;
 } g_cmp;
 
 static int cmp_side(const Pane *p) {
@@ -11548,10 +11551,17 @@ static void cmp_resort(void) {
     A.redraw = true;
 }
 
+static void cmp_end(void);
 static void cmp_job_done_cb(void *arg) {
     CmpJob *j = arg;
     j->delivered = true;
     if (j != g_cmp.job) { cmp_job_free(j); return; } // ended or replaced meanwhile
+    if (j->nested) { // (worked out on the comparison's thread: stat() of a network folder can take seconds)
+        cmp_end();
+        toast("One folder is inside the other");
+        return;
+    }
+    g_cmp.nest_check = false;
     if (g_cmp.old) { cmp_job_free(g_cmp.old); g_cmp.old = NULL; }
     cmp_counts();
     cmp_resort();
@@ -11564,13 +11574,15 @@ static void cmp_run(void) { // (again) - the old results stay on screen until th
             g_cmp.old = g_cmp.job;
         } else atomic_store(&g_cmp.job->cancel, 1); // its callback frees it
     }
-    g_cmp.job = cmp_job_start(g_cmp.root[0], g_cmp.root[1], g_cmp.contents);
+    g_cmp.job = cmp_job_start(g_cmp.root[0], g_cmp.root[1], g_cmp.contents, g_cmp.nest_check);
     A.redraw = true;
 }
 
 static void cmp_end(void) {
     if (!g_cmp.on) return;
     g_cmp.on = false;
+    g_cmp.follow_gen++; // (a look-up still out is ignored when it's back)
+    g_cmp.follow_busy = false;
     cmp_job_drop(g_cmp.job);
     if (g_cmp.old) cmp_job_free(g_cmp.old); // (an old one has always been delivered)
     g_cmp.job = g_cmp.old = NULL;
@@ -11592,9 +11604,7 @@ static void cmp_start(Tab *a, Tab *b) {
     Pane *pa = &a->pane[0], *pb = &b->pane[0];
     if (!cmp_pane_ok(pa) || !cmp_pane_ok(pb)) { toast("Compare works on two folders (not archives, the Trash or search results)"); return; }
     if (!strcmp(pa->path, pb->path)) { toast("Both panels show the same folder"); return; }
-    struct stat sa, sb; // (a snapshot inside the drive it's of is another filesystem: fine)
-    bool samefs = stat(pa->path, &sa) == 0 && stat(pb->path, &sb) == 0 && sa.st_dev == sb.st_dev;
-    if (samefs && (du_under(pa->path, pb->path) || du_under(pb->path, pa->path))) { toast("One folder is inside the other"); return; }
+    bool nest = du_under(pa->path, pb->path) || du_under(pb->path, pa->path); // (same filesystem too? the job looks)
     cmp_end();
     Panel *ord[MAX_PANELS];
     int n = panels_ordered(A.root, ord, 0), ia = -1, ib = -1;
@@ -11605,6 +11615,9 @@ static void cmp_start(Tab *a, Tab *b) {
     if (ib >= 0 && ia > ib) { Tab *t = a; a = b; b = t; }
     pa->du = pb->du = false; // the file lists (not disk usage maps)
     g_cmp.on = true;
+    g_cmp.nest_check = nest;
+    g_cmp.follow_gen++;
+    g_cmp.follow_busy = false;
     g_cmp.t[0] = a;
     g_cmp.t[1] = b;
     for (int s = 0; s < 2; s++) {
@@ -11613,6 +11626,30 @@ static void cmp_start(Tab *a, Tab *b) {
     }
     cmp_run();
     layout();
+}
+
+// Whether the other side has the folder to follow into is looked up on a worker: that side may be a network folder.
+typedef struct { u32 gen; int side; char want[PATH_MAX], from[PATH_MAX]; bool dir; } CmpFollow;
+
+static void cmp_follow_done(void *arg) {
+    CmpFollow *f = arg;
+    if (f->gen == g_cmp.follow_gen) {
+        g_cmp.follow_busy = false;
+        Tab *t = g_cmp.on ? g_cmp.t[f->side] : NULL;
+        Pane *o = t && tab_index(t) >= 0 ? &t->pane[0] : NULL;
+        if (o && f->dir && !strcmp(o->path, f->from)) { // (unless that side went somewhere else meanwhile)
+            pane_navigate(o, f->want, true);
+            snprintf(g_cmp.seen[f->side], sizeof g_cmp.seen[f->side], "%s", o->path);
+        }
+    }
+    free(f);
+}
+
+static void cmp_follow_job(void *arg) {
+    CmpFollow *f = arg;
+    struct stat st;
+    f->dir = stat(f->want, &st) == 0 && S_ISDIR(st.st_mode);
+    main_post(cmp_follow_done, f);
 }
 
 // Every loop: end when a side goes away or leaves its folder tree; going into a folder takes the other side along.
@@ -11636,10 +11673,14 @@ static void cmp_tick(void) {
         char want[PATH_MAX];
         snprintf(want, sizeof want, "%s%s%s", g_cmp.root[!s], rel[0] && g_cmp.root[!s][1] ? "/" : "", rel);
         if (!rel[0]) snprintf(want, sizeof want, "%s", g_cmp.root[!s]);
-        struct stat st;
-        if (strcmp(o->path, want) && stat(want, &st) == 0 && S_ISDIR(st.st_mode)) {
-            pane_navigate(o, want, true);
-            snprintf(g_cmp.seen[!s], sizeof g_cmp.seen[!s], "%s", o->path);
+        if (strcmp(o->path, want)) {
+            CmpFollow *f = xcalloc(1, sizeof *f);
+            f->gen = ++g_cmp.follow_gen; // (a newer step replaces one still being looked up)
+            f->side = !s;
+            snprintf(f->want, sizeof f->want, "%s", want);
+            snprintf(f->from, sizeof f->from, "%s", o->path);
+            g_cmp.follow_busy = true;
+            pool_submit(cmp_follow_job, f);
         }
     }
 }
