@@ -1313,7 +1313,7 @@ static void dirsize_start(Listing *L, bool visible, bool hidden, bool remote, co
         c->dirs[c->n++] = i;
     }
     if (!c->n) { free(c->dirs); free(c); return; }
-    SortCtx ctx = {L->entries, L->links, SORT_NAME, false, false, GROUP_NONE, 0, true};
+    SortCtx ctx = {.ents = L->entries, .links = L->links, .key = SORT_NAME, .group = GROUP_NONE, .dirs_first = true};
     qsort_r(c->dirs, c->n, sizeof(u32), cmp_entries, &ctx);
     c->L = L;
     listing_retain(L);
