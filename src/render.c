@@ -146,8 +146,7 @@ static u32 badge_color(int badge) { return A.badge_color[badge] ? A.badge_color[
 
 // A badge (BADGE_*) on the icon at (x, y), size px: at the lower right corner of the artwork just drawn there (icon
 // sets fill their square box differently: wide or squarer folders, padding below), so it sits on the folder's corner
-// with every set; slot 1 sits left of slot 0, slot 2 left of that, at least 7 px. Drawn in one colour (badge_color), with a thin ring of the background. The artwork is the custom icon theme's emblem (its own colours, unless one is picked), the desktop
-// icon theme's, or the app's own.
+// with every set; slot 1 sits left of slot 0, slot 2 left of that, at least 7 px. Drawn in one colour (badge_color), with a thin ring of the background. The artwork is the custom icon theme's emblem (its own colours, unless one is picked) or the app's own.
 static bool draw_badge(f32 x, f32 y, f32 size, int badge, int slot, bool hidden) {
     int id = badge_art_id(badge);
     f32 b = roundf(MAX(S(7), size * 0.32f));

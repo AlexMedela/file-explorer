@@ -194,7 +194,7 @@ static int badge_icon(int badge) {
     return c && c->badge[badge] ? ICON_BADGE_BASE + badge : -1;
 }
 
-// The badge's own id: its artwork is the theme's emblem, the desktop icon theme's, or the app's own.
+// The badge's own id: its artwork is the custom icon theme's emblem, or the app's own.
 static int badge_art_id(int badge) { return ICON_BADGE_BASE + badge; }
 
 // The trash's own bin (sidebar, tab, path bar): full when something is in it. A custom theme with its own bin but
@@ -549,7 +549,7 @@ static u8 *icon_raster(int id, int w, int h) {
     bool extra = id >= ICON_EXTRA_BASE && id < ICON_EXTRA_BASE + EXTRA_COUNT;
     CustomIconTheme *ct = icon_custom();
     bool extra_custom = extra && ct && ct->extra[id - ICON_EXTRA_BASE];
-    const u8 *sys = (icon_system_selected() || id >= ICON_BADGE_BASE || (extra && !extra_custom)) && w == h ? sysi_pixels(id, w) : NULL;
+    const u8 *sys = (icon_system_selected() || (extra && !extra_custom)) && w == h ? sysi_pixels(id, w) : NULL;
     if (sys) {
         u8 *buf = xmalloc((size_t)w * h * 4);
         memcpy(buf, sys, (size_t)w * h * 4);
@@ -1102,8 +1102,8 @@ static void icon_themes_readme(const char *dir) {
         "  backup.svg                  Borg/BorgBase/borgfs repository badge (preferred)\n"
         "  (also tried: emblem-mounted, emblem-synchronizing, emblem-shared,\n"
         "   emblem-backup, emblem-history)\n"
-        "  If an emblem is not provided by the custom theme, the app tries the\n"
-        "  desktop icon theme, then uses the built-in fallback badge.\n\n"
+        "  If an emblem is not provided by the custom theme, the app uses its\n"
+        "  built-in badge.\n\n"
         "Borg repository folders\n"
         "-----------------------\n"
         "  folder-backup.svg          Folder icon for Borg/BorgBase/borgfs repositories\n"
