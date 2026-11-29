@@ -498,10 +498,13 @@ static DuItem *du_find(DuScan *s, const char *path) {
     return it;
 }
 
+static u32 g_du_gen; // main thread: bumped when items leave a scan (maps laid out before are out of date)
+
 // Deleted or trashed: out of the map, and its size out of every folder above it (main thread).
 static void du_remove(DuItem *it) {
     if (it->removed || !it->parent) return;
     it->removed = true;
+    g_du_gen++;
     u64 sz = atomic_load(&it->size), nf = atomic_load(&it->files), cb[DC_COUNT] = {0};
     if (it->cats) for (int c = 0; c < DC_COUNT; c++) cb[c] = atomic_load(&it->cats[c]);
     else if (it->kind == DK_FILE) cb[it->cat] = sz;
