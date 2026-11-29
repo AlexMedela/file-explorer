@@ -2177,7 +2177,10 @@ static void remote_mounts_load(void) {
     strv_free(g_remote, g_nremote);
     g_remote = NULL;
     g_nremote = 0;
-    FILE *f = fopen(mounts_file(), "r"); // the same table the Borg mount is read from
+    strv_free(g_borgfs, g_nborgfs);
+    g_borgfs = NULL;
+    g_nborgfs = 0;
+    FILE *f = fopen(mounts_file(), "r"); // (and the Borg filesystems among them, for borgfs_mount_at)
     if (!f) return;
     char line[PATH_MAX * 2], src[PATH_MAX], mp[PATH_MAX], type[64];
     static const char *types[] = {"nfs", "nfs4", "cifs", "smb3", "smbfs", "fuse.sshfs", "fuse.rclone", "fuse.gvfsd-fuse", "fuse.fe-device", "fuse.adbfs",
@@ -2186,14 +2189,39 @@ static void remote_mounts_load(void) {
         if (sscanf(line, "%4095s %4095s %63s", src, mp, type) != 3) continue;
         bool remote = false;
         for (size_t i = 0; i < ARRAY_COUNT(types) && !remote; i++) remote = !strcmp(type, types[i]);
-        remote |= !strcmp(src, "borgfs") && !strncmp(type, "fuse", 4); // Borg backups: every read goes through borg
+        bool borgfs = borgfs_line(src, type);
+        remote |= borgfs; // Borg backups: every read goes through borg
         if (!remote) continue;
         char clean[PATH_MAX];
         mount_unescape(mp, clean, sizeof clean);
+        if (borgfs) {
+            g_borgfs = xrealloc(g_borgfs, (size_t)(g_nborgfs + 1) * sizeof(char *));
+            g_borgfs[g_nborgfs++] = strdup(clean);
+        }
         g_remote = xrealloc(g_remote, (size_t)(g_nremote + 1) * sizeof(char *));
         g_remote[g_nremote++] = strdup(clean);
     }
     fclose(f);
+}
+
+// The configured share roots (Samba, NFS, WebDAV), scanned on a worker every ten seconds; the folder badges look
+// them up while drawing.
+static void local_shares_done(void *arg) {
+    free(g_local_shares);
+    g_local_shares = arg;
+    g_local_shares_busy = false;
+    A.redraw = true;
+}
+static void local_shares_job(void *arg) {
+    local_shares_scan(arg);
+    main_post(local_shares_done, arg);
+}
+static void local_shares_tick(void) {
+    u64 now = now_ns();
+    if (g_local_shares_busy || (g_local_shares_checked && now - g_local_shares_checked < 10ull * 1000000000ull)) return;
+    g_local_shares_checked = now;
+    g_local_shares_busy = true;
+    pool_submit(local_shares_job, xcalloc(1, sizeof(LocalShares)));
 }
 
 static bool path_in_cloud(const char *path); // rclone.c

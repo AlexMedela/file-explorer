@@ -172,7 +172,7 @@ static bool draw_badge(f32 x, f32 y, f32 size, int badge, int slot, bool hidden)
 static bool folder_is_share(const char *path) {
     if (!path || !path[0]) return false;
     if (borgfs_mount_at(path)) return false;                     // a Borg repository: it wears its own mark
-    if (local_share_kind(&g_local_shares, path)) return true; // a share configured here
+    if (local_share_kind(g_local_shares, path)) return true; // a share configured here (scanned on a worker)
     if (path_in_cloud(path)) return true;                      // a cloud remote (rclone, WebDAV)
     for (int i = 0; i < g_nremote; i++)                       // a mounted remote filesystem
         if (!strcmp(path, g_remote[i])) return true;

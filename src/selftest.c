@@ -5824,7 +5824,8 @@ static int run_selftest_m9(void) {
     { // the badges on a folder row: the share one, the symlink and the repository, stacked in that order
         char sp[PATH_MAX];
         snprintf(sp, sizeof sp, "/tmp/fe-m9-badges");
-        share_add(&g_local_shares, sp, LOCAL_SHARE_SMB);
+        if (!g_local_shares) g_local_shares = xcalloc(1, sizeof *g_local_shares);
+        share_add(g_local_shares, sp, LOCAL_SHARE_SMB);
         int b[3];
         GitSub g = {0};
         snprintf(g.branch, sizeof g.branch, "main");
@@ -10927,14 +10928,18 @@ static int run_selftest_borg(void) {
     FILE *mfd = fopen(mf, "w");
     ST_CHECK(mfd != NULL);
     if (mfd) {
-        fprintf(mfd, "borgfs %s/borgfs-mount fuse ro,nosuid,nodev,relatime 0 0\nfuse.borgfs2 %s/borgfs2-mount fuse ro 0 0\ntmpfs /run tmpfs rw 0 0\n", BORG_BASE, BORG_BASE);
+        fprintf(mfd, "borgfs %s/borgfs-mount fuse ro,nosuid,nodev,relatime 0 0\nfuse.borgfs2 %s/borgfs2-mount fuse ro 0 0\ntmpfs /run tmpfs rw 0 0\n"
+                     "me@borg.example.com:/data %s/sshfs-borg-host fuse.sshfs rw 0 0\n", BORG_BASE, BORG_BASE, BORG_BASE);
         fclose(mfd);
     }
     setenv("FE_MOUNTS", mf, 1);
+    remote_mounts_load(); // (what the draw asks: read when the mounts change, never per row)
     ST_CHECK(borgfs_mount_at(BORG_BASE "/borgfs-mount") && borgfs_mount_at(BORG_BASE "/borgfs-mount/inside"));
     ST_CHECK(borgfs_mount_at(BORG_BASE "/borgfs2-mount"));
     ST_CHECK(!borgfs_mount_at(BORG_BASE "/home/repo1") && !borgfs_mount_at(BORG_BASE "/nothing"));
+    ST_CHECK(!borgfs_mount_at(BORG_BASE "/sshfs-borg-host")); // a server named borg...: just a server
     unsetenv("FE_MOUNTS");
+    remote_mounts_load();
 
     // --- marked in their folder like git repositories (git status off: still marked)
     A.git_status = false;

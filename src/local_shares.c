@@ -1,9 +1,11 @@
-// Local share roots, not client mounts. Read-only, main-thread cache.
-// Configuration indicates a configured share; it does not prove the server is running.
+// Local share roots, not client mounts. Scanned on a worker (app.c: local_shares_tick), looked up while drawing,
+// so a lookup is string compares only. Configuration indicates a configured share; it does not prove the server
+// is running.
 enum { LOCAL_SHARE_SMB = 1, LOCAL_SHARE_NFS = 2, LOCAL_SHARE_OTHER = 4 };
 typedef struct { char paths[512][PATH_MAX]; unsigned kinds[512]; int count; } LocalShares;
-static LocalShares g_local_shares;
+static LocalShares *g_local_shares; // (main thread) the last scan; NULL until the first one is in
 static u64 g_local_shares_checked;
+static bool g_local_shares_busy;
 
 static char *share_trim(char *s) {
     while (*s && isspace((unsigned char)*s)) s++;
@@ -98,27 +100,11 @@ static void shares_read_dir_at(LocalShares *s, const char *dir, int kind, const 
 }
 
 static unsigned local_share_kind(const LocalShares *s, const char *path) {
-    if (!path || path[0] != '/') return false;
+    if (!s || !path || path[0] != '/') return 0;
     size_t n = strlen(path); while (n > 1 && path[n - 1] == '/') n--;
     for (int i = 0; i < s->count; i++)
         if (strlen(s->paths[i]) == n && !strncmp(s->paths[i], path, n)) return s->kinds[i];
-    // A parent directory can be a symlink (for example /mnt -> /var/mnt).
-    // Only resolve plausible share roots, since this lookup runs while drawing
-    // folders and resolving arbitrary network paths could stall the window.
-    const char *name = path + n;
-    while (name > path && name[-1] != '/') name--;
-    size_t name_len = (size_t)(path + n - name);
-    bool candidate = false;
-    for (int i = 0; i < s->count; i++)
-        if (strlen(path_basename(s->paths[i])) == name_len &&
-            !strncmp(path_basename(s->paths[i]), name, name_len)) { candidate = true; break; }
-    if (candidate) {
-        char resolved[PATH_MAX];
-        if (realpath(path, resolved))
-            for (int i = 0; i < s->count; i++)
-                if (!strcmp(s->paths[i], resolved)) return s->kinds[i];
-    }
-    return false;
+    return 0;
 }
 
 static bool local_share_contains(const LocalShares *s, const char *path) {
@@ -148,24 +134,16 @@ static void shares_scan_root(LocalShares *s, const char *root) {
     }
 }
 
-static void local_shares_refresh(void) {
-    g_local_shares_checked = now_ns();
-    g_local_shares.count = 0;
-    shares_scan_root(&g_local_shares, "");
+// (worker) Every configured share root, and where it really is: a root written through a symlinked folder
+// (/mnt -> /var/mnt) matches its real path too, with no realpath() while drawing.
+static void local_shares_scan(LocalShares *s) {
+    s->count = 0;
+    shares_scan_root(s, "");
     // Distrobox exposes host configuration here. Share paths themselves
     // remain host paths (the user's home is shared with the container).
-    if (!access("/run/host/etc", F_OK)) shares_scan_root(&g_local_shares, "/run/host");
-}
-
-static unsigned local_share_path(const char *path) {
-    u64 now = now_ns();
-    if (!g_local_shares_checked || now - g_local_shares_checked > 10ull * 1000000000ull)
-        local_shares_refresh();
-    return local_share_kind(&g_local_shares, path);
-}
-
-// The roots are re-read every ten seconds (once a frame, not once a row: the files are small, the answer is not).
-static void local_shares_tick(void) {
-    u64 now = now_ns();
-    if (!g_local_shares_checked || now - g_local_shares_checked > 10ull * 1000000000ull) local_shares_refresh();
+    if (!access("/run/host/etc", F_OK)) shares_scan_root(s, "/run/host");
+    for (int i = 0, n = s->count; i < n; i++) {
+        char resolved[PATH_MAX];
+        if (realpath(s->paths[i], resolved) && strcmp(resolved, s->paths[i])) share_add(s, resolved, s->kinds[i]);
+    }
 }
