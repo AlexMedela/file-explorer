@@ -12818,6 +12818,7 @@ static void pal_job(void *arg) {
                         if (k < qn && fz_consume(d->buf + d->offs[i], q + k, qn - k) < qn - k) continue;
                     } else {
                         used[i] = (u8)fz_consume(d->buf + d->offs[i], q, qn);
+                        if (used[i] < qn) continue; // the query isn't in its path: fuzzy_path can't match it
                     }
                     // the current folder and its files are already listed (as "in this folder")
                     if (!strcmp(d->buf + d->offs[file ? d->parent[i] : i], j->cur)) continue;
@@ -14202,6 +14203,24 @@ static int run_bench(const char *path, const char *query) {
         printf("  wall                     : %8.2f ms\n", dt / 1e6);
         printf("  cpu (all threads)        : %8.2f ms\n", cpu);
         listing_release(S);
+        // Ctrl+P over an index of the folder (as of $HOME and mounts in the app): the worker side of one query
+        char *root = p;
+        index_rebuild(&root, 1);
+        while (atomic_load(&g_index_building)) SDL_Delay(5);
+        DirIndex *d = index_acquire();
+        u32 nd = d ? d->n - d->nfiles : 0, nf = d ? d->nfiles : 0;
+        index_release(d);
+        f64 best = 0;
+        for (int rep = 0; rep < 5; rep++) {
+            PalJob *j = xcalloc(1, sizeof *j);
+            snprintf(j->q, sizeof j->q, "%s", query);
+            t = now_ns();
+            pal_job(j); // (posts its result: freed by pal_done below, the palette being closed)
+            f64 ms = (now_ns() - t) / 1e6;
+            if (!rep || ms < best) best = ms;
+            main_drain();
+        }
+        printf("Ctrl+P \"%s\" over %u folders + %u files: %8.2f ms  (best of 5)\n", query, nd, nf, best);
     }
     struct rusage ru;
     getrusage(RUSAGE_SELF, &ru);
