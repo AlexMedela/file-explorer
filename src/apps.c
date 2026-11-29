@@ -13,6 +13,11 @@ typedef struct {
 static MimeGlob *g_globs;
 static int g_nglobs;
 static pthread_once_t g_mime_once = PTHREAD_ONCE_INIT;
+// The globs that aren't "*.ext" (Makefile, README*, *~ ...), with what a name needs to have for a match to be
+// possible: its first character (lead), or for "*..." the text up to the next wildcard (needle).
+typedef struct { const char *glob; char lead, needle[16]; } MimeSpecial;
+static MimeSpecial *g_special;
+static int g_nspecial;
 
 static void mime_load_file(const char *path) {
     FILE *f = fopen(path, "r");
@@ -46,6 +51,18 @@ static void mime_init(void) {
         snprintf(p, sizeof p, "%s/mime/globs2", dirs[i]);
         mime_load_file(p);
     }
+    g_special = xcalloc((size_t)MAX(g_nglobs, 1), sizeof(MimeSpecial));
+    for (int i = 0; i < g_nglobs; i++) {
+        const char *g = g_globs[i].glob;
+        if (g_globs[i].suffix) continue;
+        MimeSpecial *m = &g_special[g_nspecial++];
+        m->glob = g;
+        if (!strchr("*?[\\", g[0])) m->lead = g[0];
+        else if (g[0] == '*') {
+            size_t l = strcspn(g + 1, "*?[\\");
+            snprintf(m->needle, sizeof m->needle, "%.*s", (int)MIN(l, sizeof m->needle - 1), g + 1);
+        }
+    }
 }
 
 // MIME type of a file by name (directories: inode/directory).
@@ -78,6 +95,18 @@ static const char *mime_for_file(const char *name, bool is_dir) {
         }
     }
     return best ? best : "application/octet-stream";
+}
+
+// Does a pattern other than "*.ext" match low (a lowercased name)? If not, the name's type depends only on what
+// follows its first dot (not counting a leading one): files that share that have the same type.
+static bool mime_name_special(const char *low) {
+    pthread_once(&g_mime_once, mime_init);
+    for (int i = 0; i < g_nspecial; i++) {
+        const MimeSpecial *m = &g_special[i];
+        if ((m->lead && m->lead != low[0]) || (m->needle[0] && !strstr(low, m->needle))) continue; // (can't match)
+        if (fnmatch(m->glob, low, 0) == 0) return true;
+    }
+    return false;
 }
 
 // --- desktop entries -------------------------------------------------------

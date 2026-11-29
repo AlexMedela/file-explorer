@@ -7315,11 +7315,81 @@ static bool ua_item_ok(const UserAction *a, const char *name, bool dir) {
     return false;
 }
 
-static bool ua_match(const UserAction *a, char **paths, const bool *dirs, int n) {
-    if (!ua_usable(a) || n < a->sel_min || n > a->sel_max) return false;
-    for (int i = 0; i < n; i++)
-        if (!ua_item_ok(a, path_basename(paths[i]), dirs[i])) return false;
+// The kinds of items in a selection: an action's Extensions and Mimetypes see a file only by what follows the first
+// dot of its name (not a leading one) unless a name pattern of its type matches it (Makefile, README*), and see all
+// folders the same. So each kind is checked once, with its first item: with 100,000 photos selected, every action
+// was checked against every photo (finding each one's type among about 1,600 patterns) on each right-click.
+typedef struct { char **keys; u32 cap, n; } UaKinds;
+
+static u32 ua_hash(const char *s) {
+    u32 h = 2166136261u;
+    while (*s) h = (h ^ (u8)*s++) * 16777619u;
+    return h;
+}
+
+// Is this item (its name, a folder or not) of a kind not seen before in k?
+static bool ua_kind_new(UaKinds *k, const char *name, bool dir) {
+    char low[NAME_MAX + 2];
+    size_t l = 0;
+    for (; name[l] && l < NAME_MAX; l++) low[l + 1] = (char)ascii_lower((u8)name[l]);
+    low[l + 1] = 0;
+    if (dir) snprintf(low, sizeof low, "d");
+    else if (mime_name_special(low + 1)) low[0] = 'n'; // (the whole name)
+    else { // what follows the first dot
+        const char *dot = l > 1 ? strchr(low + 2, '.') : NULL;
+        low[0] = 'e';
+        if (dot) memmove(low + 1, dot, strlen(dot) + 1);
+        else low[1] = 0;
+    }
+    if (!k->cap) {
+        k->cap = 64;
+        k->keys = xcalloc(k->cap, sizeof(char *));
+    }
+    u32 h = ua_hash(low) & (k->cap - 1);
+    while (k->keys[h] && strcmp(k->keys[h], low)) h = (h + 1) & (k->cap - 1);
+    if (k->keys[h]) return false;
+    k->keys[h] = strdup(low);
+    if (++k->n * 2 > k->cap) { // grow: half full at most
+        char **old = k->keys;
+        u32 oc = k->cap;
+        k->cap *= 2;
+        k->keys = xcalloc(k->cap, sizeof(char *));
+        for (u32 j = 0; j < oc; j++) {
+            if (!old[j]) continue;
+            u32 g = ua_hash(old[j]) & (k->cap - 1);
+            while (k->keys[g]) g = (g + 1) & (k->cap - 1);
+            k->keys[g] = old[j];
+        }
+        free(old);
+    }
     return true;
+}
+
+static void ua_kinds_free(UaKinds *k) {
+    for (u32 j = 0; j < k->cap; j++) free(k->keys[j]);
+    free(k->keys);
+    memset(k, 0, sizeof *k);
+}
+
+// ok[i]: does action i of acts fit the selection? Each kind of item is checked once, and the walk over the selection
+// ends as soon as no action fits any more.
+static void ua_match_all(const UserAction *acts, int na, char **paths, const bool *dirs, int n, bool *ok) {
+    int alive = 0;
+    for (int a = 0; a < na; a++) alive += ok[a] = ua_usable(&acts[a]) && n >= acts[a].sel_min && n <= acts[a].sel_max;
+    UaKinds k = {0};
+    for (int i = 0; i < n && alive; i++) {
+        const char *name = path_basename(paths[i]);
+        if (!ua_kind_new(&k, name, dirs[i])) continue;
+        for (int a = 0; a < na; a++)
+            if (ok[a] && !ua_item_ok(&acts[a], name, dirs[i])) { ok[a] = false; alive--; }
+    }
+    ua_kinds_free(&k);
+}
+
+static bool ua_match(const UserAction *a, char **paths, const bool *dirs, int n) {
+    bool ok;
+    ua_match_all(a, 1, paths, dirs, n, &ok);
+    return ok;
 }
 
 // The selected items (as pane_selection_paths) and which of them are folders, from the listing: no stat, the folder
@@ -7629,8 +7699,8 @@ static void ua_menu_items(Pane *p, bool folder) {
     bool *dirs = NULL, gadded[UA_MAX] = {0};
     char **paths = folder ? NULL : ua_selection(p, &n, &dirs);
     UaCtx c = {paths, n, p->path};
+    ua_match_all(g_ua, g_nua, paths, dirs, n, g_ua_shown);
     for (int i = 0; i < g_nua; i++) {
-        g_ua_shown[i] = ua_match(&g_ua[i], paths, dirs, n);
         if (!g_ua_shown[i]) continue;
         UaBuf b = {0};
         ua_fill(&b, &c, g_ua[i].name, false);
@@ -8094,7 +8164,20 @@ static void tf_toggle(Pane *p, const char *ext) {
     pane_resort(p);
 }
 
-static int cmp_tf(const void *a, const void *b) { return ((const int *)b)[1] - ((const int *)a)[1]; }
+// The type filter's count of one extension; first: where it was first seen (equal counts keep that order).
+typedef struct { char k[20]; u32 n, first; } TfCount;
+
+static int cmp_tf(const void *a, const void *b) {
+    const TfCount *x = a, *y = b;
+    if (x->n != y->n) return x->n < y->n ? 1 : -1;
+    return (x->first > y->first) - (x->first < y->first);
+}
+
+static u32 tf_hash(const char *k) {
+    u32 h = 2166136261u;
+    while (*k) h = (h ^ (u8)*k++) * 16777619u;
+    return h;
+}
 
 static void menu_open_types(Pane *p, f32 x, f32 y) {
     Menu *m = &A.menu;
@@ -8111,33 +8194,53 @@ static void menu_open_types(Pane *p, f32 x, f32 y) {
     g_ntf = 0;
     Listing *L = p->L;
     if (L && !L->is_search && atomic_load(&L->state) >= LST_READY && atomic_load(&L->state) != LST_ERROR) {
-        static char keys[256][20];
-        static int counts[256][2];
-        int nk = 0;
+        // counted in a hash table: a folder of 100,000 files with many extensions was 100,000 x 256 compares (and
+        // extensions past the 256th weren't counted at all)
+        u32 cap = 256, nk = 0;
+        TfCount *tab = xcalloc(cap, sizeof *tab); // (n == 0: a free slot)
         for (u32 i = 0; i < L->count && i < 300000; i++) {
             Entry *e = &L->entries[i];
             if ((e->flags & ENT_DIR) || (!A.show_hidden && (e->flags & ENT_HIDDEN))) continue;
             char k[20] = "";
             if (e->ext && e->name_len - e->ext < 16)
                 for (u32 c = 0; c < e->name_len - e->ext; c++) k[c] = (char)ascii_lower((u8)e->name[e->ext + c]);
-            int f = -1;
-            for (int j = 0; j < nk; j++)
-                if (!strcmp(keys[j], k)) { f = j; break; }
-            if (f < 0 && nk < 256) { f = nk++; snprintf(keys[f], 20, "%s", k); counts[f][0] = f; counts[f][1] = 0; }
-            if (f >= 0) counts[f][1]++;
+            u32 h = tf_hash(k) & (cap - 1);
+            while (tab[h].n && strcmp(tab[h].k, k)) h = (h + 1) & (cap - 1);
+            if (!tab[h].n) {
+                snprintf(tab[h].k, sizeof tab[h].k, "%s", k);
+                tab[h].first = nk++;
+            }
+            tab[h].n++;
+            if (nk * 2 > cap) { // grow: half full at most
+                TfCount *old = tab;
+                u32 oc = cap;
+                cap *= 2;
+                tab = xcalloc(cap, sizeof *tab);
+                for (u32 j = 0; j < oc; j++) {
+                    if (!old[j].n) continue;
+                    u32 g = tf_hash(old[j].k) & (cap - 1);
+                    while (tab[g].n) g = (g + 1) & (cap - 1);
+                    tab[g] = old[j];
+                }
+                free(old);
+            }
         }
-        qsort(counts, (size_t)nk, sizeof counts[0], cmp_tf);
-        for (int j = 0; j < nk && g_ntf < 30; j++) {
-            const char *k = keys[counts[j][0]];
+        u32 m = 0;
+        for (u32 j = 0; j < cap; j++)
+            if (tab[j].n) tab[m++] = tab[j];
+        qsort(tab, m, sizeof *tab, cmp_tf);
+        for (u32 j = 0; j < m && g_ntf < 30; j++) {
+            const char *k = tab[j].k;
             snprintf(g_tf_keys[g_ntf], sizeof g_tf_keys[0], "%s", k);
             char up[20];
             size_t q = 0;
             for (; k[q] && q < sizeof up - 1; q++) up[q] = (char)toupper((u8)k[q]);
             up[q] = 0;
-            snprintf(g_tf_labels[g_ntf], sizeof g_tf_labels[0], "%s  (%d)", k[0] ? up : "No extension", counts[j][1]);
+            snprintf(g_tf_labels[g_ntf], sizeof g_tf_labels[0], "%s  (%u)", k[0] ? up : "No extension", tab[j].n);
             menu_add_check(g_tf_labels[g_ntf], ACT_TF_EXT_BASE + g_ntf, !tf_is_hidden(p, k), p->tf_mode != 2);
             g_ntf++;
         }
+        free(tab);
     }
     menu_sep();
     menu_add("Show all types", "", ACT_TF_RESET, p->tf_mode || p->tf_exts[0]);

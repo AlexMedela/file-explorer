@@ -3243,7 +3243,8 @@ static int run_selftest_m8(void) {
     int jpg = -1;
     for (int i = 0; i < g_ntf; i++)
         if (!strcmp(g_tf_keys[i], "jpg")) jpg = i;
-    ST_CHECK(jpg >= 0);
+    ST_CHECK(jpg >= 0 && strstr(g_tf_labels[jpg], "JPG  (3)"));
+    for (int i = 1; i < g_ntf; i++) ST_CHECK(atoi(strrchr(g_tf_labels[i - 1], '(') + 1) >= atoi(strrchr(g_tf_labels[i], '(') + 1)); // (most first)
     for (int i = 0; i < A.menu.n; i++)
         if (A.menu.items[i].act == ACT_TF_EXT_BASE + jpg) { menu_activate(i); break; }
     st_wait();
@@ -3847,6 +3848,14 @@ static int run_selftest_m8(void) {
         UA_FILE("k-tool2.action", "[Action]\nName=Tool two\nExec=t2 %F\nSelection=s\nExtensions=txt;\nGroup=Tools\n");
         UA_FILE("groups.conf", "[Tools]\nIcon=wand\n");
 #undef UA_FILE
+        { // the selection's kinds: by what follows the first dot (any case), names with a pattern of their own, folders
+            const char *kn[] = {"a.png", "B.PNG", "Makefile", "c.tar.gz", "d.TAR.gz", "e.gz", "sub", "sub2", "notes", ".hidden", "makefile"};
+            bool kd[] = {0, 0, 0, 0, 0, 0, 1, 1, 0, 0, 0}, mk = mime_name_special("makefile"); // (shared-mime-info: a type of its own)
+            bool want[] = {1, 0, 1, 1, 0, 1, 1, 0, mk, 0, 0};
+            UaKinds k = {0};
+            for (int i = 0; i < 11; i++) ST_CHECK(ua_kind_new(&k, kn[i], kd[i]) == want[i]);
+            ua_kinds_free(&k);
+        }
         pane_navigate(p, M8_BASE "/ua", true);
         st_wait();
         sel_clear(p);
