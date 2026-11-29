@@ -178,7 +178,7 @@ static int shape_face(Font *f, u32 cp, int prev) {
 }
 
 // Lay out s in visual order into g_shaped; returns the glyph count, *width gets the advance.
-static int text_shape(Font *f, const char *s, int len, f32 *width) {
+static int text_shape_run(Font *f, const char *s, int len, f32 *width) {
     if (len + 1 > g_sh_cap) {
         g_sh_cap = len + 64;
         g_sh_cp = xrealloc(g_sh_cp, (size_t)g_sh_cap * sizeof *g_sh_cp);
@@ -248,10 +248,98 @@ static int text_shape(Font *f, const char *s, int len, f32 *width) {
     return ng;
 }
 
+// --- shaped run cache ---
+// The same names are drawn every frame, and eliding or wrapping one measures several of its prefixes: shaping
+// them each time with HarfBuzz was most of a frame in a folder of Arabic or CJK names. Runs are remembered per
+// (font, text) in a 4-way set-associative table with LRU replacement. They hold face + glyph indices, not atlas
+// spots, so an atlas reset doesn't touch them; g_text_gen (font size or family changed) makes them all stale.
+
+#define SHAPE_SETS 1024
+#define SHAPE_WAYS 4
+#define SHAPE_MAX_LEN 1024 // longer text isn't kept
+
+typedef struct {
+    u64 h;
+    const Font *f;
+    u32 gen, tick;
+    int len, ng, nch;
+    f32 w;
+    f32 fit_avail; // draw_text_fit: the last width this text was elided to, and the prefix length that fit
+    int fit_lo;
+    ShapedGlyph *g; // ng glyphs, then the len bytes of the text
+} ShapeEntry;
+
+static ShapeEntry g_shape_cache[SHAPE_SETS * SHAPE_WAYS];
+static u32 g_shape_tick;
+
+static u64 shape_hash(const Font *f, const char *s, int len) {
+    u64 h = 1469598103934665603ull ^ (u64)(uintptr_t)f;
+    for (int i = 0; i < len; i++) h = (h ^ (u8)s[i]) * 1099511628211ull;
+    return h ^ (u64)len << 48;
+}
+
+// The cached run of s, or NULL.
+static ShapeEntry *shape_find(Font *f, const char *s, int len) {
+    if (len > SHAPE_MAX_LEN) return NULL;
+    u64 h = shape_hash(f, s, len);
+    ShapeEntry *set = &g_shape_cache[(h >> 20) % SHAPE_SETS * SHAPE_WAYS];
+    for (int i = 0; i < SHAPE_WAYS; i++) {
+        ShapeEntry *e = &set[i];
+        if (e->g && e->h == h && e->f == f && e->len == len && e->gen == g_text_gen && !memcmp(e->g + e->ng, s, (size_t)len)) {
+            e->tick = ++g_shape_tick;
+            return e;
+        }
+    }
+    return NULL;
+}
+
+// The run of s, shaped now if it isn't cached (then also left in g_shaped / g_sh_n); NULL if too long to keep.
+static ShapeEntry *shape_cached(Font *f, const char *s, int len) {
+    ShapeEntry *e = shape_find(f, s, len);
+    if (e || len > SHAPE_MAX_LEN) return e;
+    u64 h = shape_hash(f, s, len);
+    ShapeEntry *set = &g_shape_cache[(h >> 20) % SHAPE_SETS * SHAPE_WAYS];
+    e = &set[0];
+    for (int i = 0; i < SHAPE_WAYS; i++) { // a stale or empty way, else the least recently used
+        if (!set[i].g || set[i].gen != g_text_gen) { e = &set[i]; break; }
+        if (set[i].tick < e->tick) e = &set[i];
+    }
+    f32 w;
+    int ng = text_shape_run(f, s, len, &w);
+    free(e->g);
+    e->g = xmalloc((size_t)ng * sizeof(ShapedGlyph) + (size_t)len + 1);
+    if (ng) memcpy(e->g, g_shaped, (size_t)ng * sizeof(ShapedGlyph));
+    memcpy(e->g + ng, s, (size_t)len);
+    e->h = h, e->f = f, e->gen = g_text_gen, e->tick = ++g_shape_tick;
+    e->len = len, e->ng = ng, e->nch = g_sh_n, e->w = w;
+    e->fit_avail = -1, e->fit_lo = 0;
+    return e;
+}
+
+// text_shape_run through the cache: the same results in g_shaped / g_sh_n.
+static int text_shape(Font *f, const char *s, int len, f32 *width) {
+    ShapeEntry *e = shape_find(f, s, len);
+    if (!e) {
+        if (!(e = shape_cached(f, s, len))) return text_shape_run(f, s, len, width);
+        *width = e->w; // (just shaped: g_shaped holds it already)
+        return e->ng;
+    }
+    if (e->ng > g_shaped_cap) {
+        g_shaped_cap = e->ng + 64;
+        g_shaped = xrealloc(g_shaped, (size_t)g_shaped_cap * sizeof *g_shaped);
+    }
+    if (e->ng) memcpy(g_shaped, e->g, (size_t)e->ng * sizeof(ShapedGlyph));
+    g_sh_n = e->nch;
+    *width = e->w;
+    return e->ng;
+}
+
 static f32 text_width(Font *f, const char *s, int len) {
     f32 w = 0;
     if (text_complex(s, len)) {
-        text_shape(f, s, len, &w);
+        ShapeEntry *e = shape_cached(f, s, len);
+        if (e) return e->w;
+        text_shape_run(f, s, len, &w);
         return w;
     }
     const char *p = s, *end = s + len;
