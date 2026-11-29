@@ -610,6 +610,7 @@ static struct {
     i64 drop_end; // tree view: last row inside the expanded folder at drop_row (== drop_row when it isn't open)
     int drop_place;
     bool drop_copy, drop_link; // what a drop would do now (drop_link: Ctrl+Shift)
+    u32 drag_seq;            // counts drags (drag_cancel ends each): what was worked out for one isn't used for the next
     bool drop_ask;           // setting: a drop without Ctrl/Shift asks (Move / Copy / Link here) instead of moving
     int exec_open;           // setting: what opening an executable file (program, AppImage, script) does, EXEC_*
     char **dmenu_paths;      // ... the dropped items while that menu is open, and where they go
@@ -3413,6 +3414,7 @@ static void drag_cancel(void) {
     free(A.band_base);
     A.band_base = NULL;
     A.drag = DRAG_NONE;
+    A.drag_seq++;
     A.drag_pane = NULL;
     A.drop_dir[0] = 0;
     A.drop_pane = NULL;
@@ -9235,12 +9237,58 @@ static int place_at(f32 y) {
     return -1;
 }
 
+// What a drop needs to know about the dragged items, worked out once per drag (and again only if the selection
+// changes) rather than on every mouse motion: with 100,000 items selected each motion walked all of them twice.
+static struct {
+    u32 seq; // A.drag_seq it was made for, and the selection it describes
+    const Pane *p;
+    const Listing *L;
+    const u32 *order;
+    u32 count, sel_count;
+    i64 cursor;
+    bool dirs;             // everything dragged is a folder (then it can be opened as tabs)
+    bool none;             // nothing is dragged (every folder counts as "already there")
+    char parent[PATH_MAX]; // the one folder every item sits directly in, "" if they come from several
+} g_dragf = {.seq = (u32)-1};
+
+static void drag_facts(Pane *p) {
+    if (g_dragf.seq == A.drag_seq && g_dragf.p == p && g_dragf.L == p->L && g_dragf.order == p->order &&
+        g_dragf.count == p->count && g_dragf.sel_count == p->sel_count && g_dragf.cursor == p->cursor) return;
+    g_dragf.seq = A.drag_seq;
+    g_dragf.p = p;
+    g_dragf.L = p->L;
+    g_dragf.order = p->order;
+    g_dragf.count = p->count;
+    g_dragf.sel_count = p->sel_count;
+    g_dragf.cursor = p->cursor;
+    g_dragf.dirs = p->order && p->sel_count && !pane_du_on(p);
+    for (u32 i = 0; g_dragf.dirs && i < p->count; i++)
+        if (p->sel[p->order[i]] && !(p->L->entries[p->order[i]].flags & ENT_DIR)) g_dragf.dirs = false;
+    g_dragf.none = false;
+    snprintf(g_dragf.parent, sizeof g_dragf.parent, "%s", p->path);
+    if (pane_du_on(p) || !p->order) return;
+    // tree view rows are relative paths: items from expanded subfolders sit in other folders than the pane's
+    bool use_cursor = !p->sel_count && p->cursor >= 0, any = false;
+    char parent[PATH_MAX];
+    for (u32 i = 0; i < p->count; i++) {
+        if (use_cursor ? (i64)i != p->cursor : !p->sel[p->order[i]]) continue;
+        const char *name = p->L->entries[p->order[i]].name, *in = p->path;
+        if (strchr(name, '/')) {
+            path_join(parent, sizeof parent, p->path, name);
+            *strrchr(parent, '/') = 0;
+            in = parent;
+        }
+        if (!any) snprintf(g_dragf.parent, sizeof g_dragf.parent, "%s", in);
+        else if (strcmp(g_dragf.parent, in)) { g_dragf.parent[0] = 0; return; }
+        any = true;
+    }
+    g_dragf.none = !any;
+}
+
 // Is everything dragged out of p a folder? (Then it can be opened as tabs.)
 static bool drag_all_dirs(Pane *p) {
-    if (!p->order || !p->sel_count || pane_du_on(p)) return false;
-    for (u32 i = 0; i < p->count; i++)
-        if (p->sel[p->order[i]] && !(p->L->entries[p->order[i]].flags & ENT_DIR)) return false;
-    return true;
+    drag_facts(p);
+    return g_dragf.dirs;
 }
 
 // The folder area of a panel: below both bands when tabs are above, or below the navigation band when they are not.
@@ -9273,18 +9321,78 @@ static void open_dirs_at(Panel *pn, int zone, char **paths, int n) {
 // Is every item dragged out of src already directly inside dir? (Then dropping there would do nothing.) Tree
 // view rows are relative paths, so an item from an expanded subfolder can be dropped onto the pane's own folder.
 static bool drag_all_in(Pane *src, const char *dir) {
-    if (pane_du_on(src) || !src->order) return !strcmp(dir, src->path);
-    bool use_cursor = !src->sel_count && src->cursor >= 0;
-    char parent[PATH_MAX];
-    for (u32 i = 0; i < src->count; i++) {
-        if (use_cursor ? (i64)i != src->cursor : !src->sel[src->order[i]]) continue;
-        const char *name = src->L->entries[src->order[i]].name, *sl = strrchr(name, '/');
-        if (!sl) { if (strcmp(dir, src->path)) return false; continue; }
-        path_join(parent, sizeof parent, src->path, name);
-        *strrchr(parent, '/') = 0;
-        if (strcmp(dir, parent)) return false;
+    drag_facts(src);
+    return g_dragf.none || (g_dragf.parent[0] && !strcmp(dir, g_dragf.parent));
+}
+
+// Whether a drop moves or copies depends on the source and the target folder being on the same filesystem. Their
+// device ids are looked up on a worker (a network place can take seconds to answer, or hang) and remembered; each
+// drag looks a folder up once more in the background (it may have been remounted), using the remembered id meanwhile.
+enum { DEVC_NONE, DEVC_PENDING, DEVC_OK, DEVC_FAILED };
+typedef struct {
+    char path[PATH_MAX];
+    u64 dev;
+    u32 seq;   // A.drag_seq of the last look-up
+    u8 state;  // DEVC_*
+    bool busy; // a look-up is out on a worker
+} DevcEnt;
+static DevcEnt g_devc[16];
+static int g_devc_next;
+typedef struct { char path[PATH_MAX]; u64 dev; bool ok; } DevcJob;
+
+static void devc_done(void *arg) {
+    DevcJob *j = arg;
+    for (int i = 0; i < (int)ARRAY_COUNT(g_devc); i++) {
+        DevcEnt *c = &g_devc[i];
+        if (!c->busy || strcmp(c->path, j->path)) continue;
+        c->busy = false;
+        c->state = j->ok ? DEVC_OK : DEVC_FAILED;
+        c->dev = j->dev;
+        if (A.drag == DRAG_ITEMS && A.drag_pane && pane_exists(A.drag_pane) && !A.selftest) { // (move or copy?)
+            drop_target(A.drag_pane, A.mx, A.my);
+            A.redraw = true;
+        }
+        break;
     }
-    return true;
+    free(j);
+}
+
+static void devc_stat(DevcJob *j) {
+    struct stat st;
+    j->ok = stat(j->path, &st) == 0;
+    j->dev = j->ok ? (u64)st.st_dev : 0;
+}
+
+static void devc_job(void *arg) {
+    devc_stat(arg);
+    main_post(devc_done, arg);
+}
+
+// The device id of folder path: DEVC_OK (*dev set), DEVC_FAILED, or DEVC_PENDING (not known yet).
+static int devc_get(const char *path, u64 *dev) {
+    DevcEnt *c = NULL;
+    for (int i = 0; i < (int)ARRAY_COUNT(g_devc) && !c; i++)
+        if (g_devc[i].state != DEVC_NONE && !strcmp(g_devc[i].path, path)) c = &g_devc[i];
+    if (!c) {
+        for (int k = 0; k < (int)ARRAY_COUNT(g_devc) && !c; k++) { // the oldest slot not being looked up
+            int i = (g_devc_next + k) % (int)ARRAY_COUNT(g_devc);
+            if (!g_devc[i].busy) { c = &g_devc[i]; g_devc_next = (i + 1) % (int)ARRAY_COUNT(g_devc); }
+        }
+        if (!c) return DEVC_PENDING; // (all of them waiting for folders that don't answer)
+        snprintf(c->path, sizeof c->path, "%s", path);
+        c->state = DEVC_PENDING;
+        c->seq = A.drag_seq - 1;
+    }
+    if (c->seq != A.drag_seq && !c->busy) {
+        c->seq = A.drag_seq;
+        c->busy = true;
+        DevcJob *j = xcalloc(1, sizeof *j);
+        snprintf(j->path, sizeof j->path, "%s", path);
+        if (A.selftest) { devc_stat(j); devc_done(j); } // (headless: the answer at once, so checks don't race)
+        else pool_submit(devc_job, j);
+    }
+    *dev = c->dev;
+    return c->state;
 }
 
 // Tree view: the folder a drop onto row r goes into - the row's own folder, or the nearest expanded folder it sits in
@@ -9390,9 +9498,12 @@ static void drop_target(Pane *src, f32 x, f32 y) {
     A.drop_link = (mod & SDL_KMOD_CTRL) && (mod & SDL_KMOD_SHIFT);
     if (mod & SDL_KMOD_CTRL) A.drop_copy = true;
     else if (mod & SDL_KMOD_SHIFT) A.drop_copy = false;
-    else {
-        struct stat a, b;
-        A.drop_copy = !(src && stat(src->path, &a) == 0 && stat(A.drop_dir, &b) == 0 && a.st_dev == b.st_dev);
+    else if (!src) A.drop_copy = true;
+    else { // (while an id is still being looked up, what was shown last stays)
+        u64 a = 0, b = 0;
+        int sa = devc_get(src->path, &a), sb = devc_get(A.drop_dir, &b);
+        if (sa == DEVC_FAILED || sb == DEVC_FAILED) A.drop_copy = true;
+        else if (sa == DEVC_OK && sb == DEVC_OK) A.drop_copy = a != b;
     }
 }
 
