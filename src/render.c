@@ -1572,21 +1572,40 @@ typedef struct {
     int px;
     SDL_Texture *tex;
     int w, h;
-    u64 used;
+    u64 used, frame; // frame: A.last_frame of the frame it was last drawn in
+    int next;        // the next slot in its hash bucket, -1
     u8 state; // 1 pending, 2 ready, 3 failed
 } Thumb;
-#define MAX_THUMBS 200
+// The cache starts at 256 and grows (up to 4096) rather than evict a thumbnail drawn in the frame being drawn: a big
+// window with small grid cells shows more than any fixed number, and evicting those meant decoding them again every
+// frame. Found through a hash of the path (buckets of slot indices).
+#define THUMBS_MIN 256
+#define THUMBS_MAX 4096
+#define THUMB_BUCKETS 1024
 static Thumb *g_thumbs;
-static int g_nthumbs;
+static int g_nthumbs, g_thumbs_cap;
+static int g_thumb_head[THUMB_BUCKETS];
 static u64 g_thumb_clock;
+
+static void thumb_unlink(int k) {
+    int *at = &g_thumb_head[g_thumbs[k].hash % THUMB_BUCKETS];
+    while (*at >= 0 && *at != k) at = &g_thumbs[*at].next;
+    if (*at == k) *at = g_thumbs[k].next;
+}
 
 static bool thumb_get(const char *path, i64 mtime, int px, SDL_Texture **tex, int *w, int *h) {
     u32 hsh = str_hash(path);
     g_thumb_clock++;
-    for (int i = 0; i < g_nthumbs; i++) {
+    if (!g_thumbs) {
+        g_thumbs_cap = THUMBS_MIN;
+        g_thumbs = xcalloc((size_t)g_thumbs_cap, sizeof(Thumb));
+        for (int i = 0; i < THUMB_BUCKETS; i++) g_thumb_head[i] = -1;
+    }
+    for (int i = g_thumb_head[hsh % THUMB_BUCKETS]; i >= 0; i = g_thumbs[i].next) {
         Thumb *t = &g_thumbs[i];
         if (t->hash == hsh && t->px == px && t->mtime == mtime && !strcmp(t->path, path)) {
             t->used = g_thumb_clock;
+            t->frame = A.last_frame;
             if (t->state != 2) return false;
             *tex = t->tex;
             *w = t->w;
@@ -1594,16 +1613,27 @@ static bool thumb_get(const char *path, i64 mtime, int px, SDL_Texture **tex, in
             return true;
         }
     }
-    if (!g_thumbs) g_thumbs = xcalloc(MAX_THUMBS, sizeof(Thumb));
     int k = -1;
-    if (g_nthumbs < MAX_THUMBS) k = g_nthumbs++;
-    else
+    if (g_nthumbs == g_thumbs_cap) { // full: the least recently used one that isn't on its way, unless it's on screen
         for (int i = 0; i < g_nthumbs; i++)
             if (g_thumbs[i].state != 1 && (k < 0 || g_thumbs[i].used < g_thumbs[k].used)) k = i;
+        if ((k < 0 || g_thumbs[k].frame == A.last_frame) && g_thumbs_cap < THUMBS_MAX) {
+            g_thumbs_cap *= 2;
+            g_thumbs = xrealloc(g_thumbs, (size_t)g_thumbs_cap * sizeof(Thumb));
+            memset(g_thumbs + g_nthumbs, 0, (size_t)(g_thumbs_cap - g_nthumbs) * sizeof(Thumb));
+            k = -1;
+        } else if (k >= 0) {
+            thumb_unlink(k);
+        }
+    }
+    if (k < 0 && g_nthumbs < g_thumbs_cap) k = g_nthumbs++;
     if (k < 0) return false;
     Thumb *t = &g_thumbs[k];
     if (t->tex) SDL_DestroyTexture(t->tex);
     memset(t, 0, sizeof *t);
+    t->next = g_thumb_head[hsh % THUMB_BUCKETS];
+    g_thumb_head[hsh % THUMB_BUCKETS] = k;
+    t->frame = A.last_frame;
     t->hash = hsh;
     snprintf(t->path, sizeof t->path, "%s", path);
     t->mtime = mtime;
@@ -1617,7 +1647,7 @@ static bool thumb_get(const char *path, i64 mtime, int px, SDL_Texture **tex, in
 static void thumb_done_cb(void *arg) {
     ThumbReq *r = arg;
     u32 hsh = str_hash(r->path);
-    for (int i = 0; i < g_nthumbs; i++) {
+    for (int i = g_thumbs ? g_thumb_head[hsh % THUMB_BUCKETS] : -1; i >= 0; i = g_thumbs[i].next) {
         Thumb *t = &g_thumbs[i];
         if (t->state != 1 || t->hash != hsh || t->px != r->px || t->mtime != r->mtime || strcmp(t->path, r->path)) continue;
         t->state = 3;
