@@ -10881,14 +10881,30 @@ static void du_after_op(Op *op) {
     for (int i = 0; i < A.ntabs; i++)
         for (int j = 0; j < A.tabs[i]->npanes; j++)
             if (A.tabs[i]->pane[j].dv && A.tabs[i]->pane[j].dv->s && ns < (int)ARRAY_COUNT(ss)) ss[ns++] = A.tabs[i]->pane[j].dv->s;
-    for (int k = 0; k < ns; k++) {
+    // Which sources are gone (this runs on the UI thread; a big copy used to stat every source for every scan): none
+    // for operations that never remove theirs; the ones a move / trash / delete / rename / restore recorded as done
+    // (op->in, in the sources' order); any other under a scan is looked at, once.
+    bool keeps = op->kind == OP_COPY || op->kind == OP_EXTRACT || op->kind == OP_COMPRESS || op->kind == OP_MKDIR || op->kind == OP_MKFILE;
+    u8 *gone = keeps || !ns ? NULL : xcalloc((size_t)MAX(op->nsrc, 1), 1); // 0 unknown, 1 gone, 2 still there
+    if (gone && (op->kind == OP_MOVE || op->kind == OP_TRASH || op->kind == OP_DELETE || op->kind == OP_RENAME || op->kind == OP_RESTORE))
+        for (int i = 0, j = 0; i < op->nsrc && j < op->nout; i++)
+            if (op->src[i] && op->in[j] && !strcmp(op->src[i], op->in[j])) { gone[i] = 1; j++; }
+    for (int k = 0; gone && k < ns; k++) {
         DuScan *s = ss[k];
         for (int i = 0; i < op->nsrc; i++) {
-            struct stat st;
-            if (!op->src[i] || lstat(op->src[i], &st) == 0) continue;
+            if (!op->src[i] || gone[i] == 2 || !du_under(op->src[i], s->rootpath)) continue;
+            if (!gone[i]) {
+                struct stat st;
+                gone[i] = lstat(op->src[i], &st) != 0 ? 1 : 2;
+                if (gone[i] == 2) continue;
+            }
             DuItem *it = du_find(s, op->src[i]);
             if (it) du_remove(it);
         }
+    }
+    free(gone);
+    for (int k = 0; k < ns; k++) {
+        DuScan *s = ss[k];
         if (op->kind == OP_COPY || op->kind == OP_MOVE || op->kind == OP_RESTORE || op->kind == OP_EXTRACT || op->kind == OP_COMPRESS) {
             if (op->dst_dir && du_under(op->dst_dir, s->rootpath)) s->stale = true;
             for (int i = 0; i < op->nout; i++)
