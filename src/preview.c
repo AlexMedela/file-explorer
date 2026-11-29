@@ -629,6 +629,63 @@ static bool load_thumb_png(PreviewResult *r, const char *file, int px) {
     return true;
 }
 
+// JPEGs decoded at 1/2, 1/4 or 1/8 of their size by libjpeg-turbo (TurboJPEG API, loaded at run time: no build
+// dependency; stb_image decodes them whole when it's missing): the DCT skips the detail a thumbnail can't show, several
+// times faster for a camera photo.
+static struct {
+    void *(*init)(void);
+    int (*header)(void *, const u8 *, unsigned long, int *, int *, int *, int *);
+    int (*decode)(void *, const u8 *, unsigned long, u8 *, int, int, int, int, int);
+    int (*destroy)(void *);
+} g_tj;
+static pthread_once_t g_tj_once = PTHREAD_ONCE_INIT;
+
+static void tj_load(void) {
+    void *l = getenv("FE_NO_TURBOJPEG") ? NULL : dlopen("libturbojpeg.so.0", RTLD_NOW | RTLD_LOCAL); // (tests: stb only)
+    if (!l) return;
+    *(void **)&g_tj.init = dlsym(l, "tjInitDecompress");
+    *(void **)&g_tj.header = dlsym(l, "tjDecompressHeader3");
+    *(void **)&g_tj.decode = dlsym(l, "tjDecompress2");
+    *(void **)&g_tj.destroy = dlsym(l, "tjDestroy");
+    if (!g_tj.init || !g_tj.header || !g_tj.decode || !g_tj.destroy) memset(&g_tj, 0, sizeof g_tj);
+}
+
+// RGBA of the JPEG at path, shrunk by the DCT as far as its longest side stays >= target; NULL when it can't (no
+// libjpeg-turbo, not a JPEG it reads, larger than max_pixels). *w, *h: what's returned. (malloc'd, like stb's.)
+static u8 *jpeg_decode_scaled(const char *path, int target, i64 max_pixels, int *w, int *h) {
+    pthread_once(&g_tj_once, tj_load);
+    if (!g_tj.init) return NULL;
+    int fd = open(path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return NULL;
+    struct stat st;
+    u8 *buf = NULL, *px = NULL;
+    size_t got = 0;
+    if (fstat(fd, &st) == 0 && st.st_size > 0 && st.st_size < (80ll << 20)) {
+        buf = xmalloc((size_t)st.st_size);
+        while (got < (size_t)st.st_size) {
+            ssize_t r = read(fd, buf + got, (size_t)st.st_size - got);
+            if (r < 0 && errno == EINTR) continue;
+            if (r <= 0) break;
+            got += (size_t)r;
+        }
+    }
+    close(fd);
+    void *tj = got ? g_tj.init() : NULL;
+    int sw, sh, sub, cs;
+    if (tj && g_tj.header(tj, buf, got, &sw, &sh, &sub, &cs) == 0 && sw > 0 && sh > 0 && (i64)sw * sh <= max_pixels) {
+        int d = 8, l = MAX(sw, sh);
+        while (d > 1 && (l + d - 1) / d < target) d /= 2;
+        int dw = (sw + d - 1) / d, dh = (sh + d - 1) / d; // (TJSCALED: tjDecompress2 picks the factor that fits)
+        px = malloc((size_t)dw * dh * 4);
+        // TJPF_RGBA = 7, TJFLAG_FASTUPSAMPLE | TJFLAG_FASTDCT (a thumbnail doesn't need the exact ones)
+        if (px && g_tj.decode(tj, buf, got, px, dw, dw * 4, dh, 7, 256 | 2048) == 0) { *w = dw; *h = dh; }
+        else { free(px); px = NULL; }
+    }
+    if (tj) g_tj.destroy(tj);
+    free(buf);
+    return px;
+}
+
 // A picture's grid thumbnail. Pictures the app decodes itself (stb_image): first the shared cache, at a size no
 // smaller than asked (never blurrier than decoding); else the original, and when that was big (a photo: slow to
 // decode), its thumbnail goes into the shared cache (freedesktop spec: Thumb::URI / Thumb::MTime), so the next time -
@@ -645,11 +702,15 @@ static bool thumb_picture(ThumbReq *r, PreviewResult *out, i64 mtime) {
         snprintf(f, sizeof f, "%s/%s.png", dir, md5);
         if (newer_than(f, mtime) && load_thumb_png(out, f, r->px)) return true;
     }
-    int w = 0, h = 0, n = 0;
-    if (!stbi_info(r->path, &w, &h, &n) || (i64)w * h > 60000000) return false;
-    u8 *px = stbi_load(r->path, &w, &h, &n, 4);
-    if (!px) return false;
-    int bp = g_fd_sizes[b].px;
+    int w = 0, h = 0, n = 0, bp = g_fd_sizes[b].px;
+    char ext[24];
+    path_ext_lower(r->path, ext, sizeof ext);
+    u8 *px = ext_in(ext, " jpg jpeg jpe jfif ") ? jpeg_decode_scaled(r->path, bp, 60000000, &w, &h) : NULL;
+    if (!px) {
+        if (!stbi_info(r->path, &w, &h, &n) || (i64)w * h > 60000000) return false;
+        px = stbi_load(r->path, &w, &h, &n, 4);
+        if (!px) return false;
+    }
     fd_thumb_dir(dir, sizeof dir, g_fd_sizes[b].dir);
     bool in_cache = !strncmp(r->path, dir, strlen(dir) - strlen(g_fd_sizes[b].dir)); // (never thumbnails of thumbnails)
     if ((i64)w * h > 4ll * bp * bp && !in_cache) {

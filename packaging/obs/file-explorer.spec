@@ -25,6 +25,11 @@ BuildRequires:  pkgconfig(openssl) >= 3.0
 Recommends:     xdg-utils
 Recommends:     polkit
 Recommends:     udisks2
+%if 0%{?suse_version}
+Recommends:     libturbojpeg0
+%else
+Recommends:     turbojpeg
+%endif
 Suggests:       rclone
 
 %description

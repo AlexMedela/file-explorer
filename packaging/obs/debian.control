@@ -10,7 +10,7 @@ Homepage: https://github.com/AlexMedela/file-explorer
 Package: file-explorer
 Architecture: any
 Depends: ${shlibs:Depends}, ${misc:Depends}
-Recommends: xdg-utils, polkitd | policykit-1, udisks2
+Recommends: xdg-utils, polkitd | policykit-1, udisks2, libturbojpeg0
 Suggests: rclone, xdg-desktop-portal-termfilechooser
 Description: Just another file explorer: fast, keyboard-first, GPU-rendered
  A fast, keyboard-first file manager for Linux with a GPU-drawn interface: split panels with tabs, terminal tabs,
