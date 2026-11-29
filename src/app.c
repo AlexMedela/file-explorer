@@ -10164,7 +10164,8 @@ static void git_subs_done(void *arg) {
     A.redraw = true;
 }
 
-// Ask which of the listing's folders are repositories (once per listing; skipped for searches and huge folders).
+// Ask which of the listing's folders are repositories (once per listing, with its details: their times let folders
+// known not to be repositories skip the probes; not for searches).
 static void git_subs_request(Pane *p) {
     Listing *L = p->L;
     p->gitsub_lt = L->t_start;
@@ -10172,10 +10173,15 @@ static void git_subs_request(Pane *p) {
     GitSubsJob *j = xcalloc(1, sizeof *j);
     snprintf(j->path, sizeof j->path, "%s", p->path);
     j->git = git_pane_eligible(p);
-    for (u32 i = 0; i < L->count && j->n < 20000; i++) {
+    for (u32 i = 0; i < L->count; i++) {
         Entry *e = &L->entries[i];
         if (!(e->flags & ENT_DIR) || (e->flags & ENT_MATCH) || !strcmp(rel_base(e->name), ".git")) continue;
-        if (!(j->n & (j->n + 1))) j->names = xrealloc(j->names, (size_t)(j->n * 2 + 1) * sizeof *j->names);
+        if (!(j->n & (j->n + 1))) {
+            j->names = xrealloc(j->names, (size_t)(j->n * 2 + 1) * sizeof *j->names);
+            j->mtimes = xrealloc(j->mtimes, (size_t)(j->n * 2 + 1) * sizeof *j->mtimes);
+        }
+        // (a link's time is the link's, not its folder's: unknown, so it's always probed)
+        j->mtimes[j->n] = !(e->flags & ENT_LINK) && atomic_load(&e->meta) == META_READY ? e->mtime : 0;
         j->names[j->n++] = strdup(e->name);
     }
     g_gsubs_busy++;
@@ -10242,7 +10248,7 @@ static void git_tick(void) {
         Pane *p = &t->pane[0];
         if (!p->L) continue;
         if (!git_pane_eligible(p)) { // only Borg backups to look for
-            if (p->gitsub_lt != p->L->t_start && atomic_load(&p->L->state) >= LST_READY && atomic_load(&p->L->state) != LST_ERROR &&
+            if (p->gitsub_lt != p->L->t_start && atomic_load(&p->L->state) == LST_COMPLETE &&
                 borg_pane_eligible(p))
                 git_subs_request(p);
             continue;
@@ -10254,7 +10260,7 @@ static void git_tick(void) {
             g_git_resolving++;
             git_submit(git_resolve_job, rs);
         }
-        if (p->gitsub_lt != p->L->t_start && atomic_load(&p->L->state) >= LST_READY && atomic_load(&p->L->state) != LST_ERROR)
+        if (p->gitsub_lt != p->L->t_start && atomic_load(&p->L->state) == LST_COMPLETE)
             git_subs_request(p);
         GitView v;
         if (!git_view(p, &v)) continue;
@@ -13912,20 +13918,27 @@ static int run_bench(const char *path, const char *query) {
         printf("  by name, grouped by %-4s : %8.2f ms\n", gnames[i], (now_ns() - t) / 1e6);
         free(o);
     }
-    { // which subfolders are Git / Borg repositories (the job behind the badges and branch pills; worker side)
+    // which subfolders are Git / Borg repositories (the job behind the badges and branch pills; worker side); the
+    // second time, folders known not to be any (unchanged since) aren't probed again
+    for (int pass = 0; pass < 2; pass++) {
         GitSubsJob *j = xcalloc(1, sizeof *j);
         snprintf(j->path, sizeof j->path, "%s", p);
         j->git = true;
         for (u32 i = 0; i < L->count; i++) {
-            if (!(L->entries[i].flags & ENT_DIR)) continue;
-            if (!(j->n & (j->n + 1))) j->names = xrealloc(j->names, (size_t)(j->n * 2 + 1) * sizeof *j->names);
-            j->names[j->n++] = strdup(L->entries[i].name);
+            Entry *e = &L->entries[i];
+            if (!(e->flags & ENT_DIR)) continue;
+            if (!(j->n & (j->n + 1))) {
+                j->names = xrealloc(j->names, (size_t)(j->n * 2 + 1) * sizeof *j->names);
+                j->mtimes = xrealloc(j->mtimes, (size_t)(j->n * 2 + 1) * sizeof *j->mtimes);
+            }
+            j->mtimes[j->n] = !(e->flags & ENT_LINK) ? e->mtime : 0;
+            j->names[j->n++] = strdup(e->name);
         }
         int n = j->n;
         g_gsubs_busy++;
         u64 t = now_ns();
         git_subs_job(j); // (posts its result to the main thread, which keeps it: drained below)
-        printf("  repositories among %6d folders: %8.2f ms  (%d found)\n", n, (now_ns() - t) / 1e6, j->nsubs);
+        printf("  repositories, %s %6d folders: %8.2f ms  (%d found)\n", pass ? "again " : "first ", n, (now_ns() - t) / 1e6, j->nsubs);
         main_drain();
     }
     // recursive folder sizes (single thread): the first pass reads every folder, the second finds them unchanged
