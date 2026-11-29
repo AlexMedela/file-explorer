@@ -2379,18 +2379,30 @@ static void dev_phones_follow(const DevList *old, const DevList *now) {
 
 static void ssh_master_close_job(void *arg) { ssh_master_close(arg); free(arg); }
 
-// Re-read the network mounts; SFTP folders that went away (disconnected here or by another app) take their shared
-// ssh connection with them.
-static void nets_reload(void) {
+// A fresh list of the network mounts (read on a worker: listing GVfs's FUSE folder waits on its backends); SFTP
+// folders that went away (disconnected here or by another app) take their shared ssh connection with them.
+static void nets_apply(const NetMount *now, int n) {
     char gone[ARRAY_COUNT(A.nets)][PATH_MAX];
     int ng = 0;
     for (int i = 0; i < A.nnets; i++) snprintf(gone[ng++], PATH_MAX, "%s", A.nets[i].path);
-    A.nnets = network_mounts(A.nets, (int)ARRAY_COUNT(A.nets));
+    A.nnets = MIN(n, (int)ARRAY_COUNT(A.nets));
+    memcpy(A.nets, now, (size_t)A.nnets * sizeof *now);
     for (int i = 0; i < ng; i++) {
         bool still = !strstr(gone[i], "/sftp:");
         for (int k = 0; k < A.nnets && !still; k++) still = !strcmp(A.nets[k].path, gone[i]);
         if (!still) pool_submit(ssh_master_close_job, strdup(gone[i]));
     }
+}
+
+typedef struct { NetMount m[ARRAY_COUNT(A.nets)]; int n; } NetList;
+static bool g_nets_known; // the first network list has landed
+
+static void nets_done(void *arg) {
+    NetList *N = arg;
+    nets_apply(N->m, N->n);
+    free(N);
+    g_nets_known = true;
+    init_places();
 }
 
 static void dev_scan_done(void *arg) {
@@ -2402,7 +2414,6 @@ static void dev_scan_done(void *arg) {
     dev_phones_follow(old, &A.devs);
     free(old);
     A.dev_scanning = false;
-    nets_reload();
     init_places();
     if (A.dev_rescan) { A.dev_rescan = false; devices_refresh(); }
 }
@@ -2414,7 +2425,6 @@ static void dev_drives_done(void *arg) {
     A.devs.n = L->n;
     free(L);
     A.devs_known = true;
-    nets_reload();
     init_places();
 }
 
@@ -2424,6 +2434,9 @@ static void dev_scan_job(void *arg) {
     DevList *D = xmalloc(sizeof *D);
     *D = *L;
     main_post(dev_drives_done, D);
+    NetList *N = xmalloc(sizeof *N); // after the drives: a stuck GVfs backend holds up this list, not them
+    N->n = network_mounts(N->m, (int)ARRAY_COUNT(N->m));
+    main_post(nets_done, N);
     phones_scan(L);
     main_post(dev_scan_done, L);
 }
@@ -2760,8 +2773,8 @@ static void dev_job_done(void *arg) {
         else if (A.dev_open_tab) tab_new(j->mount, A.cur + 1, true);
         else open_folder(j->mount);
     } else if (j->rc == 0 && j->kind == DEV_NET_MOUNT) { // open the network folder: the new one, else the one for this server
-        NetMount now[16];
-        int n = network_mounts(now, 16);
+        const NetMount *now = j->nets; // (read by the job, see dev_job)
+        int n = j->nets ? j->nnets : 0;
         const char *open = NULL;
         for (int k = 0; k < n && !open; k++) {
             bool old = false;
@@ -2783,6 +2796,7 @@ static void dev_job_done(void *arg) {
         pthread_mutex_destroy(&j->qmtx);
         pthread_cond_destroy(&j->qcond);
     }
+    free(j->nets);
     free(j);
     devices_refresh();
 }
@@ -3127,9 +3141,73 @@ static int borg_mount_of_saved(int i) { // the mount of a saved backup, or -1
 
 #define BORG_ICON_DEFAULT "backup" // (net icons: a cloud with a clock)
 
-// Rebuild the sidebar rows from the Quick Access groups + mounted drives.
+// Pinned folders that aren't there (an unplugged drive, deleted): hidden, not forgotten. stat() on a spun-down disk
+// or a FUSE mount whose daemon is stuck blocks (for good, in the second case), so a worker checks them each time the
+// rows are rebuilt and the rows are rebuilt again when what's missing changes. Until then they show.
+typedef struct { char **paths; bool *missing; int n; } PinCheck;
+static char **g_pin_missing;
+static int g_npin_missing;
+static bool g_pins_busy, g_pins_again, g_pins_known, g_pins_quiet;
+
+static bool pin_missing(const char *path) {
+    for (int i = 0; i < g_npin_missing; i++)
+        if (!strcmp(g_pin_missing[i], path)) return true;
+    return false;
+}
+
+static void pins_check(void);
+
+static void pins_check_done(void *arg) {
+    PinCheck *c = arg;
+    int nm = 0;
+    bool changed = false;
+    for (int i = 0; i < c->n; i++)
+        if (c->missing[i]) { nm++; changed |= !pin_missing(c->paths[i]); }
+    changed |= nm != g_npin_missing;
+    if (changed) {
+        strv_free(g_pin_missing, g_npin_missing);
+        g_pin_missing = xmalloc((size_t)(nm + 1) * sizeof(char *));
+        g_npin_missing = 0;
+        for (int i = 0; i < c->n; i++)
+            if (c->missing[i]) g_pin_missing[g_npin_missing++] = strdup(c->paths[i]);
+    }
+    strv_free(c->paths, c->n);
+    free(c->missing);
+    free(c);
+    g_pins_busy = false;
+    g_pins_known = true;
+    if (changed) { g_pins_quiet = true; init_places(); g_pins_quiet = false; }
+    if (g_pins_again) { g_pins_again = false; pins_check(); }
+}
+
+static void pins_check_job(void *arg) {
+    PinCheck *c = arg;
+    for (int i = 0; i < c->n; i++) {
+        struct stat st;
+        c->missing[i] = stat(c->paths[i], &st) != 0 || !S_ISDIR(st.st_mode);
+    }
+    main_post(pins_check_done, c);
+}
+
+static void pins_check(void) {
+    if (g_pins_busy) { g_pins_again = true; return; } // (one at a time: a stuck one doesn't pile up workers)
+    PinCheck *c = xcalloc(1, sizeof *c);
+    for (int g = 0; g < A.nqa; g++)
+        for (int i = 0; i < A.qa[g].n; i++) {
+            const char *path = A.qa[g].items[i].path;
+            if (path_is_remote(path)) continue; // network folders: assumed there
+            c->paths = xrealloc(c->paths, (size_t)(c->n + 1) * sizeof(char *));
+            c->paths[c->n++] = strdup(path);
+        }
+    c->missing = xcalloc((size_t)c->n + 1, sizeof(bool));
+    g_pins_busy = true;
+    pool_submit(pins_check_job, c);
+}
+
+// Rebuild the sidebar rows from the Quick Access groups + mounted drives (no syscalls on the folders: see pins_check).
 static void init_places(void) {
     remote_mounts_load();
+    if (!g_pins_quiet) pins_check();
     if (!A.qa) qa_defaults();
     A.nplaces = 0;
     const char *home = getenv("HOME") ? getenv("HOME") : "/";
@@ -3146,8 +3224,7 @@ static void init_places(void) {
         if (A.qa[g].collapsed) continue;
         for (int i = 0; i < A.qa[g].n; i++) {
             QaItem *it = &A.qa[g].items[i];
-            struct stat st; // unplugged / deleted: hidden, not forgotten (network folders: assumed there)
-            if (!path_is_remote(it->path) && (stat(it->path, &st) != 0 || !S_ISDIR(st.st_mode))) continue;
+            if (pin_missing(it->path)) continue; // unplugged / deleted: hidden, not forgotten
             Place *p = place_row();
             if (!p) break;
             p->group = g;
@@ -14784,7 +14861,7 @@ int main(int argc, char **argv) {
 #endif
 
     // lsblk takes a few ms: wait for it (bounded) so the drives are in the first frame instead of popping in after.
-    for (u64 t0 = now_ns(); A.devs_enabled && !A.devs_known && now_ns() - t0 < 150000000ull;) { SDL_Delay(2); main_drain(); }
+    for (u64 t0 = now_ns(); A.devs_enabled && (!A.devs_known || !g_nets_known || !g_pins_known) && now_ns() - t0 < 150000000ull;) { SDL_Delay(2); main_drain(); }
     // Theme / File icons "System" or the desktop's accent: the same for the desktop's look, so a light desktop doesn't
     // get a dark first frame that turns light a moment later (the watcher started with the fonts).
     for (u64 t0 = now_ns(); atomic_load(&g_dlook.running) && !g_desktop.known && now_ns() - t0 < 400000000ull;) { SDL_Delay(2); main_drain(); }

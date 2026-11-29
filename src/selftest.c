@@ -7025,6 +7025,7 @@ static void st_cloud_settle(void) { // commands, then a status poll
 static bool c_ipc_one(void) { return A.ipc_count >= 1; }
 static bool c_devs(void) { return A.devs.n > 0 && !A.dev_scanning; }
 static bool c_dev_idle(void) { return A.dev_busy == 0 && !A.dev_scanning; }
+static bool c_dev_scanned(void) { return !A.dev_scanning && !A.dev_rescan; }
 static bool st_log_has(const char *needle) {
     char buf[4096] = {0};
     int fd = open(M10_BASE "/tools/log", O_RDONLY);
@@ -8329,9 +8330,11 @@ static int run_selftest_m10(void) {
         char nmp[PATH_MAX * 2];
         snprintf(nmp, sizeof nmp, "gdrive: %s fuse.rclone rw,nosuid,nodev 0 0\n", gdir);
         st_write_text(M10_BASE "/rc/netmounts", nmp);
+        ST_CHECK(st_wait_cond(c_dev_scanned, 5000)); // (the scan reads the variable on its worker)
         setenv("FE_NET_MOUNTS", M10_BASE "/rc/netmounts", 1);
-        nets_reload();
-        init_places();
+        devices_refresh(); // the network list is read with the drives and phones
+        ST_CHECK(st_wait_cond(c_dev_scanned, 5000));
+        ST_CHECK(A.nnets > 0);
         ST_CHECK(st_place_row(PK_CLOUD, "gdrive") >= 0);
         {
             bool in_net = false;
@@ -8340,8 +8343,8 @@ static int run_selftest_m10(void) {
             ST_CHECK(!in_net);
         }
         unsetenv("FE_NET_MOUNTS");
-        nets_reload();
-        init_places();
+        devices_refresh();
+        ST_CHECK(st_wait_cond(c_dev_scanned, 5000));
         st_frames(2);
         st_shot("cloud-connecting");
         snprintf(mline, sizeof mline, "gdrive: %s fuse.rclone rw,nosuid,nodev 0 0\n", gdir);
