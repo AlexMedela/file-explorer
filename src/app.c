@@ -13773,6 +13773,66 @@ static const char *g_demo_out; // --demo OUT.mp4: the intro video (demo.c; only 
 static void demo_capture(void);
 #endif
 
+// Everything a screenshot waits for: listings sorted, visible thumbnails, shells, git / disk usage / compare results,
+// the desktop's look and its icons.
+static bool shot_ready(void) {
+    bool ready = !g_atlas_full;
+    for (int i = 0; i < A.npanels; i++) {
+        if (!A.panels[i]->cur) continue;
+        Pane *p = &A.panels[i]->cur->pane[0];
+        int st = p->L ? atomic_load(&p->L->state) : LST_ERROR;
+        if ((st != LST_COMPLETE && st != LST_ERROR) || p->sort_pending) ready = false;
+    }
+    for (int i = 0; i < g_nthumbs; i++)
+        if (g_thumbs[i].state == 1) ready = false; // wait for visible thumbnails
+    for (int i = 0; i < A.ntabs; i++)
+        if ((A.tabs[i]->term && !term_settled(A.tabs[i]->term)) || (A.tabs[i]->dock && !term_settled(A.tabs[i]->dock))) ready = false; // a shell prompt takes a moment
+    if (git_busy() || du_busy() || snapview_busy() || (g_cmp.on && !cmp_ready())) ready = false;
+    if ((theme_is_system() || icon_system_selected()) && !g_desktop.known) ready = false; // the desktop's look
+    for (int i = 0; i < g_nsysicons; i++)
+        if (g_sysicons[i].state == SYSI_PENDING) ready = false; // and its icons
+    return ready;
+}
+
+// --bench-frames N: once the window is ready (as for a screenshot), N frames while the active list scrolls; then the
+// time spent drawing (CPU), presenting, and from one counted frame to the next (includes waiting, e.g. for
+// thumbnails of rows scrolled in: frames that aren't ready aren't counted).
+static struct { int n, i; bool counted; u64 last; f64 *draw, *present, *gap; } g_fbench;
+
+static int fbench_cmp(const void *a, const void *b) { f64 x = *(const f64 *)a, y = *(const f64 *)b; return (x > y) - (x < y); }
+static void fbench_line(const char *what, f64 *v, int n) {
+    if (n <= 0) return;
+    f64 sum = 0;
+    for (int i = 0; i < n; i++) sum += v[i];
+    qsort(v, (size_t)n, sizeof *v, fbench_cmp);
+    printf("  %-8s avg %7.3f  p50 %7.3f  p95 %7.3f  max %7.3f ms\n", what, sum / n, v[n / 2], v[n * 95 / 100], v[n - 1]);
+}
+
+static void fbench_drawn(bool ready) {
+    g_fbench.counted = ready && g_fbench.i < g_fbench.n;
+    if (g_fbench.counted) { g_fbench.draw[g_fbench.i] = A.frame_ms; return; }
+    if (!ready || g_fbench.i < g_fbench.n) return;
+    Pane *p = active_pane();
+    printf("%s: %d frames, %s view, %dx%d, scale %.2f\n", p->path, g_fbench.n,
+           p->view == VIEW_GRID ? "grid" : p->view == VIEW_LIST ? "list" : "details", A.W, A.H, A.scale);
+    fbench_line("draw", g_fbench.draw, g_fbench.n);
+    fbench_line("present", g_fbench.present, g_fbench.n);
+    fbench_line("interval", g_fbench.gap, g_fbench.n - 1);
+    A.quit = true;
+}
+
+static void fbench_presented(u64 present_ns) {
+    u64 now = now_ns();
+    g_fbench.present[g_fbench.i] = present_ns / 1e6;
+    if (g_fbench.i) g_fbench.gap[g_fbench.i - 1] = (now - g_fbench.last) / 1e6;
+    g_fbench.last = now;
+    g_fbench.i++;
+    g_fbench.counted = false;
+    Pane *p = active_pane(); // the next frame shows other rows
+    f64 ms = max_scroll(p);
+    p->scroll = p->scroll_target = ms > 1 ? fmod(p->scroll + S(37), ms) : 0;
+}
+
 static void frame(void) {
     trash_size_poll();
     icons_sync_theme();
@@ -13831,22 +13891,9 @@ static void frame(void) {
     else
 #endif
     if (A.screenshot) {
-        bool ready = !g_atlas_full;
-        for (int i = 0; i < A.npanels; i++) {
-            if (!A.panels[i]->cur) continue;
-            Pane *p = &A.panels[i]->cur->pane[0];
-            int st = p->L ? atomic_load(&p->L->state) : LST_ERROR;
-            if ((st != LST_COMPLETE && st != LST_ERROR) || p->sort_pending) ready = false;
-        }
-        for (int i = 0; i < g_nthumbs; i++)
-            if (g_thumbs[i].state == 1) ready = false; // wait for visible thumbnails
-        for (int i = 0; i < A.ntabs; i++)
-            if ((A.tabs[i]->term && !term_settled(A.tabs[i]->term)) || (A.tabs[i]->dock && !term_settled(A.tabs[i]->dock))) ready = false; // a shell prompt takes a moment
-        if (git_busy() || du_busy() || snapview_busy() || (g_cmp.on && !cmp_ready())) ready = false;
-        if ((theme_is_system() || icon_system_selected()) && !g_desktop.known) ready = false; // the desktop's look
-        for (int i = 0; i < g_nsysicons; i++)
-            if (g_sysicons[i].state == SYSI_PENDING) ready = false; // and its icons
-        if (ready && ++A.screenshot_frames >= 3) {
+        bool ready = shot_ready();
+        if (g_fbench.n) fbench_drawn(ready);
+        else if (ready && ++A.screenshot_frames >= 3) {
             SDL_Surface *s = SDL_RenderReadPixels(A.ren, NULL);
             if (s) {
                 SDL_SaveBMP(s, A.screenshot);
@@ -13867,7 +13914,9 @@ static void frame(void) {
     shadow_surface_apply();
     bool sync_ack = A.win_x11 && x11_sync_ready();
     if (A.win_x11) x11_frame_begin(sync_ack);
+    u64 tp = now_ns();
     SDL_RenderPresent(A.ren);
+    if (g_fbench.counted) fbench_presented(now_ns() - tp);
     if (A.win_x11) x11_frame_end(sync_ack);
     if (g_atlas_full) {
         atlas_reset();
@@ -13924,6 +13973,31 @@ static int run_bench(const char *path, const char *query) {
         printf("  re-sort by %-4s          : %8.2f ms\n", names[i], (now_ns() - t) / 1e6);
         free(o);
     }
+    int groups[] = {GROUP_DATE, GROUP_TYPE, GROUP_SIZE};
+    const char *gnames[] = {"date", "type", "size"};
+    for (int i = 0; i < 3; i++) {
+        u32 *o, c;
+        u64 t = now_ns();
+        listing_build_order(L, SORT_NAME, true, true, true, NULL, groups[i], &o, &c);
+        printf("  by name, grouped by %-4s : %8.2f ms\n", gnames[i], (now_ns() - t) / 1e6);
+        free(o);
+    }
+    { // which subfolders are Git / Borg repositories (the job behind the badges and branch pills; worker side)
+        GitSubsJob *j = xcalloc(1, sizeof *j);
+        snprintf(j->path, sizeof j->path, "%s", p);
+        j->git = true;
+        for (u32 i = 0; i < L->count; i++) {
+            if (!(L->entries[i].flags & ENT_DIR)) continue;
+            if (!(j->n & (j->n + 1))) j->names = xrealloc(j->names, (size_t)(j->n * 2 + 1) * sizeof *j->names);
+            j->names[j->n++] = strdup(L->entries[i].name);
+        }
+        int n = j->n;
+        g_gsubs_busy++;
+        u64 t = now_ns();
+        git_subs_job(j); // (posts its result to the main thread, which keeps it: drained below)
+        printf("  repositories among %6d folders: %8.2f ms  (%d found)\n", n, (now_ns() - t) / 1e6, j->nsubs);
+        main_drain();
+    }
     // recursive folder sizes (single thread): the first pass reads every folder, the second finds them unchanged
     char *buf = xmalloc(64 * 1024);
     for (int pass = 0; pass < 2; pass++) {
@@ -13932,6 +14006,9 @@ static int run_bench(const char *path, const char *query) {
             Entry *e = &L->entries[i];
             struct stat st;
             if (!(e->flags & ENT_DIR) || (e->flags & ENT_LINK) || fstatat(L->dirfd, e->name, &st, AT_SYMLINK_NOFOLLOW)) continue;
+            char full[PATH_MAX];
+            path_join(full, sizeof full, p, e->name);
+            if (fs_is_pseudo(full)) continue; // /proc, /sys...: skipped by the real folder sizes too
             total += du_tree(L->dirfd, e->name, st.st_dev, &L->cancel, buf);
         }
         char sz[32];
@@ -14086,7 +14163,8 @@ static void usage(void) {
            "  Folders open as tabs, files open their folder with the file selected. If File Explorer is already\n"
            "  running they open in that window (Options > Behaviour), unless --new-window / -n is given;\n"
            "  launched again without paths, it opens a new window.\n"
-           "       file-explorer --bench PATH            time listing a directory (headless)\n"
+           "       file-explorer --bench PATH [QUERY]    time listing, sorting, repositories, folder sizes (headless)\n"
+           "       file-explorer --bench-frames N [PATH] time drawing N frames while the list scrolls\n"
            "       file-explorer --screenshot OUT.bmp [PATH...]\n");
 }
 
@@ -14120,6 +14198,14 @@ int main(int argc, char **argv) {
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--bench") && i + 1 < argc) return run_bench(argv[i + 1], i + 2 < argc ? argv[i + 2] : NULL);
         else if (!strcmp(argv[i], "--screenshot") && i + 1 < argc) A.screenshot = argv[++i];
+        else if (!strcmp(argv[i], "--bench-frames") && i + 1 < argc) { // as a screenshot that draws N frames and times them
+            int n = atoi(argv[++i]);
+            g_fbench.n = CLAMP(n, 2, 100000);
+            g_fbench.draw = xcalloc((size_t)g_fbench.n * 3, sizeof(f64));
+            g_fbench.present = g_fbench.draw + g_fbench.n;
+            g_fbench.gap = g_fbench.present + g_fbench.n;
+            A.screenshot = "";
+        }
 #ifdef FE_DEMO
         else if (!strcmp(argv[i], "--demo") && i + 1 < argc) { A.screenshot = g_demo_out = argv[++i]; start = demo_setup(); }
 #endif
@@ -14469,7 +14555,7 @@ int main(int argc, char **argv) {
         hold_ms = hold ? (int)(hold / 1000000) + 1 : 0;
         if (hold) continue; // keeps A.redraw too
         frame();
-        A.redraw = g_x11.sync_pending != 0; // (X11: the window manager waits for a frame at the new size)
+        A.redraw = g_x11.sync_pending != 0 || g_fbench.n; // (X11: the window manager waits for a frame at the new size)
     }
     ipc_shutdown();
     dragout_shutdown();
