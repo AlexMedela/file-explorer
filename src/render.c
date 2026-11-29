@@ -230,12 +230,46 @@ static void draw_entry_badges(Pane *p, const Entry *e, f32 x, f32 y, f32 size, b
 // The folder icon that matches a repository: Git, or the archive of a Borg backup.
 static int repo_folder_icon(const GitSub *g) { return g ? icon_find(g->borg ? "folder-backup" : "folder-git") : -1; }
 
-static void draw_dir_icon(f32 x, f32 y, f32 s, const char *name, bool hidden); // below
+// The repository folder (Options > Badges > Repository folder icon: Folder), made once per size and colour the way
+// themed folders are (Breeze, Yaru): the theme's folder shape, flat, in the badge's colour, its back (down to where
+// the front starts) a shade darker.
+typedef struct { int folder, px; u32 col; SDL_Texture *tex; u64 used; } RepoFolderTex;
+static RepoFolderTex g_repo_folder_tex[16];
+static u64 g_repo_folder_clock;
 
-// A repository folder may wear its mark inside it (Options > Badges > Repository folder icon: Folder): the theme's own
-// folder with the Git / Borg mark set into its body, cut out to the background by default, in the badge's colour once
-// one is picked. A custom icon theme's own folder-git / folder-backup is drawn as it is. Small icons keep the badge
-// (the mark would be a few pixels).
+static SDL_Texture *repo_folder_tex(int folder, int px, u32 col) {
+    RepoFolderTex *slot = &g_repo_folder_tex[0];
+    g_repo_folder_clock++;
+    for (int i = 0; i < (int)ARRAY_COUNT(g_repo_folder_tex); i++) {
+        RepoFolderTex *r = &g_repo_folder_tex[i];
+        if (r->tex && r->folder == folder && r->px == px && r->col == col) { r->used = g_repo_folder_clock; return r->tex; }
+        if (!r->tex || r->used < slot->used) slot = r;
+    }
+    u8 *f = icon_raster(folder, px, px);
+    if (!f) return NULL;
+    u32 back = rgb_mix(col, 0x000000, 0.22f);
+    for (int y = 0; y < px; y++)
+        for (int x = 0; x < px; x++) {
+            u8 *o = f + ((size_t)y * px + x) * 4;
+            u32 c = y < px / 3 ? back : col;
+            o[0] = (u8)(c >> 16), o[1] = (u8)(c >> 8), o[2] = (u8)c; // (alpha: the folder's own)
+        }
+    SDL_Texture *t = SDL_CreateTexture(A.ren, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_STATIC, px, px);
+    if (t) {
+        SDL_UpdateTexture(t, NULL, f, px * 4);
+        SDL_SetTextureBlendMode(t, SDL_BLENDMODE_BLEND);
+        SDL_SetTextureScaleMode(t, SDL_SCALEMODE_LINEAR);
+    }
+    free(f);
+    if (!t) return NULL;
+    if (slot->tex) SDL_DestroyTexture(slot->tex);
+    *slot = (RepoFolderTex){folder, px, col, t, g_repo_folder_clock};
+    return t;
+}
+
+// A repository folder may wear its own look (Options > Badges > Repository folder icon: Folder): repo_folder_tex, with
+// the repository's mark (the Git logo, Borg's clock) on its front in a lighter tint of the same colour. A custom
+// icon theme's own folder-git / folder-backup is drawn as it is. Small icons keep the badge.
 static bool draw_repo_dir_icon(Pane *p, const Entry *e, f32 x, f32 y, f32 s, bool hidden) {
     if (A.repo_icon != REPO_ICON_MATCH) return false;
     const GitSub *g = git_entry_sub(p, e);
@@ -245,20 +279,24 @@ static bool draw_repo_dir_icon(Pane *p, const Entry *e, f32 x, f32 y, f32 s, boo
     if (id >= 0 && id < ICON_COUNT && ct && ct->svg[id]) return draw_icon_id(x, y, s, id, hidden);
     if (s < S(24)) return false;
     int badge = g->borg ? BADGE_BORG : BADGE_GIT;
-    f32 m = roundf(s * 0.4f); // the mark: centred on the folder's body (below its tab)
-    SDL_Texture *t = big_icon_tex_ex(badge_art_id(badge), MAX(8, (int)m), true);
+    u32 col = badge_color(badge);
+    SDL_Texture *t = repo_folder_tex(folder_icon_for_name(rel_base(e->name)), (int)roundf(s), col);
     if (!t) return false;
-    draw_dir_icon(x, y, s, rel_base(e->name), hidden);
     draw_flush();
-    SDL_FRect dst = {roundf(x + (s - m) * 0.5f), roundf(y + s * 0.585f - m * 0.5f), m, m};
-    u32 col = A.badge_color[badge] ? A.badge_color[badge] & 0xFFFFFF : (g_icon_surface_bg ? g_icon_surface_bg : COL_BG);
-    Color c = C(col);
-    f32 a = g_alpha * (hidden ? 0.55f : 1.f) * (A.badge_color[badge] ? 1.f : 0.62f); // (the cut-out lets the folder show through a little)
-    SDL_SetTextureColorMod(t, (u8)(255 * c.r), (u8)(255 * c.g), (u8)(255 * c.b));
-    SDL_SetTextureAlphaMod(t, (u8)(255.f * a));
-    SDL_RenderTexture(A.ren, t, NULL, &dst);
-    SDL_SetTextureColorMod(t, 255, 255, 255);
+    SDL_SetTextureAlphaMod(t, (u8)(255.f * g_alpha * (hidden ? 0.55f : 1.f)));
+    SDL_RenderTexture(A.ren, t, NULL, &(SDL_FRect){roundf(x), roundf(y), roundf(s), roundf(s)});
     SDL_SetTextureAlphaMod(t, 255);
+    // the repository's mark (its badge's artwork) on the front, centred, in a lighter tint of the folder's colour
+    f32 m = roundf(s * 0.42f);
+    SDL_Texture *mt = big_icon_tex_ex(badge_art_id(badge), MAX(8, (int)m), true);
+    if (mt) {
+        Color c = C(rgb_mix(col, 0xFFFFFF, 0.6f));
+        SDL_SetTextureColorMod(mt, (u8)(255 * c.r), (u8)(255 * c.g), (u8)(255 * c.b));
+        SDL_SetTextureAlphaMod(mt, (u8)(255.f * g_alpha * (hidden ? 0.55f : 1.f)));
+        SDL_RenderTexture(A.ren, mt, NULL, &(SDL_FRect){roundf(x + (s - m) * 0.5f), roundf(y + s * 0.585f - m * 0.5f), m, m});
+        SDL_SetTextureColorMod(mt, 255, 255, 255);
+        SDL_SetTextureAlphaMod(mt, 255);
+    }
     return true;
 }
 

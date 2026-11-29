@@ -1082,7 +1082,7 @@ static void icon_themes_readme(const char *dir) {
         "  folder-backup.svg          Folder icon for Borg/BorgBase/borgfs repositories\n"
         "    (folder-git.svg: for Git ones). Used as it is when Options > Badges >\n"
         "    Repository folder icon is set to \"Folder\"; without it, the folder\n"
-        "    gets the repository's mark set into it. With \"Emblem\": the badge.\n"
+        "    takes the badge's colour with the mark on it. \"Emblem\": the badge.\n"
         "    (folder-backup is also the icon used for folders named backup/bak/etc.)\n\n"
         "  Badge fallback chain (when no folder-backup icon is drawn):\n"
         "    1. backup.svg from the icon theme\n"

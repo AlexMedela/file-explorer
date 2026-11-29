@@ -5907,6 +5907,10 @@ static int run_selftest_m9(void) {
         st_key(SDLK_RETURN, 0);
         ST_CHECK(!A.badge_color[BADGE_GIT] && !A.badge_color[BADGE_BORG]);
         sheet_close();
+        // Folder mode: the folder made once per size and colour (then reused), the mark drawn on it
+        int fid = folder_icon_for_name("repo");
+        SDL_Texture *ft = repo_folder_tex(fid, 64, 0xF2913A);
+        ST_CHECK(ft && repo_folder_tex(fid, 64, 0xF2913A) == ft && repo_folder_tex(fid, 64, 0x4C9BFF) != ft);
     }
     { // own title bar: buttons at the top right, drag areas, resize edges, the strip above the preview
         ST_CHECK(!A.csd); // headless: the system bar unless opted in

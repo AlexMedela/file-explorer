@@ -73,8 +73,8 @@ then Enter; empty is the grey). The repository's colour tints its tag too (a gre
 own badge artwork keeps its colours until one is picked.
 `repo_tag=full|icon|hidden` (Options -> Badges -> Repository tag) styles the tag on a repository folder: its
 branch, its mark alone, or none (the name then takes the room). `repo_icon=keep|match` (Options -> Badges ->
-Repository folder icon: Emblem / Folder) puts the Git / Borg mark on the folder's corner as a badge, or sets it into
-the folder itself (from 24 px up; a cut-out by default, the badge colour once one is picked). A custom icon theme's
+Repository folder icon: Emblem / Folder) puts the Git / Borg mark on the folder's corner as a badge, or gives the
+folder the badge's colour with the mark on its front in a lighter tint (from 24 px up; smaller icons keep the badge). A custom icon theme's
 own `folder-git.svg` / `folder-backup.svg` is used as it is in Folder mode.
 `round_corners=1` (Options -> Appearance -> Rounded corners, off by default) rounds the window's corners with Explorer's own title bar,
 and draws a drop shadow round it the way GTK apps do (square and without shadow when maximised or snapped). On X11 this
