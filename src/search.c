@@ -958,7 +958,8 @@ static void dscache_invalidate_up(const char *path) {
 // statx'ing every file. Files rewritten in place don't touch the folder's mtime: entries are re-read
 // after DU_RESCAN anyway (and on F5).
 #define DU_RESCAN 300000000000ull // 5 min
-#define DU_MAX 65536              // folders remembered (~4 MB); past that the cache starts over
+#define DU_MAX 65536              // past this many folders (~92k, ~10 MB) the table doesn't grow: see du_store
+#define DU_PURGE 10000000000ull   // a full table looks for outdated folders at most this often (10 s)
 
 typedef struct {
     u64 dev, ino; // ino 0: empty slot
@@ -973,7 +974,8 @@ static struct {
     pthread_mutex_t mtx;
     DuNode *slots;
     u32 cap, n;
-} g_du = {PTHREAD_MUTEX_INITIALIZER, NULL, 0, 0};
+    u64 t_purge;
+} g_du = {PTHREAD_MUTEX_INITIALIZER, NULL, 0, 0, 0};
 
 static u32 du_hash(u64 dev, u64 ino) { return (u32)(((ino ^ (dev << 40)) * 0x9E3779B97F4A7C15ull) >> 32); }
 
@@ -999,29 +1001,48 @@ static bool du_lookup(u64 dev, u64 ino, i64 mtime, u64 *files, char **kids, u32 
     return ok;
 }
 
+// Takes kids. A full table first drops the folders du_lookup wouldn't use any more (read before the last F5 or over
+// DU_RESCAN ago); when none are, the new folder isn't kept. (Starting over would leave a tree bigger than the table
+// with nothing: each walk would wipe out what the walk before it kept.)
 static void du_store(u64 dev, u64 ino, i64 mtime, u64 files, char *kids, u32 kids_len, u64 t) {
     pthread_mutex_lock(&g_du.mtx);
-    if ((g_du.n + 1) * 10 >= g_du.cap * 7) {
+    u32 h = 0;
+    bool known = false;
+    if (g_du.cap) { // (read again after a change: it keeps its slot)
+        for (h = du_hash(dev, ino) & (g_du.cap - 1); g_du.slots[h].ino; h = (h + 1) & (g_du.cap - 1))
+            if (g_du.slots[h].ino == ino && g_du.slots[h].dev == dev) { known = true; break; }
+    }
+    if (!known && (g_du.n + 1) * 10 >= g_du.cap * 7) {
         u32 oc = g_du.cap;
         DuNode *old = g_du.slots;
-        if (g_du.n >= DU_MAX) { // full: start over rather than track ages
-            for (u32 i = 0; i < oc; i++) free(old[i].kids);
-            memset(old, 0, oc * sizeof(DuNode));
-            g_du.n = 0;
-        } else {
-            g_du.cap = oc ? oc * 2 : 1024;
-            g_du.slots = xcalloc(g_du.cap, sizeof(DuNode));
-            for (u32 i = 0; i < oc; i++) {
-                if (!old[i].ino) continue;
-                u32 h = du_hash(old[i].dev, old[i].ino) & (g_du.cap - 1);
-                while (g_du.slots[h].ino) h = (h + 1) & (g_du.cap - 1);
-                g_du.slots[h] = old[i];
-            }
-            free(old);
+        u64 now = now_ns(), epoch = atomic_load(&g_ds_epoch);
+        bool full = g_du.n >= DU_MAX;
+        if (full && now - g_du.t_purge < DU_PURGE) { // looked lately: nothing outdated yet
+            pthread_mutex_unlock(&g_du.mtx);
+            free(kids);
+            return;
         }
+        if (!full) g_du.cap = oc ? oc * 2 : 1024;
+        else g_du.t_purge = now;
+        g_du.slots = xcalloc(g_du.cap, sizeof(DuNode));
+        g_du.n = 0;
+        for (u32 i = 0; i < oc; i++) {
+            if (!old[i].ino) continue;
+            if (full && (now - old[i].t >= DU_RESCAN || old[i].t < epoch)) { free(old[i].kids); continue; }
+            u32 k = du_hash(old[i].dev, old[i].ino) & (g_du.cap - 1);
+            while (g_du.slots[k].ino) k = (k + 1) & (g_du.cap - 1);
+            g_du.slots[k] = old[i];
+            g_du.n++;
+        }
+        free(old);
+        if ((g_du.n + 1) * 10 >= g_du.cap * 7) { // all of them still good
+            pthread_mutex_unlock(&g_du.mtx);
+            free(kids);
+            return;
+        }
+        h = du_hash(dev, ino) & (g_du.cap - 1);
+        while (g_du.slots[h].ino) h = (h + 1) & (g_du.cap - 1);
     }
-    u32 h = du_hash(dev, ino) & (g_du.cap - 1);
-    while (g_du.slots[h].ino && (g_du.slots[h].ino != ino || g_du.slots[h].dev != dev)) h = (h + 1) & (g_du.cap - 1);
     DuNode *d = &g_du.slots[h];
     if (!d->ino) g_du.n++;
     free(d->kids);
@@ -1032,16 +1053,57 @@ static void du_store(u64 dev, u64 ino, i64 mtime, u64 files, char *kids, u32 kid
 // F5: measure everything again instead of trusting cached sizes.
 static void dirsize_cache_expire(void) { atomic_store(&g_ds_epoch, now_ns()); }
 
-// Recursive size of folder `name` (in dfd), staying on filesystem `dev`.
-static u64 du_tree(int dfd, const char *name, dev_t dev, _Atomic int *cancel, char *buf) {
+// Folder sizes shared out between threads: a thread with nothing left to measure takes subfolders of the big trees
+// the others are still in (each listed folder's total is complete when the last of its walks is done).
+typedef struct {
+    char *rel; // from the listed folder
+    u32 top;   // the listed folder (c->dirs index) it adds to
+    dev_t dev;
+} DuTask;
+
+typedef struct {
+    pthread_mutex_t mtx;
+    pthread_cond_t cv;
+    DuTask *q;
+    int qn, qcap;
+    _Atomic int idle;     // threads waiting for a task
+    _Atomic int work;     // walks running or queued
+    _Atomic u64 *sum;     // per listed folder: bytes so far
+    _Atomic u32 *pending; // per listed folder: its walks running or queued
+} DuShare;
+
+// Hand subfolder rel/name over to a waiting thread (none waiting, or as many tasks queued as are waiting: false).
+static bool du_share_push(DuShare *sh, u32 top, dev_t dev, const char *rel, size_t rl, const char *name) {
+    pthread_mutex_lock(&sh->mtx);
+    if (sh->qn >= atomic_load(&sh->idle)) { pthread_mutex_unlock(&sh->mtx); return false; }
+    if (sh->qn == sh->qcap) {
+        sh->qcap = sh->qcap ? sh->qcap * 2 : 16;
+        sh->q = xrealloc(sh->q, (size_t)sh->qcap * sizeof(DuTask));
+    }
+    size_t nl = strlen(name);
+    char *p = xmalloc(rl + nl + 2);
+    memcpy(p, rel, rl);
+    p[rl] = '/';
+    memcpy(p + rl + 1, name, nl + 1);
+    sh->q[sh->qn++] = (DuTask){p, top, dev};
+    atomic_fetch_add(&sh->pending[top], 1);
+    atomic_fetch_add(&sh->work, 1);
+    pthread_cond_signal(&sh->cv);
+    pthread_mutex_unlock(&sh->mtx);
+    return true;
+}
+
+// Recursive size of folder `name` (in dfd), staying on filesystem `dev`. With sh, subfolders may go to other threads
+// (they add to sh->sum[top] themselves); rel (rl bytes, PATH_MAX) is then `name` from the listed folder.
+static u64 du_walk(int dfd, const char *name, dev_t dev, _Atomic int *cancel, char *buf, DuShare *sh, u32 top, char *rel, size_t rl) {
+    // Looked at by name first: opening an automount point mounts it (a share, a server that may be down), and
+    // another filesystem mounted inside (a disk, a network share) isn't part of this one's size.
+    struct statx sx;
+    if (statx(dfd, name, AT_SYMLINK_NOFOLLOW | AT_NO_AUTOMOUNT | AT_STATX_DONT_SYNC, STATX_TYPE | STATX_INO | STATX_MTIME, &sx) ||
+        !S_ISDIR(sx.stx_mode) || makedev(sx.stx_dev_major, sx.stx_dev_minor) != dev || (sx.stx_attributes & STATX_ATTR_AUTOMOUNT))
+        return 0;
     int fd = openat(dfd, name, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
     if (fd < 0) return 0;
-    struct statx sx;
-    if (statx(fd, "", AT_EMPTY_PATH | AT_STATX_DONT_SYNC, STATX_INO | STATX_MTIME, &sx) ||
-        makedev(sx.stx_dev_major, sx.stx_dev_minor) != dev) { // a mount point
-        close(fd);
-        return 0;
-    }
     u64 ino = sx.stx_ino;
     i64 mtime = sx.stx_mtime.tv_sec * 1000000000ll + sx.stx_mtime.tv_nsec;
     u64 t = now_ns(), files = 0;
@@ -1091,11 +1153,22 @@ static u64 du_tree(int dfd, const char *name, dev_t dev, _Atomic int *cancel, ch
     u64 total = files;
     for (u32 o = 0; o < kl; o += (u32)strlen(kids + o) + 1) {
         if (atomic_load_explicit(cancel, memory_order_relaxed)) break;
-        total += du_tree(fd, kids + o, dev, cancel, buf);
+        const char *k = kids + o;
+        size_t l = strlen(k);
+        if (!sh || rl + 1 + l >= PATH_MAX) { total += du_walk(fd, k, dev, cancel, buf, NULL, 0, NULL, 0); continue; }
+        if (atomic_load_explicit(&sh->idle, memory_order_relaxed) > 0 && du_share_push(sh, top, dev, rel, rl, k)) continue;
+        rel[rl] = '/';
+        memcpy(rel + rl + 1, k, l + 1);
+        total += du_walk(fd, k, dev, cancel, buf, sh, top, rel, rl + 1 + l);
+        rel[rl] = 0;
     }
     free(kids);
     close(fd);
     return total;
+}
+
+static u64 du_tree(int dfd, const char *name, dev_t dev, _Atomic int *cancel, char *buf) {
+    return du_walk(dfd, name, dev, cancel, buf, NULL, 0, NULL, 0);
 }
 
 // Kernel pseudo-filesystems: their files report made-up sizes (/proc/kcore is the whole kernel address space,
@@ -1129,50 +1202,99 @@ typedef struct {
     u32 n;
     _Atomic u32 cursor;
     _Atomic int alive;
+    DuShare sh;
     char host[400], port[8], rpath[PATH_MAX]; // an SFTP folder: "user@host", port and the folder there (du runs there)
 } DirSizeCtx;
 
 static void dirsize_done_cb(void *arg); // app.c
+static bool dirsize_skip(const char *path); // app.c
 
+static void dirsize_set(Listing *L, Entry *e, u64 sz, u8 mf) {
+    __atomic_store_n(&e->size, sz, __ATOMIC_RELAXED);
+    __atomic_or_fetch(&e->mflags, (u8)(MF_DIRSIZE | mf), __ATOMIC_RELEASE);
+    atomic_fetch_add_explicit(&L->sizes_gen, 1, memory_order_release);
+}
+
+// Bytes measured by one of listed folder k's walks: the last one done gives the folder its size.
+static void dirsize_add(DirSizeCtx *c, u32 k, u64 bytes) {
+    atomic_fetch_add(&c->sh.sum[k], bytes);
+    if (atomic_fetch_sub(&c->sh.pending[k], 1) == 1 && !atomic_load(&c->L->cancel)) {
+        Entry *e = &c->L->entries[c->dirs[k]];
+        char full[PATH_MAX];
+        path_join(full, sizeof full, c->L->path, e->name);
+        u64 sz = atomic_load(&c->sh.sum[k]);
+        dscache_put(full, sz);
+        dirsize_set(c->L, e, sz, 0);
+    }
+    if (atomic_fetch_sub(&c->sh.work, 1) == 1) { // the waiting threads can stop
+        pthread_mutex_lock(&c->sh.mtx);
+        pthread_cond_broadcast(&c->sh.cv);
+        pthread_mutex_unlock(&c->sh.mtx);
+    }
+}
+
+// The listed folders in turn (screen order); when none are left, subfolders handed over by the threads still in one.
 static void *dirsize_worker(void *arg) {
     DirSizeCtx *c = arg;
+    DuShare *sh = &c->sh;
     thread_background_priority();
     Listing *L = c->L;
-    char *buf = xmalloc(64 * 1024);
+    char *buf = xmalloc(64 * 1024), *rel = xmalloc(PATH_MAX);
     u64 last_wake = now_ns();
-    for (;;) {
-        u32 i = atomic_fetch_add(&c->cursor, 1);
-        if (i >= c->n || atomic_load(&L->cancel)) break;
-        Entry *e = &L->entries[c->dirs[i]];
-        char full[PATH_MAX];
-        path_join(full, sizeof full, L->path, e->name);
-        if (fs_is_pseudo(full)) {
-            __atomic_store_n(&e->size, 0, __ATOMIC_RELAXED);
-            __atomic_or_fetch(&e->mflags, (u8)(MF_DIRSIZE | MF_NOSIZE), __ATOMIC_RELEASE);
-            atomic_fetch_add_explicit(&L->sizes_gen, 1, memory_order_release);
-            continue;
-        }
-        u64 sz;
-        if (!dscache_get(full, &sz)) {
-            struct stat st;
-            if (fstatat(L->dirfd, e->name, &st, AT_SYMLINK_NOFOLLOW)) { // gone, or not ours to read: "-", not "..." forever
-                __atomic_store_n(&e->size, 0, __ATOMIC_RELAXED);
-                __atomic_or_fetch(&e->mflags, (u8)(MF_DIRSIZE | MF_NOSIZE), __ATOMIC_RELEASE);
-                atomic_fetch_add_explicit(&L->sizes_gen, 1, memory_order_release);
+    while (!atomic_load(&L->cancel)) {
+        u32 k = atomic_fetch_add(&c->cursor, 1);
+        if (k < c->n) {
+            Entry *e = &L->entries[c->dirs[k]];
+            char full[PATH_MAX];
+            path_join(full, sizeof full, L->path, e->name);
+            u64 sz;
+            struct statx sx;
+            if (statx(L->dirfd, e->name, AT_SYMLINK_NOFOLLOW | AT_NO_AUTOMOUNT | AT_STATX_DONT_SYNC, STATX_TYPE, &sx) ||
+                (sx.stx_attributes & STATX_ATTR_AUTOMOUNT) || fs_is_pseudo(full)) {
+                dirsize_set(L, e, 0, MF_NOSIZE); // gone, not ours to read, an automount point, /proc...: "-", not "..." forever
                 continue;
             }
-            sz = du_tree(L->dirfd, e->name, st.st_dev, &L->cancel, buf);
-            if (atomic_load(&L->cancel)) break;
-            dscache_put(full, sz);
+            if (dscache_get(full, &sz)) {
+                dirsize_set(L, e, sz, 0);
+                continue;
+            }
+            size_t rl = strlen(e->name);
+            if (rl >= PATH_MAX) continue;
+            memcpy(rel, e->name, rl + 1);
+            atomic_store(&sh->pending[k], 1);
+            atomic_fetch_add(&sh->work, 1);
+            dirsize_add(c, k, du_walk(L->dirfd, e->name, makedev(sx.stx_dev_major, sx.stx_dev_minor), &L->cancel, buf, sh, k, rel, rl));
+        } else {
+            pthread_mutex_lock(&sh->mtx);
+            while (!sh->qn && atomic_load(&sh->work) > 0 && !atomic_load(&L->cancel)) {
+                atomic_fetch_add(&sh->idle, 1);
+                struct timespec ts;
+                clock_gettime(CLOCK_REALTIME, &ts);
+                ts.tv_nsec += 100000000;
+                if (ts.tv_nsec >= 1000000000) { ts.tv_sec++; ts.tv_nsec -= 1000000000; }
+                pthread_cond_timedwait(&sh->cv, &sh->mtx, &ts); // (timed: a cancel doesn't signal)
+                atomic_fetch_sub(&sh->idle, 1);
+            }
+            if (!sh->qn || atomic_load(&L->cancel)) { pthread_mutex_unlock(&sh->mtx); break; }
+            DuTask t = sh->q[--sh->qn];
+            pthread_mutex_unlock(&sh->mtx);
+            size_t rl = strlen(t.rel); // (< PATH_MAX: see du_walk)
+            memcpy(rel, t.rel, rl + 1);
+            dirsize_add(c, t.top, du_walk(L->dirfd, t.rel, t.dev, &L->cancel, buf, sh, t.top, rel, rl));
+            free(t.rel);
         }
-        __atomic_store_n(&e->size, sz, __ATOMIC_RELAXED);
-        __atomic_or_fetch(&e->mflags, (u8)MF_DIRSIZE, __ATOMIC_RELEASE);
-        atomic_fetch_add_explicit(&L->sizes_gen, 1, memory_order_release);
         u64 t = now_ns();
         if (t - last_wake > 100000000ull) { main_wake(); last_wake = t; }
     }
     free(buf);
+    free(rel);
     if (atomic_fetch_sub(&c->alive, 1) == 1) {
+        for (int i = 0; i < sh->qn; i++) free(sh->q[i].rel); // (cancelled)
+        free(sh->q);
+        free(sh->sum);
+        free(sh->pending);
+        pthread_mutex_destroy(&sh->mtx);
+        pthread_cond_destroy(&sh->cv);
         free(c->dirs);
         free(c);
         main_post(dirsize_done_cb, L); // passes our reference on
@@ -1343,6 +1465,10 @@ static void dirsize_start(Listing *L, bool visible, bool hidden, bool remote, co
         u64 sz;
         path_join(full, sizeof full, L->path, e->name);
         if (remote && dscache_get(full, &sz)) continue; // measured lately: prefilled already, don't ask the network again
+        if (!remote && dirsize_skip(full)) { // a network share or automount point in a local folder: not walked from here
+            dirsize_set(L, e, 0, MF_NOSIZE);
+            continue;
+        }
         c->dirs[c->n++] = i;
     }
     if (!c->n) { free(c->dirs); free(c); return; }
@@ -1350,13 +1476,17 @@ static void dirsize_start(Listing *L, bool visible, bool hidden, bool remote, co
     qsort_r(c->dirs, c->n, sizeof(u32), cmp_entries, &ctx);
     c->L = L;
     listing_retain(L);
+    pthread_mutex_init(&c->sh.mtx, NULL);
+    pthread_cond_init(&c->sh.cv, NULL);
+    c->sh.sum = xcalloc(c->n, sizeof *c->sh.sum);
+    c->sh.pending = xcalloc(c->n, sizeof *c->sh.pending);
     bool ssh = remote && host && host[0];
     if (ssh) {
         snprintf(c->host, sizeof c->host, "%s", host);
         snprintf(c->port, sizeof c->port, "%s", port ? port : "");
         snprintf(c->rpath, sizeof c->rpath, "%s", rpath);
     }
-    int n = remote ? 1 : (int)MIN(c->n, 3u);
+    int n = remote ? 1 : 3; // (a single big folder gets the three too: see DuShare)
     atomic_store(&c->alive, n);
     for (int i = 0; i < n; i++) {
         pthread_t t;
