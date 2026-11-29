@@ -140,17 +140,23 @@ static bool draw_icon_id(f32 x, f32 y, f32 s, int id, bool hidden) {
 // The colour a badge is drawn in (Options > Badges): the one picked, else the default grey.
 static u32 badge_color(int badge) { return A.badge_color[badge] ? A.badge_color[badge] & 0xFFFFFF : COL_TEXT_DIM; }
 
-#define BADGE_BOTTOM 0.9f // where a badge's bottom sits, of the icon's size: on the folder's lower edge (the icon box
-                          // ends below the folder drawn in it, so badges on the box's edge looked low)
+#define BADGE_BOTTOM 0.9f // where a badge's bottom sits, of the icon's size, when the artwork's edges aren't known (a
+                          // vector fallback): on the folder's lower edge, not the box's
+#define BADGE_OVER 0.2f   // how far a badge reaches past the artwork's corner, of the badge's size
 
-// A badge (BADGE_*) on the icon at (x, y), size px: at the lower right; slot 1 sits left of slot 0, slot 2 left of
-// that, at least 7 px. Drawn in one colour (badge_color), with a thin ring of the background. The artwork is the custom icon theme's emblem (its own colours, unless one is picked), the desktop
-// icon theme's, or the app's own.
+// A badge (BADGE_*) on the icon at (x, y), size px: at the lower right corner of the artwork just drawn there (icon
+// sets fill their square box differently: wide or squarer folders, padding below), so it sits on the folder's corner
+// with every set; slot 1 sits left of slot 0, slot 2 left of that, at least 7 px. Drawn in one colour (badge_color), with a thin ring of the background. The artwork is the custom icon theme's emblem (its own colours, unless one is picked) or the app's own.
 static bool draw_badge(f32 x, f32 y, f32 size, int badge, int slot, bool hidden) {
     int id = badge_art_id(badge);
     f32 b = roundf(MAX(S(7), size * 0.32f));
     int px = MAX(8, (int)b);
-    f32 bx = roundf(x + size - b * (1 + slot)), by = roundf(y + size * BADGE_BOTTOM - b);
+    f32 right = x + size, bottom = y + size * BADGE_BOTTOM;
+    if (g_icon_shown.id >= 0 && g_icon_shown.px == (int)roundf(size)) { // a little past the artwork's corner, in the box
+        right = MIN(x + size, x + size * g_icon_shown.ink.r + b * BADGE_OVER);
+        bottom = MIN(y + size, y + size * g_icon_shown.ink.b + b * BADGE_OVER);
+    }
+    f32 bx = roundf(right - b * (1 + slot)), by = roundf(bottom - b);
     CustomIconTheme *ct = icon_custom();
     bool ink = !(ct && ct->badge[badge]) || A.badge_color[badge];
     // Rasterize at the target size: scaling a small Lucide stroke makes thin lines look uneven.
@@ -433,6 +439,7 @@ static bool draw_tab_folder(f32 x, f32 y, f32 s, Pane *p) {
     const GitSub *g = pane_self_sub(p, &gs);
     bool share = folder_is_share(p->path);
     if (!g && !share) return false;
+    icon_shown_reset();
     bool share_icon = false, repo_icon = draw_repo_folder(x, y, s, g, path_basename(p->path), false);
     if (!repo_icon) {
         int id = share ? share_folder_icon() : -1;
@@ -1836,6 +1843,7 @@ static void draw_cells(Pane *p, bool active, i64 hover, u32 sel_col, u32 sel_cur
         if (p->view == VIEW_LIST) {
             f32 is = roundf(S(p->listv_px)), ix = r.x + S(10), iy = roundf(r.y + (r.h - is) * 0.5f);
             bool share_icon = false, repo_icon = false;
+            icon_shown_reset(); // (the badges go by the icon drawn next)
             if (p->listv_px >= 32) {
                 if (e->flags & ENT_DIR) draw_dir_entry_icon(p, e, ix, iy, is, hidden, &share_icon, &repo_icon);
                 else draw_item_icon_big(p, e, ix, iy, is, cut);
@@ -1859,6 +1867,7 @@ static void draw_cells(Pane *p, bool active, i64 hover, u32 sel_col, u32 sel_cur
         } else {
             f32 isz = roundf(S(p->icon_px)), ix = roundf(r.x + (r.w - isz) * 0.5f), iy = r.y + roundf(S(8));
             bool share_icon = false, repo_icon = false;
+            icon_shown_reset(); // (the badges go by the icon drawn next)
             if (e->flags & ENT_DIR) draw_dir_entry_icon(p, e, ix, iy, isz, hidden, &share_icon, &repo_icon);
             else draw_item_icon_big(p, e, ix, iy, isz, cut);
             if (gs > GS_IGNORED || cmp_marked(cs)) { // git / compare: a dot on the icon's top-right corner
@@ -2800,6 +2809,7 @@ static void draw_list(Pane *p, bool active) {
                 draw_rect(roundf(ly->col_name + roundf(S(16)) * (f32)k + roundf(S(7))), y, 1, rh, CA(COL_TEXT_FAINT, 0.35f));
         }
         bool share_icon = false, repo_icon = false;
+        icon_shown_reset(); // (the badges go by the icon drawn next)
         if (p->list_px >= 32) {
             if (e->flags & ENT_DIR) draw_dir_entry_icon(p, e, icx, iy, is, hidden, &share_icon, &repo_icon);
             else draw_item_icon_big(p, e, icx, iy, is, cut);
