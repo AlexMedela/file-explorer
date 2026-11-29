@@ -586,18 +586,39 @@ static u8 *app_icon_window_raster(int px) { return app_icon_mode_raster(px); }
 
 static u8 *app_icon_preview_raster(int px) { return app_icon_mode_raster(px); }
 
-typedef struct { int id, px; Glyph g; f32 lightness; } IconSlot;
+// Where an icon's artwork ends, as a fraction of its square box (right, bottom edges of the pixels that aren't almost
+// transparent): icon sets draw into the box differently (a wide folder, a squarer one, padding below), and the badges
+// sit on the artwork's corner, not the box's.
+typedef struct { f32 r, b; } IconInk;
+static IconInk icon_ink_of(const u8 *buf, int px) {
+    int r = -1, b = -1;
+    for (int y = 0; y < px; y++)
+        for (int x = 0; x < px; x++)
+            if (buf[((size_t)y * px + x) * 4 + 3] > 48) { r = MAX(r, x); b = y; }
+    if (r < 0) return (IconInk){1, 1};
+    return (IconInk){(f32)(r + 1) / px, (f32)(b + 1) / px};
+}
+
+// The last file / folder icon looked up for drawing (icon_glyph, big_icon_tex): its ink tells the badges drawn on it
+// where its corner is. Reset (id -1) before an entry's icon is drawn, so a thumbnail or a vector fallback doesn't
+// take the previous icon's.
+static struct { int id, px; IconInk ink; } g_icon_shown = {-1, 0, {1, 1}};
+static void icon_shown_reset(void) { g_icon_shown.id = -1; }
+static void icon_shown_set(int id, int px, IconInk ink) { g_icon_shown.id = id; g_icon_shown.px = px; g_icon_shown.ink = ink; }
+
+typedef struct { int id, px; Glyph g; f32 lightness; IconInk ink; } IconSlot;
 static IconSlot g_icon_cache[512];
 // g_icon_cache_n lives in font.c (reset together with the atlas)
 
 static Glyph *icon_glyph(int id, int px) {
     if (id < 0 || (id >= icon_id_limit() && (id < ICON_NET_BASE || id >= ICON_NET_BASE + net_icon_count()) && (id < ICON_UI_BASE || id >= ICON_UI_BASE + UI_ICON_COUNT)) || px <= 0 || px > 256) return NULL;
     for (int i = 0; i < g_icon_cache_n; i++)
-        if (g_icon_cache[i].id == id && g_icon_cache[i].px == px) return &g_icon_cache[i].g;
+        if (g_icon_cache[i].id == id && g_icon_cache[i].px == px) { icon_shown_set(id, px, g_icon_cache[i].ink); return &g_icon_cache[i].g; }
     if (g_icon_cache_n >= (int)ARRAY_COUNT(g_icon_cache)) g_icon_cache_n = 0; // crude eviction (atlas keeps the pixels)
     u8 *buf = icon_raster(id, px, px);
     if (!buf) return NULL;
     f32 lightness = icon_raster_lightness(id, px, buf);
+    IconInk ink = icon_ink_of(buf, px);
     int ax, ay;
     if (!atlas_pack(px, px, &ax, &ay)) { free(buf); return NULL; }
     for (int y = 0; y < px; y++) memcpy(&g_atlas[((size_t)(ay + y) * ATLAS_SIZE + ax) * 4], buf + (size_t)y * px * 4, (size_t)px * 4);
@@ -606,6 +627,8 @@ static Glyph *icon_glyph(int id, int px) {
     s->id = id;
     s->px = px;
     s->lightness = lightness;
+    s->ink = ink;
+    icon_shown_set(id, px, ink);
     memset(&s->g, 0, sizeof s->g);
     s->g.x = (u16)ax;
     s->g.y = (u16)ay;
@@ -753,7 +776,7 @@ static void draw_ui_icon(int ui, f32 x, f32 y, f32 s, Color c) {
 }
 
 // Large icons (grid view) get their own textures so they don't flood the glyph atlas.
-typedef struct { int id, px; SDL_Texture *tex; u64 used; f32 lightness; bool ink; } BigIcon; // ink: see big_icon_tex_ex
+typedef struct { int id, px; SDL_Texture *tex; u64 used; f32 lightness; bool ink; IconInk box; } BigIcon; // ink: see big_icon_tex_ex
 static BigIcon g_big_icons[96];
 static int g_nbig;
 static u64 g_big_clock;
@@ -765,10 +788,13 @@ static SDL_Texture *big_icon_tex_ex(int id, int px, bool ink) {
     for (int i = 0; i < g_nbig; i++)
         if (g_big_icons[i].id == id && g_big_icons[i].px == px && g_big_icons[i].ink == ink) {
             g_big_icons[i].used = g_big_clock;
+            if (!ink) icon_shown_set(id, px, g_big_icons[i].box);
             return g_big_icons[i].tex;
         }
     u8 *buf = icon_raster(id, px, px);
     if (!buf) return NULL;
+    IconInk box = icon_ink_of(buf, px);
+    if (!ink) icon_shown_set(id, px, box);
     if (ink)
         for (int i = 0; i < px * px; i++) buf[i * 4] = buf[i * 4 + 1] = buf[i * 4 + 2] = 255;
     SDL_Texture *tex = SDL_CreateTexture(g_ren, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_STATIC, px, px);
@@ -789,7 +815,7 @@ static SDL_Texture *big_icon_tex_ex(int id, int px, bool ink) {
     } else {
         g_nbig++;
     }
-    g_big_icons[k] = (BigIcon){id, px, tex, g_big_clock, lightness, ink};
+    g_big_icons[k] = (BigIcon){id, px, tex, g_big_clock, lightness, ink, box};
     return tex;
 }
 static SDL_Texture *big_icon_tex(int id, int px) { return big_icon_tex_ex(id, px, false); }
@@ -812,6 +838,7 @@ static void icons_replace(int id, int px, const u8 *rgba) {
         if (g_icon_cache[i].id != id || g_icon_cache[i].px != px) continue;
         for (int y = 0; y < px; y++) memcpy(&g_atlas[((size_t)(g->y + y) * ATLAS_SIZE + g->x) * 4], rgba + (size_t)y * px * 4, (size_t)px * 4);
         g_icon_cache[i].lightness = 0; // (the desktop's artwork: see icon_raster_lightness)
+        g_icon_cache[i].ink = icon_ink_of(rgba, px);
         g_dirty_x0 = MIN(g_dirty_x0, g->x);
         g_dirty_y0 = MIN(g_dirty_y0, g->y);
         g_dirty_x1 = MAX(g_dirty_x1, g->x + px);
