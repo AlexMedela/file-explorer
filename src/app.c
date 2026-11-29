@@ -14670,7 +14670,7 @@ int main(int argc, char **argv) {
             trash_roots_refresh();
         }
         if (g_recent_dirty && now_ns() - g_recent_saved > 5000000000ull) recent_save();
-        if (A.settings_dirty && !A.screenshot && now_ns() - A.settings_saved > 3000000000ull) settings_save();
+        settings_save_tick(); // (on a worker, a few seconds after a change)
         term_tick();
         dragout_tick();
         picker_tick();
