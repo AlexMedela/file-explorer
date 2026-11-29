@@ -60,6 +60,14 @@ static bool path_in_cloud(const char *path) {
     return !strncmp(path, b, l) && (path[l] == 0 || path[l] == '/');
 }
 
+// A cloud remote's own folder (<cloud base>/<name>), not the base itself nor a folder inside a remote.
+static bool path_is_cloud_root(const char *path) {
+    char b[PATH_MAX];
+    cloud_base(b, sizeof b);
+    size_t l = strlen(b);
+    return !strncmp(path, b, l) && path[l] == '/' && path[l + 1] && !strchr(path + l + 1, '/');
+}
+
 // Unit names keep letters, digits, - and .; anything else becomes _xx (hex), so every name maps to one unit.
 static void cloud_unit_name(const char *name, char *out, size_t cap) {
     size_t o = (size_t)snprintf(out, cap, "file-explorer-cloud-");
