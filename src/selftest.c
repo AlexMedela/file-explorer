@@ -5864,6 +5864,14 @@ static int run_selftest_m9(void) {
                 ST_CHECK(borgfs_mount_at("/mnt/fe-borg"));
             }
             ST_CHECK(!folder_is_share("/mnt/fe-nfs/sub") && !folder_is_share("/mnt/fe-other"));
+            { // a cloud remote's folder is a share; the folders inside it are plain ones
+                char cb[PATH_MAX], cp[PATH_MAX + 32];
+                cloud_base(cb, sizeof cb);
+                snprintf(cp, sizeof cp, "%s/OneDrive", cb);
+                ST_CHECK(folder_is_share(cp));
+                snprintf(cp, sizeof cp, "%s/OneDrive/Documents", cb);
+                ST_CHECK(!folder_is_share(cp) && !folder_is_share(cb));
+            }
             unsetenv("FE_MOUNTS");
             remote_mounts_load();
         }
