@@ -12880,6 +12880,7 @@ typedef struct {
     char *label; // place label (optional)
     u16 pos[FZ_MAXPOS];
     int npos;
+    bool dir; // PI_ENTRY: a folder (or a link to one), from the listing: no stat() while drawing or opening
 } PalItem;
 
 #define PAL_K 96
@@ -13035,6 +13036,7 @@ static void pal_job(void *arg) {
                     char full[PATH_MAX];
                     path_join(full, sizeof full, j->cur, e->name);
                     it.kind = PI_ENTRY;
+                    it.dir = e->flags & ENT_DIR;
                     it.text = strdup(full);
                     pal_add(j, &it);
                 }
@@ -13207,8 +13209,7 @@ static void pal_run(int i, bool new_tab) {
         else toast("That folder no longer exists");
         break;
     case PI_ENTRY: {
-        struct stat st;
-        bool dir = stat(it.text, &st) == 0 && S_ISDIR(st.st_mode);
+        bool dir = it.dir;
         char par[PATH_MAX];
         parent_of(it.text, par, sizeof par);
         if (dir) {

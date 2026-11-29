@@ -1011,6 +1011,19 @@ static bool st_wait_cond(bool (*cond)(void), int ms) {
     return cond();
 }
 
+static bool m4_has_nested(void) {
+    Pane *p = active_pane();
+    if (!p->L || atomic_load(&p->L->state) < LST_COMPLETE || p->sort_pending) return false;
+    for (u32 i = 0; i < p->L->count; i++)
+        if (!strcmp(p->L->entries[i].name, "nested")) return true;
+    return false;
+}
+static bool c_m4_nested(void) { return m4_has_nested(); }
+static bool c_m4_no_nested(void) {
+    Pane *p = active_pane();
+    return p->L && atomic_load(&p->L->state) >= LST_COMPLETE && !p->sort_pending && !m4_has_nested();
+}
+
 static bool c_index_ready(void) {
     DirIndex *d = index_acquire();
     bool ok = d && d->n >= 7;
@@ -1164,9 +1177,23 @@ static int run_selftest_m4(void) {
     ST_CHECK(A.pal_n > 0 && g_pal_items[0].kind == PI_RECENT);
     st_type("readme");
     st_wait_pal();
-    ST_CHECK(A.pal_n > 0 && g_pal_items[0].kind == PI_ENTRY);
+    ST_CHECK(A.pal_n > 0 && g_pal_items[0].kind == PI_ENTRY && !g_pal_items[0].dir);
     st_key(SDLK_RETURN, SDL_KMOD_NONE);
     ST_CHECK(!strcmp(st_cursor_name(p), "readme.md"));
+    { // a folder among the entries (made after the index, which would list it too): known from the listing, no stat
+        mkdir(M4_BASE "/nested", 0755);
+        ST_CHECK(st_wait_cond(c_m4_nested, 5000)); // (the folder watcher reloads it)
+        st_key(SDLK_P, SDL_KMOD_CTRL);
+        st_type("nested");
+        st_wait_pal();
+        int fi = -1;
+        for (int i = 0; i < A.pal_n && fi < 0; i++)
+            if (g_pal_items[i].kind == PI_ENTRY && !strcmp(g_pal_items[i].text, M4_BASE "/nested")) fi = i;
+        ST_CHECK(fi >= 0 && g_pal_items[fi].dir);
+        st_key(SDLK_ESCAPE, SDL_KMOD_NONE);
+        rmdir(M4_BASE "/nested");
+        ST_CHECK(st_wait_cond(c_m4_no_nested, 5000));
+    }
     // Esc closes, click outside closes
     st_key(SDLK_P, SDL_KMOD_CTRL);
     st_key(SDLK_ESCAPE, SDL_KMOD_NONE);

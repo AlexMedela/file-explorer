@@ -1205,6 +1205,70 @@ static void draw_status_dot(f32 ix, f32 iy, f32 is, u32 dot, bool hover) {
     draw_rrect(dx, dy, dr * 2, dr * 2, dr, C(dot));
 }
 
+// How full each drive in the sidebar is, by mount point: asked on a worker about every 5 s while its row is drawn.
+// statvfs waits for a spun-down disk to spin up, and for good on a FUSE mount whose daemon is stuck (one that isn't
+// in the network list); the bar shows once the answer is in.
+typedef struct { char path[PATH_MAX]; f64 used; u64 avail, t, seen; bool busy; } DriveUsage; // used -1: no bar
+typedef struct { char path[PATH_MAX]; f64 used; u64 avail; } DriveUsageJob;
+static DriveUsage g_drive_usage[32];
+
+static void drive_usage_done(void *arg) {
+    DriveUsageJob *j = arg;
+    for (size_t k = 0; k < ARRAY_COUNT(g_drive_usage); k++)
+        if (g_drive_usage[k].busy && !strcmp(g_drive_usage[k].path, j->path)) {
+            g_drive_usage[k].used = j->used;
+            g_drive_usage[k].avail = j->avail;
+            g_drive_usage[k].t = now_ns();
+            g_drive_usage[k].busy = false;
+            break;
+        }
+    free(j);
+    A.redraw = true;
+}
+
+static void drive_usage_job(void *arg) {
+    DriveUsageJob *j = arg;
+    struct statvfs vs;
+    j->used = -1;
+    if (statvfs(j->path, &vs) == 0 && vs.f_blocks) {
+        // ostree systems (Silverblue, Kinoite...): / is a read-only composefs image that reports no free
+        // blocks; /sysroot is the disk underneath, where home and var are written
+        struct statvfs backing;
+        if (!strcmp(j->path, "/") && !vs.f_bavail && statvfs("/sysroot", &backing) == 0 && backing.f_blocks && backing.f_bavail)
+            vs = backing;
+        j->used = 1.0 - (f64)vs.f_bavail / (f64)vs.f_blocks;
+        j->avail = (u64)vs.f_bavail * vs.f_frsize;
+    }
+    main_post(drive_usage_done, j);
+}
+
+static const DriveUsage *drive_usage(const char *path) {
+    u64 now = now_ns();
+    DriveUsage *u = NULL, *lru = NULL;
+    for (size_t k = 0; k < ARRAY_COUNT(g_drive_usage) && !u; k++) {
+        if (!strcmp(g_drive_usage[k].path, path)) u = &g_drive_usage[k];
+        else if (!g_drive_usage[k].busy && (!lru || g_drive_usage[k].seen < lru->seen)) lru = &g_drive_usage[k]; // (a stuck one keeps its slot)
+    }
+    if (!u) {
+        if (!lru) return NULL;
+        u = lru;
+        memset(u, 0, sizeof *u);
+        snprintf(u->path, sizeof u->path, "%s", path);
+        u->used = -1;
+    }
+    u->seen = now;
+    if (!u->busy && (!u->t || now - u->t > 5000000000ull)) {
+        if (path_is_remote(path)) { u->t = now; u->used = -1; } // network drive: no usage bar (statvfs could hang)
+        else {
+            u->busy = true;
+            DriveUsageJob *j = xmalloc(sizeof *j);
+            snprintf(j->path, sizeof j->path, "%s", path);
+            pool_submit(drive_usage_job, j);
+        }
+    }
+    return u;
+}
+
 // The quantitative labels on Trash and drives need more contrast than faint placeholders.
 u32 g_sidebar_meta_drawn[2]; // selftest probe: 0 = Trash amount, 1 = drive free space
 
@@ -1371,31 +1435,11 @@ static void draw_sidebar(void) {
         }
         bool has_bar = false;
         if (pl->kind == PK_DRIVE) { // drive: usage bar + free space
-            static struct { char path[PATH_MAX]; f64 used; u64 avail; u64 t; } du[16];
-            int k = i % 16;
-            u64 now = now_ns();
-            if ((strcmp(du[k].path, pl->path) || now - du[k].t > 5000000000ull) && path_is_remote(pl->path)) {
-                snprintf(du[k].path, sizeof du[k].path, "%s", pl->path);
-                du[k].t = now;
-                du[k].used = -1; // network drive: no usage bar (statvfs could hang)
-            } else if (strcmp(du[k].path, pl->path) || now - du[k].t > 5000000000ull) {
-                struct statvfs vs;
-                snprintf(du[k].path, sizeof du[k].path, "%s", pl->path);
-                du[k].t = now;
-                if (statvfs(pl->path, &vs) == 0 && vs.f_blocks) {
-                    // ostree systems (Silverblue, Kinoite...): / is a read-only composefs image that reports no free
-                    // blocks; /sysroot is the disk underneath, where home and var are written
-                    struct statvfs backing;
-                    if (!strcmp(pl->path, "/") && !vs.f_bavail && statvfs("/sysroot", &backing) == 0 && backing.f_blocks && backing.f_bavail)
-                        vs = backing;
-                    du[k].used = 1.0 - (f64)vs.f_bavail / (f64)vs.f_blocks;
-                    du[k].avail = (u64)vs.f_bavail * vs.f_frsize;
-                } else du[k].used = -1;
-            }
-            if (du[k].used >= 0) {
+            const DriveUsage *du = drive_usage(pl->path);
+            if (du && du->used >= 0) {
                 has_bar = true;
                 char fr[32];
-                fmt_size(fr, sizeof fr, du[k].avail);
+                fmt_size(fr, sizeof fr, du->avail);
                 f32 fw = text_width(fs, fr, (int)strlen(fr));
                 if (!show_eject) {
                     u32 mc = sidebar_meta_color();
@@ -1414,8 +1458,8 @@ static void draw_sidebar(void) {
                 f32 bw = MAX(S(10), bar_end - lx), by2 = r.y + r.h - roundf(S(7));
                 f32 bt = roundf(S(3));
                 draw_rrect(lx, by2, bw, bt, S(1.5f), C(COL_TRACK));
-                draw_rrect(lx, by2, MAX(S(3), (f32)(bw * du[k].used)), bt, S(1.5f),
-                           C(du[k].used > 0.9 ? COL_DANGER : du[k].used > 0.75 ? COL_WARN : COL_ACCENT));
+                draw_rrect(lx, by2, MAX(S(3), (f32)(bw * du->used)), bt, S(1.5f),
+                           C(du->used > 0.9 ? COL_DANGER : du->used > 0.75 ? COL_WARN : COL_ACCENT));
             }
         }
         if (editing) {
@@ -4301,9 +4345,7 @@ static void draw_palette(void) {
             draw_rrect(ix, iy, is, is, S(4), C(sel ? COL_SEL_FOCUS : COL_CHIP));
             draw_chevron(ix + is * 0.45f, iy + is * 0.5f, S(7), 1, MAX(1.f, S(1.4f)), C(COL_TEXT));
         } else if (it->kind == PI_ENTRY) {
-            struct stat st;
-            bool dir = stat(it->text, &st) == 0 && S_ISDIR(st.st_mode);
-            if (dir) draw_path_icon(ix, iy, is, it->text);
+            if (it->dir) draw_path_icon(ix, iy, is, it->text);
             else if (!draw_icon_for_name(ix, iy, is, path_basename(it->text), false)) draw_file_icon(ix, iy, is, 0x8C8F99);
         } else if (it->kind == PI_FILE) {
             if (!draw_icon_for_name(ix, iy, is, path_basename(it->text), false)) draw_file_icon(ix, iy, is, 0x8C8F99);
