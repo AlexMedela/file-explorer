@@ -507,7 +507,9 @@ static void git_subs_job(void *arg) {
     GitSubsJob *j = arg;
     int cap = 0;
     j->self_borg = borg_repo_kind(j->path);
-    if (!j->self_borg && borgfs_mount_at(j->path)) { j->self_borg = BORG_V1; j->self_borg_mounted = true; }
+    char **bfs; // the Borg filesystems, read once for the whole folder
+    int nbfs = borgfs_mounts_read(&bfs);
+    if (!j->self_borg && borgfs_in(bfs, nbfs, j->path, false)) { j->self_borg = BORG_V1; j->self_borg_mounted = true; }
     for (int i = 0; i < j->n; i++) {
         char dir[PATH_MAX], probe[PATH_MAX + 8], gitdir[PATH_MAX];
         path_join(dir, sizeof dir, j->path, j->names[i]);
@@ -516,7 +518,8 @@ static void git_subs_job(void *arg) {
         if (!j->git || lstat(probe, &st)) {
             int bk = borg_repo_kind(dir);
             bool mounted = false;
-            if (!bk && borgfs_mount_at(dir)) { bk = BORG_V1; mounted = true; }
+            // a repository mounted at that folder (inside a mounted one, the archives are not repositories)
+            if (!bk && borgfs_in(bfs, nbfs, dir, true)) { bk = BORG_V1; mounted = true; }
             if (!bk) continue;
             GitSub g = {.name = j->names[i], .borg = bk, .mounted = mounted};
             j->names[i] = NULL;
@@ -550,6 +553,7 @@ static void git_subs_job(void *arg) {
     for (int i = 0; i < j->n; i++) free(j->names[i]);
     free(j->names);
     j->names = NULL;
+    strv_free(bfs, nbfs);
     if (j->nsubs) qsort(j->subs, (size_t)j->nsubs, sizeof *j->subs, git_sub_cmp);
     main_post(git_subs_done, j);
 }

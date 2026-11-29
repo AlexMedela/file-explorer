@@ -60,23 +60,51 @@ static const char *mounts_file(void) {
     return p && p[0] ? p : "/proc/self/mounts";
 }
 
-// A Borg filesystem at (or holding) the path: borg's own FUSE mount, borgmatic's too. A mounted repository shows
-// its archives, not its own layout, so the marker files are not there to be found.
-static bool borgfs_mount_at(const char *path) {
-    if (!path || path[0] != '/') return false;
+// A Borg filesystem in a mount-table line: borg's own FUSE mount (borgmatic's too) names itself "borgfs" as the
+// source, or has a fuse.borgfs type. Only those say so: a server whose name holds "borg" is just a server.
+static bool borgfs_line(const char *src, const char *type) {
+    if (strncmp(type, "fuse", 4) || (type[4] && type[4] != '.')) return false;
+    return !strncmp(src, "borgfs", 6) || !strncmp(src, "fuse.borgfs", 11) || strstr(type + 4, "borgfs");
+}
+
+// The mount points of the Borg filesystems in the mount table (any thread: it reads the file). Returns how many;
+// *out is freed with strv_free.
+static int borgfs_mounts_read(char ***out) {
+    *out = NULL;
     FILE *f = fopen(mounts_file(), "re");
-    if (!f) return false;
-    char line[8192];
-    bool found = false;
+    if (!f) return 0;
+    int n = 0;
+    char line[PATH_MAX * 2], src[PATH_MAX], mp[PATH_MAX], type[64];
     while (fgets(line, sizeof line, f)) {
-        char type[64], mp[PATH_MAX];
-        if (sscanf(line, "%63s %4095s", type, mp) != 2 || !strstr(type, "borg")) continue; // borgfs, borgfs2, fuse.borgfs...
-        size_t ml = strlen(mp);
-        if (!strncmp(path, mp, ml) && (!path[ml] || path[ml] == '/')) { found = true; break; }
+        if (sscanf(line, "%4095s %4095s %63s", src, mp, type) != 3 || !borgfs_line(src, type)) continue;
+        char clean[PATH_MAX];
+        mount_unescape(mp, clean, sizeof clean);
+        *out = xrealloc(*out, (size_t)(n + 1) * sizeof(char *));
+        (*out)[n++] = strdup(clean);
     }
     fclose(f);
-    return found;
+    return n;
 }
+
+// The path is one of those mount points (exact), or inside one. Plain string work.
+static bool borgfs_in(char **mps, int n, const char *path, bool exact) {
+    if (!path || path[0] != '/') return false;
+    for (int i = 0; i < n; i++) {
+        size_t ml = strlen(mps[i]);
+        if (!strncmp(path, mps[i], ml) && (!path[ml] || (!exact && path[ml] == '/'))) return true;
+    }
+    return false;
+}
+
+// (main thread) The Borg filesystems, read with the other remote mounts whenever the mounts change (app.c's
+// remote_mounts_load): drawing a row asks, and must not read the mount table to answer.
+static char **g_borgfs;
+static int g_nborgfs;
+
+// A Borg filesystem at (or holding) the path: borg's own FUSE mount, borgmatic's too. A mounted repository shows
+// its archives, not its own layout, so the marker files are not there to be found. (Main thread; workers read the
+// table themselves with borgfs_mounts_read.)
+static bool borgfs_mount_at(const char *path) { return borgfs_in(g_borgfs, g_nborgfs, path, false); }
 
 // The mount a path is in (out: its folder), when it's one of ours.
 static bool borg_mount_of(const char *path, char *mp, size_t cap) {
