@@ -2189,11 +2189,18 @@ static void toast(const char *fmt, ...);
 // never touches paths under these mount points (the list is read from /proc/self/mounts, no syscalls on them).
 static char **g_remote;
 static int g_nremote;
+// Automount points (autofs) nothing is mounted on yet: opening one mounts it (an NFS share, a disk, maybe a server
+// that's down), so the folder sizes leave them alone.
+static char **g_automount;
+static int g_nautomount;
 
 static void remote_mounts_load(void) {
     strv_free(g_remote, g_nremote);
     g_remote = NULL;
     g_nremote = 0;
+    strv_free(g_automount, g_nautomount);
+    g_automount = NULL;
+    g_nautomount = 0;
     strv_free(g_borgfs, g_nborgfs);
     g_borgfs = NULL;
     g_nborgfs = 0;
@@ -2204,13 +2211,20 @@ static void remote_mounts_load(void) {
                                   "9p", "davfs", "fuse.s3fs", "afs", "ceph", "glusterfs", "fuse.glusterfs"};
     while (fgets(line, sizeof line, f)) {
         if (sscanf(line, "%4095s %4095s %63s", src, mp, type) != 3) continue;
+        char clean[PATH_MAX];
+        mount_unescape(mp, clean, sizeof clean);
+        if (!strcmp(type, "autofs")) {
+            g_automount = xrealloc(g_automount, (size_t)(g_nautomount + 1) * sizeof(char *));
+            g_automount[g_nautomount++] = strdup(clean);
+            continue;
+        }
+        for (int i = 0; i < g_nautomount; i++) // something mounted over it: triggered already
+            if (!strcmp(g_automount[i], clean)) { free(g_automount[i]); g_automount[i--] = g_automount[--g_nautomount]; }
         bool remote = false;
         for (size_t i = 0; i < ARRAY_COUNT(types) && !remote; i++) remote = !strcmp(type, types[i]);
         bool borgfs = borgfs_line(src, type);
         remote |= borgfs; // Borg backups: every read goes through borg
         if (!remote) continue;
-        char clean[PATH_MAX];
-        mount_unescape(mp, clean, sizeof clean);
         if (borgfs) {
             g_borgfs = xrealloc(g_borgfs, (size_t)(g_nborgfs + 1) * sizeof(char *));
             g_borgfs[g_nborgfs++] = strdup(clean);
@@ -2219,6 +2233,16 @@ static void remote_mounts_load(void) {
         g_remote[g_nremote++] = strdup(clean);
     }
     fclose(f);
+}
+
+// A subfolder of a local folder that the folder sizes don't walk: a network filesystem mounted there (each folder
+// a round trip; deeper mounts are left out anyway, as other filesystems), or an automount point not mounted yet.
+static bool dirsize_skip(const char *path) {
+    for (int i = 0; i < g_nautomount; i++)
+        if (!strcmp(path, g_automount[i])) return true;
+    for (int i = 0; i < g_nremote; i++)
+        if (!strcmp(path, g_remote[i])) return true;
+    return false;
 }
 
 // The configured share roots (Samba, NFS, WebDAV), scanned on a worker every ten seconds; the folder badges look
@@ -14415,6 +14439,40 @@ static int run_bench(const char *path, const char *query) {
         printf("  folder sizes, %s     : %8.2f ms  (%s, %llu bytes)\n", pass ? "cached" : "cold  ", (now_ns() - t) / 1e6, sz, (unsigned long long)total);
     }
     free(buf);
+    // folder sizes as the app measures them (dirsize_start: its threads and caches): first with the caches emptied
+    // (as after F5), then with only the folders' own results expired (as 30 s later), so the per-folder cache counts
+    remote_mounts_load();
+    for (int pass = 0; pass < 2; pass++) {
+        if (!pass) dirsize_cache_expire();
+        for (u32 i = 0; i < L->count; i++) {
+            Entry *e = &L->entries[i];
+            e->mflags &= (u8)~(MF_DIRSIZE | MF_NOSIZE);
+            char full[PATH_MAX];
+            path_join(full, sizeof full, p, e->name);
+            if (pass && (e->flags & ENT_DIR)) dscache_invalidate_up(full);
+        }
+        SDL_Delay(1); // (results stamped in the same nanosecond as the F5 above would still count)
+        u64 t = now_ns(), total = 0;
+        bool cut = false;
+        dirsize_start(L, true, true, path_is_remote(p), NULL, NULL, NULL);
+        while (atomic_load(&L->refs) > 1) { // the workers hold it until their last one is done (dirsize_done_cb)
+            SDL_Event e;
+            if (SDL_WaitEventTimeout(&e, 10)) main_drain();
+            if (!cut && now_ns() - t > 120000000000ull) { atomic_store(&L->cancel, 1); cut = true; }
+        }
+        main_drain();
+        u32 nosize = 0;
+        for (u32 i = 0; i < L->count; i++) {
+            Entry *e = &L->entries[i];
+            if (e->mflags & MF_DIRSIZE) total += e->size;
+            nosize += (e->flags & ENT_DIR) && (e->mflags & MF_NOSIZE);
+        }
+        char sz[32];
+        fmt_size(sz, sizeof sz, total);
+        printf("  folder sizes (app), %s: %8.2f ms  (%s, %u without a size)%s\n", pass ? "again" : "first", (now_ns() - t) / 1e6,
+               sz, nosize, cut ? "  STOPPED after 120 s" : "");
+        if (cut) break;
+    }
     listing_release(L);
     if (query) { // recursive search, as typed in the search bar with Subfolders on
         struct rusage r0, r1;
