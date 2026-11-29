@@ -1016,6 +1016,8 @@ typedef struct {
     bool already;         // GVfs said it was already connected
     char phone;           // DEV_NET_MOUNT / DEV_NET_UNMOUNT of a phone or camera: its kind (see PhoneDev)
     char fallback[512];   // DEV_OWN_MOUNT (target: the USB device): GVfs's URI for it, tried if ours can't have it
+    NetMount *nets;       // DEV_NET_MOUNT (not a phone): the network mounts after connecting (malloc'd, nnets of them)
+    int nnets;
 } DevJob;
 
 static void dev_job_done(void *arg); // app.c
@@ -1543,6 +1545,10 @@ static void dev_job(void *arg) {
         if (j->rc != 0 && str_has_ci(j->out, "already mounted")) { j->rc = 0; j->already = true; } // connected before: fine
         for (int k = 0; j->phone && j->rc == 0 && k < 30 && !phone_find_mount(j->target, j->mount, sizeof j->mount); k++)
             usleep(100000); // its folder shows up in the FUSE bridge a moment later
+        if (j->rc == 0 && !j->phone) { // which folder to open: read here, listing the FUSE bridge can wait on GVfs
+            j->nets = xmalloc(16 * sizeof *j->nets);
+            j->nnets = network_mounts(j->nets, 16);
+        }
         break;
     case DEV_OWN_MOUNT:
         j->rc = own_mount_run(j);
