@@ -8762,6 +8762,34 @@ static const GitSub *st_git_sub(Pane *p, const char *name) { // the branch pill 
 
 static int run_selftest_git(void) {
     st_wait();
+    { // --- which subfolders are repositories: folders known not to be one, by path + time, aren't probed again
+        mkdir_p(GIT_BASE "/subs/plain", 0755);
+        mkdir_p(GIT_BASE "/subs/fresh", 0755);
+        struct timespec old[2] = {{time(NULL) - 3600, 0}, {time(NULL) - 3600, 0}};
+        utimensat(AT_FDCWD, GIT_BASE "/subs/plain", old, 0);
+        struct stat st;
+        stat(GIT_BASE "/subs/plain", &st);
+        GitSubsJob j = {.git = true, .n = 1};
+        snprintf(j.path, sizeof j.path, GIT_BASE "/subs");
+        char *nm = "plain";
+        i64 mt = st.st_mtime;
+        j.names = &nm;
+        j.mtimes = &mt;
+        GitSub g;
+        ST_CHECK(!git_sub_probe(&j, 0, NULL, 0, time(NULL), &g));
+        ST_CHECK(norepo_has(norepo_key(GIT_BASE "/subs/plain", mt))); // remembered
+        mkdir_p(GIT_BASE "/subs/plain/.git", 0755); // becomes a repository: the folder's time changes with it
+        st_write_text(GIT_BASE "/subs/plain/.git/HEAD", "ref: refs/heads/main\n");
+        stat(GIT_BASE "/subs/plain", &st);
+        ST_CHECK(st.st_mtime != mt);
+        mt = st.st_mtime;
+        ST_CHECK(git_sub_probe(&j, 0, NULL, 0, time(NULL), &g) && !strcmp(g.branch, "main"));
+        stat(GIT_BASE "/subs/fresh", &st); // changed just now: not remembered (times are in seconds)
+        nm = "fresh";
+        mt = st.st_mtime;
+        ST_CHECK(!git_sub_probe(&j, 0, NULL, 0, time(NULL), &g));
+        ST_CHECK(!norepo_has(norepo_key(GIT_BASE "/subs/fresh", mt)));
+    }
     // --- parser: states, folders get the strongest state inside, ignored folders don't spread, counts
     GitResult *g = git_parse(g_st_git_out, sizeof g_st_git_out - 1);
     ST_CHECK(g->repo && !strcmp(g->branch, "main") && !g->detached && !strcmp(g->upstream, "origin/main") && g->ahead == 2 && g->behind == 1);

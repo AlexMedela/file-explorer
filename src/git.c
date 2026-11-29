@@ -462,6 +462,7 @@ typedef struct {
 typedef struct GitSubsJob {
     char path[PATH_MAX];
     char **names; // the listing's folders (freed by the job)
+    i64 *mtimes;  // their modification times, 0 = unknown (may be NULL; freed by the job)
     int n;
     GitSub *subs; // the repositories among them, sorted by name
     int nsubs;
@@ -504,9 +505,94 @@ static void git_config_remote(const char *config, char *url, size_t cap) {
 
 static int git_sub_cmp(const void *a, const void *b) { return strcmp(((const GitSub *)a)->name, ((const GitSub *)b)->name); }
 
+// Subfolders known to hold neither a .git nor a Borg repository's files, by path and modification time: making either
+// inside a folder changes its time, so a folder seen again unchanged needn't be probed again (reloads, going back).
+// Folders changed in the last two seconds aren't remembered (times are in seconds: git clone makes the folder and its
+// .git within one). Hashes of path + time; cleared when three quarters full. Any thread.
+static struct { pthread_mutex_t mtx; u64 *k; u32 cap, n; } g_norepo = {PTHREAD_MUTEX_INITIALIZER, NULL, 0, 0};
+
+static u64 norepo_key(const char *dir, i64 mtime) {
+    u64 h = 1469598103934665603ull;
+    for (const u8 *c = (const u8 *)dir; *c; c++) h = (h ^ *c) * 1099511628211ull;
+    return (h ^ ((u64)mtime * 0x9E3779B97F4A7C15ull)) | 1; // (0 marks an empty slot)
+}
+
+static bool norepo_has(u64 key) {
+    pthread_mutex_lock(&g_norepo.mtx);
+    bool hit = false;
+    for (u32 i = g_norepo.cap ? (u32)key & (g_norepo.cap - 1) : 0; g_norepo.cap && g_norepo.k[i]; i = (i + 1) & (g_norepo.cap - 1))
+        if (g_norepo.k[i] == key) { hit = true; break; }
+    pthread_mutex_unlock(&g_norepo.mtx);
+    return hit;
+}
+
+static void norepo_add(u64 key) {
+    pthread_mutex_lock(&g_norepo.mtx);
+    if (!g_norepo.cap) { g_norepo.cap = 1u << 17; g_norepo.k = xcalloc(g_norepo.cap, sizeof *g_norepo.k); }
+    if (g_norepo.n >= g_norepo.cap / 4 * 3) { memset(g_norepo.k, 0, g_norepo.cap * sizeof *g_norepo.k); g_norepo.n = 0; }
+    u32 i = (u32)key & (g_norepo.cap - 1);
+    while (g_norepo.k[i] && g_norepo.k[i] != key) i = (i + 1) & (g_norepo.cap - 1);
+    if (!g_norepo.k[i]) { g_norepo.k[i] = key; g_norepo.n++; }
+    pthread_mutex_unlock(&g_norepo.mtx);
+}
+
+// Whether subfolder i of the job is a Git or Borg repository; *g filled when it is (the name not set).
+static bool git_sub_probe(GitSubsJob *j, int i, char **bfs, int nbfs, time_t now, GitSub *g) {
+    char dir[PATH_MAX], probe[PATH_MAX + 8], gitdir[PATH_MAX];
+    path_join(dir, sizeof dir, j->path, j->names[i]);
+    i64 mt = j->mtimes ? j->mtimes[i] : 0;
+    u64 key = mt ? norepo_key(dir, mt) : 0;
+    *g = (GitSub){0};
+    bool known_none = key && norepo_has(key);
+    snprintf(probe, sizeof probe, "%s/.git", dir);
+    struct stat st;
+    if (known_none || !j->git || lstat(probe, &st)) {
+        int bk = known_none ? 0 : borg_repo_kind(dir);
+        // a repository mounted at that folder (inside a mounted one, the archives are not repositories)
+        if (!bk && borgfs_in(bfs, nbfs, dir, true)) { g->borg = BORG_V1; g->mounted = true; return true; }
+        if (!bk && !known_none && key && j->git && now - mt > 2) norepo_add(key);
+        if (!bk) return false;
+        g->borg = bk;
+        return true;
+    }
+    snprintf(gitdir, sizeof gitdir, "%s", probe);
+    if (S_ISREG(st.st_mode)) { // worktree / submodule: "gitdir: <path>"
+        char line[PATH_MAX + 16];
+        git_read_line(probe, line, sizeof line);
+        if (strncmp(line, "gitdir: ", 8)) return false;
+        if (line[8] == '/') snprintf(gitdir, sizeof gitdir, "%s", line + 8);
+        else snprintf(gitdir, sizeof gitdir, "%s/%s", dir, line + 8);
+    } else if (!S_ISDIR(st.st_mode)) return false;
+    g->detached = git_read_head(gitdir, g->branch, sizeof g->branch);
+    if (!g->branch[0] && !g->detached) { // HEAD unreadable: not a repository after all (or an unborn detached one)
+        snprintf(probe, sizeof probe, "%s/HEAD", gitdir);
+        if (access(probe, R_OK)) return false;
+    }
+    char common[PATH_MAX], cfg[PATH_MAX + 16];
+    git_common_dir(gitdir, common, sizeof common);
+    snprintf(cfg, sizeof cfg, "%s/config", common);
+    git_config_remote(cfg, g->remote, sizeof g->remote);
+    return true;
+}
+
+// A share of a big folder's subfolders (every nth from first), probed on a thread of its own.
+typedef struct { GitSubsJob *j; char **bfs; int nbfs, first, step; time_t now; GitSub *subs; int nsubs, cap; } GitSubsPart;
+
+static void *git_subs_part(void *arg) {
+    GitSubsPart *pt = arg;
+    for (int i = pt->first; i < pt->j->n; i += pt->step) {
+        GitSub g;
+        if (!git_sub_probe(pt->j, i, pt->bfs, pt->nbfs, pt->now, &g)) continue;
+        g.name = pt->j->names[i];
+        pt->j->names[i] = NULL;
+        if (pt->nsubs == pt->cap) { pt->cap = pt->cap ? pt->cap * 2 : 8; pt->subs = xrealloc(pt->subs, (size_t)pt->cap * sizeof *pt->subs); }
+        pt->subs[pt->nsubs++] = g;
+    }
+    return NULL;
+}
+
 static void git_subs_job(void *arg) {
     GitSubsJob *j = arg;
-    int cap = 0;
     j->self_borg = borg_repo_kind(j->path);
     char **bfs; // the Borg filesystems, read once for the whole folder
     int nbfs = borgfs_mounts_read(&bfs);
@@ -517,49 +603,33 @@ static void git_subs_job(void *arg) {
         snprintf(probe, sizeof probe, "%s/.git", j->path);
         j->self_git = !lstat(probe, &st) && (S_ISDIR(st.st_mode) || S_ISREG(st.st_mode));
     }
-    for (int i = 0; i < j->n; i++) {
-        char dir[PATH_MAX], probe[PATH_MAX + 8], gitdir[PATH_MAX];
-        path_join(dir, sizeof dir, j->path, j->names[i]);
-        snprintf(probe, sizeof probe, "%s/.git", dir);
-        struct stat st;
-        if (!j->git || lstat(probe, &st)) {
-            int bk = borg_repo_kind(dir);
-            bool mounted = false;
-            // a repository mounted at that folder (inside a mounted one, the archives are not repositories)
-            if (!bk && borgfs_in(bfs, nbfs, dir, true)) { bk = BORG_V1; mounted = true; }
-            if (!bk) continue;
-            GitSub g = {.name = j->names[i], .borg = bk, .mounted = mounted};
-            j->names[i] = NULL;
-            if (j->nsubs == cap) { cap = cap ? cap * 2 : 8; j->subs = xrealloc(j->subs, (size_t)cap * sizeof *j->subs); }
-            j->subs[j->nsubs++] = g;
-            continue;
+    // Probing is a few file-system calls per subfolder, mostly waiting (on a disk or a network mount): big folders are
+    // shared out among threads.
+    int nt = j->n >= 512 ? CLAMP(g_nworkers, 2, 8) : 1;
+    GitSubsPart parts[8];
+    pthread_t th[8];
+    bool on[8] = {0}; // a thread runs that share
+    time_t now = time(NULL);
+    for (int t = 0; t < nt; t++) {
+        parts[t] = (GitSubsPart){.j = j, .bfs = bfs, .nbfs = nbfs, .first = t, .step = nt, .now = now};
+        on[t] = t > 0 && pthread_create(&th[t], NULL, git_subs_part, &parts[t]) == 0;
+    }
+    for (int t = 0; t < nt; t++)
+        if (!on[t]) git_subs_part(&parts[t]); // this thread's share (and any a thread couldn't be made for)
+    for (int t = 0; t < nt; t++) {
+        if (on[t]) pthread_join(th[t], NULL);
+        if (parts[t].nsubs) {
+            j->subs = xrealloc(j->subs, (size_t)(j->nsubs + parts[t].nsubs) * sizeof *j->subs);
+            memcpy(j->subs + j->nsubs, parts[t].subs, (size_t)parts[t].nsubs * sizeof *j->subs);
+            j->nsubs += parts[t].nsubs;
         }
-        snprintf(gitdir, sizeof gitdir, "%s", probe);
-        if (S_ISREG(st.st_mode)) { // worktree / submodule: "gitdir: <path>"
-            char line[PATH_MAX + 16];
-            git_read_line(probe, line, sizeof line);
-            if (strncmp(line, "gitdir: ", 8)) continue;
-            if (line[8] == '/') snprintf(gitdir, sizeof gitdir, "%s", line + 8);
-            else snprintf(gitdir, sizeof gitdir, "%s/%s", dir, line + 8);
-        } else if (!S_ISDIR(st.st_mode)) continue;
-        GitSub g = {0};
-        g.detached = git_read_head(gitdir, g.branch, sizeof g.branch);
-        if (!g.branch[0] && !g.detached) { // HEAD unreadable: not a repository after all (or an unborn detached one)
-            snprintf(probe, sizeof probe, "%s/HEAD", gitdir);
-            if (access(probe, R_OK)) continue;
-        }
-        char common[PATH_MAX], cfg[PATH_MAX + 16];
-        git_common_dir(gitdir, common, sizeof common);
-        snprintf(cfg, sizeof cfg, "%s/config", common);
-        git_config_remote(cfg, g.remote, sizeof g.remote);
-        g.name = j->names[i];
-        j->names[i] = NULL;
-        if (j->nsubs == cap) { cap = cap ? cap * 2 : 8; j->subs = xrealloc(j->subs, (size_t)cap * sizeof *j->subs); }
-        j->subs[j->nsubs++] = g;
+        free(parts[t].subs);
     }
     for (int i = 0; i < j->n; i++) free(j->names[i]);
     free(j->names);
+    free(j->mtimes);
     j->names = NULL;
+    j->mtimes = NULL;
     strv_free(bfs, nbfs);
     if (j->nsubs) qsort(j->subs, (size_t)j->nsubs, sizeof *j->subs, git_sub_cmp);
     main_post(git_subs_done, j);
