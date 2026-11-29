@@ -293,6 +293,8 @@ typedef struct Pane {
     struct SnapView *sv;
     int nexpanded;
     PaneLayout ly;
+    u64 elig_draw;   // g_draw_no when elig was worked out (pane_elig: once per drawn frame)
+    u8 elig;         // PE_* bits
 } Pane;
 
 typedef struct FolderView {
@@ -9952,6 +9954,10 @@ static struct GitSubs { // the repositories among a folder's subfolders (branch 
     u64 used;
 } g_gsubs[GIT_SUBDIRS];
 static int g_gsubs_busy; // jobs in flight
+static u64 g_gsubs_gen = 1; // bumped whenever g_gsubs change
+static u64 g_git_gen = 1;   // bumped whenever a repository's status changes
+static u64 g_draw_no;       // frames drawn (frame_draw); with g_in_draw, what per-frame memos are keyed on
+static bool g_in_draw;
 
 typedef struct { // what a pane shows: its repository and its place in it
     struct GitRepo *repo;
@@ -9960,7 +9966,7 @@ typedef struct { // what a pane shows: its repository and its place in it
 } GitView;
 
 // Folders whose subfolders are looked at (git repositories, Borg backups).
-static bool gitsub_pane_ok(Pane *p) {
+static bool gitsub_pane_ok_now(Pane *p) {
     char bmp[PATH_MAX];
     if (!p->path[0] || pane_is_archive(p) || pane_is_trash(p) || borg_mount_of(p->path, bmp, sizeof bmp)) return false; // (backups: read through borg, slow)
     // a borgfs mount (BorgBase, borgmatic) is "remote" for path_is_remote, but its listing is local enough to
@@ -9973,12 +9979,54 @@ static bool gitsub_pane_ok(Pane *p) {
     return !(t && t->term);
 }
 
-static bool git_pane_eligible(Pane *p) {
-    return A.git_status && gitsub_pane_ok(p) && (!A.selftest || getenv("FE_GIT")); // tests use a stand-in git, never the real one
+// What a pane may show of repositories: PE_SUBS (look for repositories among its folders), PE_GIT (git status and
+// Git repositories), PE_BORG (Borg repositories). Each folder row asks several times (icon, badges, tag) and the
+// answer goes through mount lists and the environment, so while a frame is drawn it's worked out once per pane.
+enum { PE_SUBS = 1, PE_GIT = 2, PE_BORG = 4 };
+static u8 pane_elig(Pane *p) {
+    if (g_in_draw && p->elig_draw == g_draw_no) return p->elig;
+    u8 e = 0;
+    if (gitsub_pane_ok_now(p)) {
+        e |= PE_SUBS;
+        if (A.git_status && (!A.selftest || getenv("FE_GIT"))) e |= PE_GIT; // tests use a stand-in git, never the real one
+        if (!A.selftest || getenv("FE_BORG")) e |= PE_BORG; // Borg backups are marked even with git status off
+    }
+    if (g_in_draw) { p->elig = e; p->elig_draw = g_draw_no; }
+    return e;
 }
+static bool gitsub_pane_ok(Pane *p) { return pane_elig(p) & PE_SUBS; }
+static bool git_pane_eligible(Pane *p) { return pane_elig(p) & PE_GIT; }
+static bool borg_pane_eligible(Pane *p) { return pane_elig(p) & PE_BORG; }
 
-// Borg backups are marked even with git status off (tests: only with a stand-in borg).
-static bool borg_pane_eligible(Pane *p) { return gitsub_pane_ok(p) && (!A.selftest || getenv("FE_BORG")); }
+// Per-entry memo on a listing (L->memo[slot]): a lookup's answer for entry i, valid while key is unchanged (the
+// generation of what the answer comes from). Main thread. Returns true with *out when known.
+enum { MEMO_SUB, MEMO_GIT };
+static bool entry_memo_get(Listing *L, int slot, u64 key, u32 i, i32 *out) {
+    struct EntryMemo *m = &L->memo[slot];
+    u32 n = L->count;
+    if (i >= n) return false;
+    if (m->n != n || !m->stamp) { // a new or longer listing: start over
+        free(m->stamp);
+        free(m->val);
+        m->stamp = xcalloc(n, sizeof *m->stamp);
+        m->val = xmalloc((size_t)n * sizeof *m->val);
+        m->n = n;
+        m->gen = 1;
+        m->key = key;
+    } else if (m->key != key) {
+        m->key = key;
+        if (++m->gen == 0) { memset(m->stamp, 0, (size_t)n * sizeof *m->stamp); m->gen = 1; }
+    }
+    if (m->stamp[i] != m->gen) return false;
+    *out = m->val[i];
+    return true;
+}
+static void entry_memo_put(Listing *L, int slot, u32 i, i32 v) {
+    struct EntryMemo *m = &L->memo[slot];
+    if (i >= m->n) return;
+    m->stamp[i] = m->gen;
+    m->val[i] = v;
+}
 
 static struct GitRepo *git_repo(const char *root, bool create) {
     struct GitRepo *lru = NULL;
@@ -9989,6 +10037,7 @@ static struct GitRepo *git_repo(const char *root, bool create) {
     }
     if (!create || !lru) return NULL;
     git_result_free(lru->res);
+    g_git_gen++;
     memset(lru, 0, sizeof *lru);
     snprintf(lru->root, sizeof lru->root, "%s", root);
     return lru;
@@ -10047,6 +10096,7 @@ static void git_job_done(void *arg) {
         git_result_free(r->res);
         r->res = j->res;
         r->cnt_res = NULL;
+        g_git_gen++;
         A.redraw = true;
     }
     free(j);
@@ -10122,6 +10172,21 @@ static u8 git_entry_state(const GitView *v, const Entry *e) {
     return v->g ? git_state(v->g, v->prefix, e->name, e->name_len) : GS_NONE;
 }
 
+// The same for a row of the pane's listing, remembered per entry until the repository's status (or the place in it)
+// changes: a binary search over every changed path, and up through the parents, for each row of each frame otherwise.
+static u8 git_row_state(Pane *p, const GitView *v, const Entry *e) {
+    if (!v->g) return GS_NONE;
+    Listing *L = p->L;
+    if (!L || e < L->entries || e >= L->entries + L->count) return git_entry_state(v, e);
+    u32 i = (u32)(e - L->entries);
+    u64 key = (g_git_gen << 32) ^ (u64)(uintptr_t)v->g ^ str_hash(v->prefix);
+    i32 st;
+    if (entry_memo_get(L, MEMO_GIT, key, i, &st)) return (u8)st;
+    u8 r = git_entry_state(v, e);
+    entry_memo_put(L, MEMO_GIT, i, r);
+    return r;
+}
+
 static int git_view_count(GitView *v) {
     struct GitRepo *r = v->repo;
     if (!v->g) return 0;
@@ -10143,6 +10208,7 @@ static void git_remote_web(const char *url, char *disp, size_t dcap, char *web, 
 static void git_subs_done(void *arg) {
     GitSubsJob *j = arg;
     g_gsubs_busy--;
+    g_gsubs_gen++; // (the per-entry answers drawn from the old ones are stale)
     struct GitSubs *d = NULL, *lru = NULL;
     for (int i = 0; i < GIT_SUBDIRS && !d; i++) {
         if (g_gsubs[i].path[0] && !strcmp(g_gsubs[i].path, j->path)) d = &g_gsubs[i];
@@ -10197,10 +10263,20 @@ static struct GitSubs *git_subs_of(Pane *p) {
 
 // (also a Borg backup repository: g->borg)
 static const GitSub *git_entry_sub(Pane *p, const Entry *e) {
-    if (!(e->flags & ENT_DIR) || !gitsub_pane_ok(p)) return NULL;
+    u8 el;
+    if (!(e->flags & ENT_DIR) || !((el = pane_elig(p)) & PE_SUBS)) return NULL;
     struct GitSubs *d = git_subs_of(p);
-    const GitSub *g = d && d->n ? git_sub_find(d->v, d->n, e->name) : NULL;
-    return g && (g->borg ? borg_pane_eligible(p) : git_pane_eligible(p)) ? g : NULL;
+    if (!d || !d->n) return NULL;
+    Listing *L = p->L;
+    u32 i = L && e >= L->entries && e < L->entries + L->count ? (u32)(e - L->entries) : UINT32_MAX;
+    i32 k;
+    if (i == UINT32_MAX || !entry_memo_get(L, MEMO_SUB, g_gsubs_gen, i, &k)) { // (a binary search over the folder's repositories)
+        const GitSub *f = git_sub_find(d->v, d->n, e->name);
+        k = f ? (i32)(f - d->v) : -1;
+        if (i != UINT32_MAX) entry_memo_put(L, MEMO_SUB, i, k);
+    }
+    const GitSub *g = k >= 0 && k < d->n ? &d->v[k] : NULL;
+    return g && (el & (g->borg ? PE_BORG : PE_GIT)) ? g : NULL;
 }
 
 // The folder a pane shows is a Borg repository (looked at with its subfolders): BORG_V1 / BORG_V2, else 0.
@@ -13880,7 +13956,10 @@ static void frame(void) {
     // clear it and draw again (growing the atlas if one frame alone doesn't fit) before presenting.
     ime_update_area();
     for (int attempt = 0; attempt < 3; attempt++) {
+        g_draw_no++;
+        g_in_draw = true;
         frame_draw();
+        g_in_draw = false;
         if (!g_atlas_full) break;
         if (attempt == 0 || !atlas_grow()) atlas_reset();
     }

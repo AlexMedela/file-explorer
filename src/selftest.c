@@ -5832,14 +5832,14 @@ static int run_selftest_m9(void) {
         int b[3];
         GitSub g = {0};
         snprintf(g.branch, sizeof g.branch, "main");
-        ST_CHECK(entry_badges(true, false, NULL, sp, false, false, b) == 1 && b[0] == BADGE_SHARE);
-        ST_CHECK(entry_badges(true, false, &g, sp, false, false, b) == 2 && b[1] == BADGE_GIT);
-        ST_CHECK(entry_badges(true, true, &g, sp, false, false, b) == 3 && b[0] == BADGE_SHARE && b[1] == BADGE_LINK && b[2] == BADGE_GIT);
-        ST_CHECK(entry_badges(false, true, NULL, NULL, false, false, b) == 1 && b[0] == BADGE_LINK); // a symlinked file: the link one only
-        ST_CHECK(entry_badges(true, false, NULL, "/tmp/fe-m9-badges-not-a-share", false, false, b) == 0);
+        ST_CHECK(entry_badges(true, false, NULL, sp, -1, false, false, b) == 1 && b[0] == BADGE_SHARE);
+        ST_CHECK(entry_badges(true, false, &g, sp, -1, false, false, b) == 2 && b[1] == BADGE_GIT);
+        ST_CHECK(entry_badges(true, true, &g, sp, -1, false, false, b) == 3 && b[0] == BADGE_SHARE && b[1] == BADGE_LINK && b[2] == BADGE_GIT);
+        ST_CHECK(entry_badges(false, true, NULL, NULL, -1, false, false, b) == 1 && b[0] == BADGE_LINK); // a symlinked file: the link one only
+        ST_CHECK(entry_badges(true, false, NULL, "/tmp/fe-m9-badges-not-a-share", -1, false, false, b) == 0);
         GitSub bg = {0};
         bg.borg = BORG_V2;
-        ST_CHECK(entry_badges(true, false, &bg, NULL, false, false, b) == 1 && b[0] == BADGE_BORG); // a Borg repository: its own mark
+        ST_CHECK(entry_badges(true, false, &bg, NULL, -1, false, false, b) == 1 && b[0] == BADGE_BORG); // a Borg repository: its own mark
         { // a mounted remote filesystem (NFS, CIFS, WebDAV, sshfs, rclone) is a share too
             char mf[PATH_MAX];
             snprintf(mf, sizeof mf, "/tmp/fe-m9-mounts");
