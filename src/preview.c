@@ -543,7 +543,8 @@ static void thumb_request(const char *path, i64 mtime, int px) {
     pthread_mutex_lock(&g_tq.mtx);
     if (!g_tq.started) {
         g_tq.started = true;
-        for (int i = 0; i < 2; i++) {
+        int n = CLAMP(g_nworkers / 2, 2, 6); // (photos decode for tens of ms each; at background priority)
+        for (int i = 0; i < n; i++) {
             pthread_t t;
             pthread_create(&t, NULL, thumb_thread, NULL);
             pthread_setname_np(t, "fe-thumb");
