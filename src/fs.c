@@ -76,6 +76,7 @@ typedef struct Listing {
     char filter[256]; // fuzzy/wildcard name filter applied when building the order
     int group;        // GROUP_* used for the initial order
     bool dirsize_started, dirsize_hidden; // recursive sizes started for the visible / the hidden folders
+    _Atomic u32 sizes_gen;                // bumped as folder sizes land (totals cached by the main thread key on it)
     bool is_archive;  // read-only view of a folder inside an archive ("file::inner")
     int tf_mode;      // type filter: 0 all, 1 files only, 2 folders only
     char tf_exts[512]; // hidden extensions "|png|jpg|" ("||" = files without extension)

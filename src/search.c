@@ -1149,6 +1149,7 @@ static void *dirsize_worker(void *arg) {
         if (fs_is_pseudo(full)) {
             __atomic_store_n(&e->size, 0, __ATOMIC_RELAXED);
             __atomic_or_fetch(&e->mflags, (u8)(MF_DIRSIZE | MF_NOSIZE), __ATOMIC_RELEASE);
+            atomic_fetch_add_explicit(&L->sizes_gen, 1, memory_order_release);
             continue;
         }
         u64 sz;
@@ -1157,6 +1158,7 @@ static void *dirsize_worker(void *arg) {
             if (fstatat(L->dirfd, e->name, &st, AT_SYMLINK_NOFOLLOW)) { // gone, or not ours to read: "-", not "..." forever
                 __atomic_store_n(&e->size, 0, __ATOMIC_RELAXED);
                 __atomic_or_fetch(&e->mflags, (u8)(MF_DIRSIZE | MF_NOSIZE), __ATOMIC_RELEASE);
+                atomic_fetch_add_explicit(&L->sizes_gen, 1, memory_order_release);
                 continue;
             }
             sz = du_tree(L->dirfd, e->name, st.st_dev, &L->cancel, buf);
@@ -1165,6 +1167,7 @@ static void *dirsize_worker(void *arg) {
         }
         __atomic_store_n(&e->size, sz, __ATOMIC_RELAXED);
         __atomic_or_fetch(&e->mflags, (u8)MF_DIRSIZE, __ATOMIC_RELEASE);
+        atomic_fetch_add_explicit(&L->sizes_gen, 1, memory_order_release);
         u64 t = now_ns();
         if (t - last_wake > 100000000ull) { main_wake(); last_wake = t; }
     }
@@ -1214,7 +1217,7 @@ static bool dirsize_ssh(DirSizeCtx *c) {
     u32 kept = 0;
     for (u32 i = 0; i < c->n; i++) { // a name with a line break would shift every answer after it: no size for it
         Entry *e = &L->entries[c->dirs[i]];
-        if (strchr(e->name, '\n')) { __atomic_or_fetch(&e->mflags, (u8)(MF_DIRSIZE | MF_NOSIZE), __ATOMIC_RELEASE); continue; }
+        if (strchr(e->name, '\n')) { __atomic_or_fetch(&e->mflags, (u8)(MF_DIRSIZE | MF_NOSIZE), __ATOMIC_RELEASE); atomic_fetch_add_explicit(&L->sizes_gen, 1, memory_order_release); continue; }
         c->dirs[kept++] = c->dirs[i];
         nl += strlen(e->name) + 1;
     }
@@ -1256,6 +1259,7 @@ static bool dirsize_ssh(DirSizeCtx *c) {
             }
             __atomic_store_n(&e->size, sz, __ATOMIC_RELAXED);
             __atomic_or_fetch(&e->mflags, (u8)(line[0] ? MF_DIRSIZE : MF_DIRSIZE | MF_NOSIZE), __ATOMIC_RELEASE);
+            atomic_fetch_add_explicit(&L->sizes_gen, 1, memory_order_release);
         }
         u64 t = now_ns();
         if (t - last_wake > 100000000ull) { main_wake(); last_wake = t; }
@@ -1266,6 +1270,7 @@ static bool dirsize_ssh(DirSizeCtx *c) {
     if (!answered || !unit) return false;
     for (; i < c->n && !atomic_load(&L->cancel); i++) // the server stopped answering midway: no size, not "..." forever
         __atomic_or_fetch(&L->entries[c->dirs[i]].mflags, (u8)(MF_DIRSIZE | MF_NOSIZE), __ATOMIC_RELEASE);
+    atomic_fetch_add_explicit(&L->sizes_gen, 1, memory_order_release);
     return true;
 }
 
@@ -1304,6 +1309,7 @@ static void dirsize_carry(Listing *L, Listing *old) {
         }
     }
     free(tab);
+    atomic_fetch_add_explicit(&L->sizes_gen, 1, memory_order_release);
 }
 
 // Folder sizes still in the cache go straight into a completed listing L, before its workers start: going back to a
@@ -1319,6 +1325,7 @@ static void dirsize_prefill(Listing *L, bool visible, bool hidden) {
         __atomic_store_n(&e->size, sz, __ATOMIC_RELAXED);
         __atomic_or_fetch(&e->mflags, (u8)MF_DIRSIZE, __ATOMIC_RELEASE);
     }
+    atomic_fetch_add_explicit(&L->sizes_gen, 1, memory_order_release);
 }
 
 // Compute recursive sizes for the folders of a completed listing (name order = screen order).
