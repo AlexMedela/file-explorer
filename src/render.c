@@ -1719,6 +1719,8 @@ static void draw_repo_pill(const GitSub *g, f32 x, f32 y, f32 h, f32 maxw, bool 
     f32 py = roundf(y + (h - ph) * 0.5f);
     u32 rc = repo_color(g); // (0: the grey chip)
     draw_rrect(x, py, pw, ph, ph * 0.5f, bright ? CA(COL_SEL_TEXT, 0.18f) : rc ? CA(rc & 0xFFFFFF, 0.18f) : C(COL_CHIP));
+    // a solid border: the repository's colour (the grey chip: the dim text's)
+    draw_rrect_outline(x, py, pw, ph, ph * 0.5f, MAX(1.f, roundf(S(1))), bright ? CA(COL_SEL_TEXT, 0.6f) : rc ? C(rc & 0xFFFFFF) : CA(COL_TEXT_DIM, 0.7f));
     Color ic = bright ? C(COL_SEL_DIM) : rc ? C(rc & 0xFFFFFF) : C(COL_TEXT_DIM);
     if (g->borg) {
         f32 is = roundf(S(12));
