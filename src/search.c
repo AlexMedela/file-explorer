@@ -460,13 +460,33 @@ static bool cq_find(const CQuery *c, const char *s, size_t n, size_t from, size_
     size_t ql = strlen(c->q);
     if (!ql || ql > n - from) return false;
     u8 f0 = (u8)c->q[0], lo = (u8)ascii_lower(f0), up = (u8)toupper(f0);
+    bool both = c->icase && lo != up;
+    // Either case of the first letter: each is looked for at most a window ahead, and where it was found (or that it
+    // isn't there up to some point) is remembered, so a case that is rare or missing isn't searched for again to the
+    // end of the buffer at every candidate of the other one (that made a big file quadratic).
+    enum { WIN = 64 << 10 };
+    const char *lim = s + n - ql + 1, *pos[2] = {NULL, NULL}, *upto[2] = {s + from, s + from};
+    u8 ch[2] = {lo, up};
     for (size_t i = from; i + ql <= n;) {
-        const char *hit;
-        if (c->icase && lo != up) { // the next occurrence of either case of the first letter
-            const char *a = memchr(s + i, lo, n - ql + 1 - i), *b = memchr(s + i, up, n - ql + 1 - i);
-            hit = !a ? b : !b ? a : MIN(a, b);
+        const char *p = s + i, *hit = NULL;
+        if (both) {
+            const char *next = lim; // where to go on when neither case is within the windows looked at
+            for (int k = 0; k < 2; k++) {
+                if (!(pos[k] && pos[k] >= p) && !(!pos[k] && upto[k] > p)) { // nothing known from here: look
+                    const char *end = (size_t)(lim - p) > WIN ? p + WIN : lim;
+                    pos[k] = memchr(p, ch[k], (size_t)(end - p));
+                    upto[k] = end;
+                }
+                if (pos[k]) hit = !hit ? pos[k] : MIN(hit, pos[k]);
+                else next = MIN(next, upto[k]);
+            }
+            if (!hit) {
+                if (next >= lim) return false;
+                i = (size_t)(next - s);
+                continue;
+            }
         } else {
-            hit = memchr(s + i, f0, n - ql + 1 - i);
+            hit = memchr(p, f0, (size_t)(lim - p));
         }
         if (!hit) return false;
         size_t at = (size_t)(hit - s);
