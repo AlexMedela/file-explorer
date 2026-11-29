@@ -230,12 +230,36 @@ static void draw_entry_badges(Pane *p, const Entry *e, f32 x, f32 y, f32 size, b
 // The folder icon that matches a repository: Git, or the archive of a Borg backup.
 static int repo_folder_icon(const GitSub *g) { return g ? icon_find(g->borg ? "folder-backup" : "folder-git") : -1; }
 
-// A repository folder may wear the icon that matches it.
+static void draw_dir_icon(f32 x, f32 y, f32 s, const char *name, bool hidden); // below
+
+// A repository folder may wear its mark inside it (Options > Badges > Repository folder icon: Folder): the theme's own
+// folder with the Git / Borg mark set into its body, cut out to the background by default, in the badge's colour once
+// one is picked. A custom icon theme's own folder-git / folder-backup is drawn as it is. Small icons keep the badge
+// (the mark would be a few pixels).
 static bool draw_repo_dir_icon(Pane *p, const Entry *e, f32 x, f32 y, f32 s, bool hidden) {
     if (A.repo_icon != REPO_ICON_MATCH) return false;
     const GitSub *g = git_entry_sub(p, e);
+    if (!g) return false;
     int id = repo_folder_icon(g);
-    return id >= 0 && icon_has_art(id) && draw_icon_id(x, y, s, id, hidden);
+    CustomIconTheme *ct = icon_custom();
+    if (id >= 0 && id < ICON_COUNT && ct && ct->svg[id]) return draw_icon_id(x, y, s, id, hidden);
+    if (s < S(24)) return false;
+    int badge = g->borg ? BADGE_BORG : BADGE_GIT;
+    f32 m = roundf(s * 0.4f); // the mark: centred on the folder's body (below its tab)
+    SDL_Texture *t = big_icon_tex_ex(badge_art_id(badge), MAX(8, (int)m), true);
+    if (!t) return false;
+    draw_dir_icon(x, y, s, rel_base(e->name), hidden);
+    draw_flush();
+    SDL_FRect dst = {roundf(x + (s - m) * 0.5f), roundf(y + s * 0.585f - m * 0.5f), m, m};
+    u32 col = A.badge_color[badge] ? A.badge_color[badge] & 0xFFFFFF : (g_icon_surface_bg ? g_icon_surface_bg : COL_BG);
+    Color c = C(col);
+    f32 a = g_alpha * (hidden ? 0.55f : 1.f) * (A.badge_color[badge] ? 1.f : 0.62f); // (the cut-out lets the folder show through a little)
+    SDL_SetTextureColorMod(t, (u8)(255 * c.r), (u8)(255 * c.g), (u8)(255 * c.b));
+    SDL_SetTextureAlphaMod(t, (u8)(255.f * a));
+    SDL_RenderTexture(A.ren, t, NULL, &dst);
+    SDL_SetTextureColorMod(t, 255, 255, 255);
+    SDL_SetTextureAlphaMod(t, 255);
+    return true;
 }
 
 // A folder: the icon set's folder icon for this name (falls back to the built-in folder).

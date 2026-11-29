@@ -47,7 +47,7 @@ static const OptDef g_opts[] = {
     {OC_BADGES, OK_BADGE, OPT_BADGE_SHARE, "Shared folder", "Folders shared over the network, mounted from a server, or a cloud's (Samba, NFS, WebDAV, rclone)"},
     {OC_BADGES, OK_BADGE, OPT_BADGE_LINK, "Symbolic link", "Links to files and folders"},
     {OC_BADGES, OK_CHOICE, OPT_REPO_TAG, "Repository tag", "The tag on a repository folder: its branch, its icon alone, or none"},
-    {OC_BADGES, OK_CHOICE, OPT_REPO_ICON, "Repository folder icon", "Emblem: the repository badge on the folder's own icon. Folder: the matching folder icon (Git, Borg)"},
+    {OC_BADGES, OK_CHOICE, OPT_REPO_ICON, "Repository folder icon", "Emblem: the badge at the folder's corner. Folder: the Git or Borg mark set into the folder"},
     {OC_APPEARANCE, OK_CHOICE, OPT_BRAND_NAME, "Name above the sidebar", "Explorer, this computer's name, your own text, or none (the sidebar then starts at the top)"},
     {OC_APPEARANCE, OK_BOOL, OPT_BRAND_LOGO, "Logo", "Show the icon before the name above the sidebar; off hides a custom title bar icon too"},
     {OC_APPEARANCE, OK_INT, OPT_SIDEBAR_ICON_SIZE, "Sidebar icon size", "Size of icons in the sidebar places list (16-32 px); useful for icon themes with small/large variants"},
