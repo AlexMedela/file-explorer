@@ -2213,6 +2213,7 @@ static int run_selftest_m7(void) {
         ST_CHECK(icon_src(badge_art_id(BADGE_GIT)) && strstr(icon_src(badge_art_id(BADGE_GIT)), "#e64a19")); // the classic orange logo
         ST_CHECK(icon_src(badge_art_id(BADGE_SHARE)) && strstr(icon_src(badge_art_id(BADGE_SHARE)), "stroke-width=\"3\"")); // drawn a little bolder
         ST_CHECK(trash_icon(true) == icon_find("trash-full") && trash_icon(false) == icon_find("trash")); // built in: both bins
+        for (int b = 0; b < BADGE_COUNT; b++) ST_CHECK(badge_is_bundled(b, 16));
     }
     { // File icons "System": the desktop's icon theme, looked up and drawn on a worker, over the bundled icon meanwhile
         const char *base = "/tmp/fe-m7-sysicons";
@@ -2320,6 +2321,7 @@ static int run_selftest_m7(void) {
                 if (g_sysicons[i].id == gi) git_asked = g_sysicons[i].state == SYSI_READY; // (no names: none)
             }
             ST_CHECK(share_ready && link_ready && !git_asked);
+            ST_CHECK(!badge_is_bundled(BADGE_LINK, 16) && !badge_is_bundled(BADGE_SHARE, 16));
             // the link badge keeps the desktop emblem's own colours: the full-colour emblem wins over the
             // symbolic and legacy names, while the share badge stays on its one-colour symbolic artwork
             u8 *art = icon_raster(ln, 16, 16);
@@ -2367,6 +2369,7 @@ static int run_selftest_m7(void) {
             opt_choice_set(OPT_ICON_THEME, ct);
             int ln = badge_art_id(BADGE_LINK);
             ST_CHECK(!link_badge_from_desktop(16) && badge_icon(BADGE_LINK) == ln);
+            ST_CHECK(!badge_is_bundled(BADGE_LINK, 16));
             u8 *art = icon_raster(ln, 16, 16);
             ST_CHECK(art && art[(8 * 16 + 8) * 4] == 0x00 && art[(8 * 16 + 8) * 4 + 2] == 0xff);
             free(art);
