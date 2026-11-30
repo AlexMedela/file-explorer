@@ -203,7 +203,10 @@ copy and paste, Shift+PageUp/PageDown scroll back, Ctrl+Shift+W closes, Ctrl+Tab
 
 File icons > **System** (`icon_theme=System`) uses the desktop's icon theme for files, folders and the Trash: the one
 the settings portal names (else KDE's or GTK's settings), followed when it changes. The bundled icon shows until the
-desktop's is there, and wherever its theme has none.
+desktop's is there, and wherever its theme has none. The link and share badges take the theme's symbolic emblems
+(`emblem-symbolic-link-symbolic`, `emblem-shared-symbolic`) when it has them, still drawn in the badge's colour; the
+Git and Borg badges stay the app's own. A Samba or NFS share configured on this machine wears the theme's
+`folder-remote-smb` / `folder-remote-nfs` when it has one.
 
 `app_icon_mode=custom|file_icon|default` (Options -> Appearance -> App icon, directly under File icons) selects
 the window and launcher icon. `app_icon` (empty by default) remembers the absolute `.svg`/`.png` path typed in that
@@ -225,6 +228,6 @@ named like the built-in icons replace them (`python.svg`, `folder.svg`, `folder-
 sets the icon for any extension, and `theme.conf` (`base=Catppuccin`) picks the set the missing icons come from.
 `trash-full.svg` is the Trash's bin when something is in it (`trash.svg` when empty; a theme with only `trash.svg`
 uses it for both). `emblem-symbolic-link.svg` and `emblem-git.svg` replace the marks on links and Git
-repositories, and `emblem-symbolic-share.svg` adds the mark on shared folders: drawn on the icon's lower right at
-about a third of its size (with more than one, the next one sits above); without them the app's own marks are used. `net-<name>.svg` adds an icon for network locations (offered whichever theme is selected). The folder's README.txt
+repositories, and `emblem-shared.svg` (or `emblem-symbolic-share.svg`) the mark on shared folders: drawn on the icon's lower right at
+about a third of its size (with more than one, the next one sits above); without them the app's own marks are used. `folder-remote-smb.svg` / `folder-remote-nfs.svg` are the folder of a Samba / NFS share configured on this machine (Samba's when it's both), before the generic `folder-remote.svg` / `folder-publicshare.svg` / `folder-network.svg`. `net-<name>.svg` adds an icon for network locations (offered whichever theme is selected). The folder's README.txt
 lists every icon name.

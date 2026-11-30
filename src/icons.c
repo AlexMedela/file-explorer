@@ -38,14 +38,17 @@ static const char *g_badge_names[BADGE_COUNT] = {"emblem-symbolic-link", "emblem
 // have a mounted/synchronizing emblem that fits a backup repository). Tried in order; the first one found wins.
 static const char *g_borg_badge_alt[] = {"backup", "emblem-mounted", "emblem-synchronizing", "emblem-shared", "emblem-backup", "emblem-history"};
 #define BORG_BADGE_ALT_COUNT (sizeof g_borg_badge_alt / sizeof g_borg_badge_alt[0])
-// Extra icons a custom theme may provide (not in the built-in icon set).
+// Older name a custom icon theme may use for the share badge (what the docs called it at first).
+#define BADGE_SHARE_ALT "emblem-symbolic-share"
+// Extra icons a custom theme may provide (not in the built-in icon set). The Samba / NFS share folders come first
+// for a share of that kind, before the generic share folders (render.c share_folder_icon).
 enum { EXTRA_FOLDER_REMOTE, EXTRA_FOLDER_PUBLICSHARE, EXTRA_FOLDER_NETWORK,
        EXTRA_DRIVE_HARDDISK, EXTRA_DRIVE_REMOVABLE, EXTRA_DRIVE_OPTICAL,
-       EXTRA_FOLDER_CLOUD, EXTRA_NETWORK_SERVER, EXTRA_COUNT };
+       EXTRA_FOLDER_CLOUD, EXTRA_NETWORK_SERVER, EXTRA_FOLDER_REMOTE_SMB, EXTRA_FOLDER_REMOTE_NFS, EXTRA_COUNT };
 static const char *g_extra_names[EXTRA_COUNT] = {
     "folder-remote", "folder-publicshare", "folder-network",
     "drive-harddisk", "drive-removable-media", "drive-optical",
-    "folder-cloud", "network-server",
+    "folder-cloud", "network-server", "folder-remote-smb", "folder-remote-nfs",
 };
 #define FOLDER_EXTRA_REMOTE EXTRA_FOLDER_REMOTE
 #define FOLDER_EXTRA_PUBLICSHARE EXTRA_FOLDER_PUBLICSHARE
@@ -872,6 +875,21 @@ static void icons_replace(int id, int px, const u8 *rgba) {
         g_dirty_x1 = MAX(g_dirty_x1, g->x + px);
         g_dirty_y1 = MAX(g_dirty_y1, g->y + px);
     }
+    // its one-colour mask too (a badge drawn while the desktop's emblem was on its way): only the shape counts
+    for (int i = 0; i < g_icon_cache_n; i++) {
+        Glyph *g = &g_icon_cache[i].g;
+        if (g_icon_cache[i].id != (id | ICON_MASK_FLAG) || g_icon_cache[i].px != px) continue;
+        for (int y = 0; y < px; y++)
+            for (int x = 0; x < px; x++) {
+                u8 *d = &g_atlas[((size_t)(g->y + y) * ATLAS_SIZE + g->x + x) * 4];
+                d[0] = d[1] = d[2] = 255;
+                d[3] = rgba[((size_t)y * px + x) * 4 + 3];
+            }
+        g_dirty_x0 = MIN(g_dirty_x0, g->x);
+        g_dirty_y0 = MIN(g_dirty_y0, g->y);
+        g_dirty_x1 = MAX(g_dirty_x1, g->x + px);
+        g_dirty_y1 = MAX(g_dirty_y1, g->y + px);
+    }
     for (int i = 0; i < g_nbig; i++)
         if (g_big_icons[i].id == id && g_big_icons[i].px == px) {
             SDL_DestroyTexture(g_big_icons[i].tex);
@@ -1052,6 +1070,7 @@ static void icon_themes_scan(const char *dir) {
             } else {
                 int b = 0;
                 while (b < BADGE_COUNT && strcmp(nm, g_badge_names[b])) b++;
+                if (b >= BADGE_COUNT && !strcmp(nm, BADGE_SHARE_ALT)) b = BADGE_SHARE;
                 if (b >= BADGE_COUNT) { // try Borg badge alternatives
                     for (size_t ai = 0; ai < BORG_BADGE_ALT_COUNT && b >= BADGE_COUNT; ai++)
                         if (!strcmp(nm, g_borg_badge_alt[ai])) b = BADGE_BORG;
@@ -1125,13 +1144,15 @@ static void icon_themes_readme(const char *dir) {
         "-------------------------------------------------------------------\n"
         "  emblem-symbolic-link.svg    Symlink/link badge\n"
         "  emblem-git.svg              Git repository badge\n"
-        "  emblem-shared.svg           Shared folder badge (SMB/NFS/WebDAV, etc.)\n"
+        "  emblem-shared.svg           Shared folder badge (SMB/NFS/WebDAV, etc.;\n"
+        "                              emblem-symbolic-share.svg works too)\n"
         "  emblem-borg.svg             Borg/BorgBase/borgfs repository badge (fallback only)\n"
         "  backup.svg                  Borg/BorgBase/borgfs repository badge (preferred)\n"
         "  (also tried: emblem-mounted, emblem-synchronizing, emblem-shared,\n"
         "   emblem-backup, emblem-history)\n"
         "  If an emblem is not provided by the custom theme, the app uses its\n"
-        "  built-in badge.\n\n"
+        "  built-in badge. (With File icons > System, the link and share badges\n"
+        "  come from the desktop theme's symbolic emblems when it has them.)\n\n"
         "Borg repository folders\n"
         "-----------------------\n"
         "  folder-backup.svg          Folder icon for Borg/BorgBase/borgfs repositories\n"
@@ -1143,12 +1164,14 @@ static void icon_themes_readme(const char *dir) {
         "    1. backup.svg from the icon theme\n"
         "    2. emblem-borg.svg (or emblem-mounted, emblem-synchronizing,\n"
         "       emblem-shared, emblem-backup, emblem-history)\n"
-        "    3. Desktop icon theme emblem\n"
-        "    4. Built-in Lucide rotate-ccw-clock mark\n"
+        "    3. Built-in Lucide rotate-ccw-clock mark\n"
         "  Badges are drawn in one colour (Options > Badges; grey by default); a\n"
         "  badge from this folder keeps its own colours until one is picked.\n\n"
         "Location/folder type icons\n"
         "--------------------------\n"
+        "  folder-remote-smb.svg       Samba share configured on this machine\n"
+        "  folder-remote-nfs.svg       NFS export configured on this machine\n"
+        "    (tried first for a share of that kind; Samba wins when both apply)\n"
         "  folder-remote.svg\n"
         "  folder-publicshare.svg\n"
         "  folder-network.svg\n"

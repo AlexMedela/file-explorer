@@ -2163,8 +2163,8 @@ static int run_selftest_m7(void) {
         snprintf(path, sizeof path, "%s/TestIcons", dir);
         mkdir_p(path, 0700);
         const char *svg = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 16 16\"><rect width=\"16\" height=\"16\" fill=\"#ff00ff\"/></svg>";
-        const char *files[5] = {"python.svg", "ext-xyz.svg", "theme.conf", "trash.svg", "Emblem-Git.svg"};
-        for (int k = 0; k < 5; k++) {
+        const char *files[7] = {"python.svg", "ext-xyz.svg", "theme.conf", "trash.svg", "Emblem-Git.svg", "emblem-symbolic-share.svg", "folder-remote-smb.svg"};
+        for (int k = 0; k < 7; k++) {
             snprintf(path, sizeof path, "%s/TestIcons/%s", dir, files[k]);
             FILE *f = fopen(path, "w");
             if (f) { fputs(k == 2 ? "base=Symbols\n" : svg, f); fclose(f); }
@@ -2183,6 +2183,10 @@ static int run_selftest_m7(void) {
         ST_CHECK(icon_glyph(py, 16) != NULL);
         // badges: the theme's emblem-git.svg replaces the app's Git mark; no emblem-symbolic-link.svg: the app's own
         ST_CHECK(badge_icon(BADGE_GIT) == ICON_BADGE_BASE + BADGE_GIT && badge_icon(BADGE_LINK) < 0);
+        ST_CHECK(badge_icon(BADGE_SHARE) == ICON_BADGE_BASE + BADGE_SHARE); // (the older emblem-symbolic-share name)
+        // the Samba share folder (folder-remote-smb.svg); no NFS one: an NFS share takes the generic ones
+        ST_CHECK(icon_has_art(extra_icon(EXTRA_FOLDER_REMOTE_SMB)) && !icon_has_art(extra_icon(EXTRA_FOLDER_REMOTE_NFS)));
+        ST_CHECK(icon_glyph(extra_icon(EXTRA_FOLDER_REMOTE_SMB), 16) && extra_icon(EXTRA_FOLDER_REMOTE_NFS) < ICON_EXT_BASE);
         // the share badge, and the app's own artwork for every badge when no theme has one
         ST_CHECK(BADGE_COUNT == 4 && !strcmp(g_badge_names[BADGE_SHARE], "emblem-shared")
                  && !strcmp(g_badge_names[BADGE_BORG], "emblem-borg"));
@@ -2202,7 +2206,7 @@ static int run_selftest_m7(void) {
         if (system(path)) {}
         icon_themes_reload();
         ST_CHECK(icon_theme_find("TestIcons") < 0 && g_icon_theme == 0);
-        ST_CHECK(badge_icon(BADGE_GIT) < 0 && badge_icon(BADGE_LINK) < 0); // built in: no theme emblem
+        ST_CHECK(badge_icon(BADGE_GIT) < 0 && badge_icon(BADGE_LINK) < 0 && badge_icon(BADGE_SHARE) < 0); // built in: no theme emblem
         ST_CHECK(icon_src(ICON_BADGE_BASE) && strstr(icon_src(ICON_BADGE_BASE), "<svg")); // the app's own marks
         ST_CHECK(icon_src(badge_art_id(BADGE_GIT)) && strstr(icon_src(badge_art_id(BADGE_GIT)), "#e64a19")); // the classic orange logo
         ST_CHECK(icon_src(badge_art_id(BADGE_SHARE)) && strstr(icon_src(badge_art_id(BADGE_SHARE)), "stroke-width=\"3\"")); // drawn a little bolder
@@ -2237,6 +2241,11 @@ static int run_selftest_m7(void) {
         snprintf(path, sizeof path, "%s/data/icons/FETheme/scalable/places", base);
         mkdir_p(path, 0755);
         snprintf(path, sizeof path, "%s/data/icons/FETheme/scalable/places/user-home.svg", base);
+        st_write_text(path, svg16);
+        // emblems: a symbolic share one (used for the share badge), only a full-colour link one (never used)
+        snprintf(path, sizeof path, "%s/data/icons/FETheme/scalable/places/emblem-shared-symbolic.svg", base);
+        st_write_text(path, svg16);
+        snprintf(path, sizeof path, "%s/data/icons/FETheme/scalable/places/emblem-symbolic-link.svg", base);
         st_write_text(path, svg16);
         snprintf(path, sizeof path, "%s/data/icons/FEParent/48", base);
         mkdir_p(path, 0755);
@@ -2283,6 +2292,23 @@ static int run_selftest_m7(void) {
             if (si->id == bin) ST_CHECK(si->state == SYSI_NONE);
         }
         ST_CHECK(big_icon_tex(doc, 96) != NULL);
+        { // the badges: the share one from the theme's symbolic emblem (its mask: the shape only), the link one the app's
+            int sh = badge_art_id(BADGE_SHARE), ln = badge_art_id(BADGE_LINK), gi = badge_art_id(BADGE_GIT);
+            Glyph *m = icon_glyph_mask(sh, 16); // the app's mark while the desktop's is looked up: its corner is empty
+            ST_CHECK(m && g_atlas[((size_t)(m->y + 1) * ATLAS_SIZE + m->x + 1) * 4 + 3] == 0);
+            ST_CHECK(icon_glyph_mask(ln, 16) && icon_glyph_mask(gi, 16));
+            ST_CHECK(st_wait_cond(c_sysi_settled, 5000));
+            m = icon_glyph_mask(sh, 16); // ... then the desktop's (a full square), still white: tinted when drawn
+            const u8 *px = m ? &g_atlas[((size_t)(m->y + 1) * ATLAS_SIZE + m->x + 1) * 4] : NULL;
+            ST_CHECK(px && px[3] == 255 && px[0] == 255 && px[2] == 255);
+            bool share_ready = false, link_none = false, git_asked = false;
+            for (int i = 0; i < g_nsysicons; i++) {
+                if (g_sysicons[i].id == sh) share_ready = g_sysicons[i].state == SYSI_READY;
+                if (g_sysicons[i].id == ln) link_none = g_sysicons[i].state == SYSI_NONE; // (no -symbolic one)
+                if (g_sysicons[i].id == gi) git_asked = g_sysicons[i].state == SYSI_READY; // (no names: none)
+            }
+            ST_CHECK(share_ready && link_none && !git_asked);
+        }
         d = xcalloc(1, sizeof *d);
         *d = (DesktopLook){.icons = "FEBad"}; // another desktop theme: asked again
         dlook_apply(d);
@@ -2294,7 +2320,8 @@ static int run_selftest_m7(void) {
         ST_CHECK(!strcmp(A.icon_theme_name, "System"));
         opt_choice_set(OPT_ICON_THEME, 0);
         ST_CHECK(!icon_system_selected() && g_nsysicons == 0);
-        icon_glyph(fo, 16); // (built-in sets never ask the desktop)
+        icon_glyph(fo, 16); // (built-in sets never ask the desktop, for the badges either)
+        icon_glyph_mask(badge_art_id(BADGE_SHARE), 16);
         ST_CHECK(g_nsysicons == 0);
         if (save_home[0]) setenv("XDG_DATA_HOME", save_home, 1); else unsetenv("XDG_DATA_HOME");
         if (save_dirs[0]) setenv("XDG_DATA_DIRS", save_dirs, 1); else unsetenv("XDG_DATA_DIRS");
@@ -5873,6 +5900,15 @@ static int run_selftest_m9(void) {
         ST_CHECK(entry_badges(true, true, &g, sp, -1, false, false, b) == 3 && b[0] == BADGE_SHARE && b[1] == BADGE_LINK && b[2] == BADGE_GIT);
         ST_CHECK(entry_badges(false, true, NULL, NULL, -1, false, false, b) == 1 && b[0] == BADGE_LINK); // a symlinked file: the link one only
         ST_CHECK(entry_badges(true, false, NULL, "/tmp/fe-m9-badges-not-a-share", -1, false, false, b) == 0);
+        { // which share folder icon comes first: Samba's, NFS's (Samba when both), else the generic ones
+            share_add(g_local_shares, "/tmp/fe-m9-nfs", LOCAL_SHARE_NFS);
+            share_add(g_local_shares, "/tmp/fe-m9-both", LOCAL_SHARE_NFS);
+            share_add(g_local_shares, "/tmp/fe-m9-both", LOCAL_SHARE_SMB);
+            share_add(g_local_shares, "/tmp/fe-m9-dav", LOCAL_SHARE_OTHER);
+            ST_CHECK(share_kind_extra(sp) == EXTRA_FOLDER_REMOTE_SMB && share_kind_extra("/tmp/fe-m9-nfs/") == EXTRA_FOLDER_REMOTE_NFS);
+            ST_CHECK(share_kind_extra("/tmp/fe-m9-both") == EXTRA_FOLDER_REMOTE_SMB && share_kind_extra("/tmp/fe-m9-dav") < 0);
+            ST_CHECK(share_kind_extra("/tmp/fe-m9-badges-not-a-share") < 0);
+        }
         GitSub bg = {0};
         bg.borg = BORG_V2;
         ST_CHECK(entry_badges(true, false, &bg, NULL, -1, false, false, b) == 1 && b[0] == BADGE_BORG); // a Borg repository: its own mark
