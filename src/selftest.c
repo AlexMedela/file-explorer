@@ -2323,8 +2323,8 @@ static int run_selftest_m7(void) {
         mkdir_p(path, 0755);
         snprintf(path, sizeof path, "%s/data/icons/FETheme/scalable/places/user-home.svg", base);
         st_write_text(path, svg16);
-        // emblems: the share badge keeps only its symbolic name; the link badge takes the desktop theme's own
-        // artwork first (the full-colour emblem), then the symbolic and legacy names
+        // emblems: the share badge takes the desktop theme's full-colour emblem before its symbolic one; the link
+        // badge takes the desktop theme's own artwork, but no longer tries the stale legacy name
         snprintf(path, sizeof path, "%s/data/icons/FETheme/scalable/places/emblem-shared-symbolic.svg", base);
         st_write_text(path, svg16);
         snprintf(path, sizeof path, "%s/data/icons/FETheme/scalable/places/emblem-shared.svg", base);
@@ -2401,12 +2401,12 @@ static int run_selftest_m7(void) {
             ST_CHECK(share_ready && link_ready && !git_asked);
             ST_CHECK(!badge_is_bundled(BADGE_LINK, 16) && !badge_is_bundled(BADGE_SHARE, 16));
             // the link badge keeps the desktop emblem's own colours: the full-colour emblem wins over the
-            // symbolic and legacy names, while the share badge stays on its one-colour symbolic artwork
+            // symbolic one, while the share badge takes the desktop theme's full-colour emblem first
             u8 *art = icon_raster(ln, 16, 16);
             ST_CHECK(art && art[(8 * 16 + 8) * 4] == 0x00 && art[(8 * 16 + 8) * 4 + 1] == 0xff && art[(8 * 16 + 8) * 4 + 2] == 0x80);
             free(art);
             art = icon_raster(sh, 16, 16);
-            ST_CHECK(art && art[(8 * 16 + 8) * 4] == 0x12 && art[(8 * 16 + 8) * 4 + 1] == 0x34 && art[(8 * 16 + 8) * 4 + 2] == 0x56);
+            ST_CHECK(art && art[(8 * 16 + 8) * 4] == 0x00 && art[(8 * 16 + 8) * 4 + 1] == 0x00 && art[(8 * 16 + 8) * 4 + 2] == 0xff);
             free(art);
             ST_CHECK(link_badge_from_desktop(16)); // the badge must be drawn in that artwork's own colours
             u32 saved_link = A.badge_color[BADGE_LINK], saved_share = A.badge_color[BADGE_SHARE];
@@ -2467,6 +2467,17 @@ static int run_selftest_m7(void) {
             ST_CHECK(art && art[(8 * 16 + 8) * 4] == 0xff && art[(8 * 16 + 8) * 4 + 1] == 0x00 && art[(8 * 16 + 8) * 4 + 2] == 0x00);
             free(art);
             ST_CHECK(link_badge_from_desktop(16));
+        }
+        { // the stale legacy name alone must not supply link artwork
+            snprintf(path, sizeof path, "%s/data/icons/FETheme/scalable/places/emblem-symbolic-link-symbolic.svg", base);
+            unlink(path);
+            sysi_reset();
+            int ln = badge_art_id(BADGE_LINK);
+            ST_CHECK(!sysi_pixels(ln, 16)); // starts the lookup
+            ST_CHECK(st_wait_cond(c_sysi_settled, 5000));
+            ST_CHECK(!sysi_pixels(ln, 16));
+            ST_CHECK(!link_badge_from_desktop(16));
+            ST_CHECK(badge_is_bundled(BADGE_LINK, 16));
         }
         d = xcalloc(1, sizeof *d);
         *d = (DesktopLook){.icons = "FEBad"}; // another desktop theme: asked again
