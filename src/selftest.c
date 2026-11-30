@@ -2335,6 +2335,15 @@ static int run_selftest_m7(void) {
         st_write_text(path, "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"16\" height=\"16\"><rect width=\"16\" height=\"16\" fill=\"#ff0000\"/></svg>");
         snprintf(path, sizeof path, "%s/data/icons/FETheme/scalable/places/symbolic-link.svg", base);
         st_write_text(path, "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"16\" height=\"16\"><rect width=\"16\" height=\"16\" fill=\"#654321\"/></svg>");
+        // Git and Borg must stay app-owned even when the desktop theme has every name an older chain might use
+        {
+            const char *unused[7] = {"emblem-git", "emblem-borg", "backup", "emblem-mounted",
+                                     "emblem-synchronizing", "emblem-backup", "emblem-history"};
+            for (size_t i = 0; i < sizeof unused / sizeof unused[0]; i++) {
+                snprintf(path, sizeof path, "%s/data/icons/FETheme/scalable/places/%s.svg", base, unused[i]);
+                st_write_text(path, "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"16\" height=\"16\"><rect width=\"16\" height=\"16\" fill=\"#00aabb\"/></svg>");
+            }
+        }
         snprintf(path, sizeof path, "%s/data/icons/FEParent/48", base);
         mkdir_p(path, 0755);
         snprintf(path, sizeof path, "%s/data/icons/FEParent/index.theme", base);
@@ -2382,9 +2391,10 @@ static int run_selftest_m7(void) {
         ST_CHECK(big_icon_tex(doc, 96) != NULL);
         { // the badges: the share one from the theme's symbolic emblem, the link one from the theme's own artwork
             int sh = badge_art_id(BADGE_SHARE), ln = badge_art_id(BADGE_LINK), gi = badge_art_id(BADGE_GIT);
+            int bo = badge_art_id(BADGE_BORG);
             Glyph *m = icon_glyph_mask(sh, 16); // the app's mark while the desktop's is looked up: its corner is empty
             ST_CHECK(m && g_atlas[((size_t)(m->y + 1) * ATLAS_SIZE + m->x + 1) * 4 + 3] == 0);
-            ST_CHECK(icon_glyph_mask(ln, 16) && icon_glyph_mask(gi, 16));
+            ST_CHECK(icon_glyph_mask(ln, 16) && icon_glyph_mask(gi, 16) && icon_glyph_mask(bo, 16));
             ST_CHECK(st_wait_cond(c_sysi_settled, 5000));
             m = icon_glyph_mask(sh, 16); // ... then the desktop's (a full square), still white: tinted when drawn
             const u8 *px = m ? &g_atlas[((size_t)(m->y + 1) * ATLAS_SIZE + m->x + 1) * 4] : NULL;
@@ -2392,13 +2402,15 @@ static int run_selftest_m7(void) {
             m = icon_glyph_mask(ln, 16); // the desktop's emblem, copied over the app's mark as a white mask
             px = m ? &g_atlas[((size_t)(m->y + 1) * ATLAS_SIZE + m->x + 1) * 4] : NULL;
             ST_CHECK(px && px[3] == 255 && px[0] == 255 && px[1] == 255 && px[2] == 255);
-            bool share_ready = false, link_ready = false, git_asked = false;
+            bool share_ready = false, link_ready = false, git_ready = false, borg_ready = false;
             for (int i = 0; i < g_nsysicons; i++) {
                 if (g_sysicons[i].id == sh) share_ready = g_sysicons[i].state == SYSI_READY;
                 if (g_sysicons[i].id == ln) link_ready = g_sysicons[i].state == SYSI_READY;
-                if (g_sysicons[i].id == gi) git_asked = g_sysicons[i].state == SYSI_READY; // (no names: none)
+                if (g_sysicons[i].id == gi) git_ready = g_sysicons[i].state == SYSI_READY;
+                if (g_sysicons[i].id == bo) borg_ready = g_sysicons[i].state == SYSI_READY;
             }
-            ST_CHECK(share_ready && link_ready && !git_asked);
+            // the theme has every plausible name, but Git and Borg have no desktop lookup at all
+            ST_CHECK(share_ready && link_ready && !git_ready && !borg_ready);
             ST_CHECK(!badge_is_bundled(BADGE_LINK, 16) && !badge_is_bundled(BADGE_SHARE, 16));
             // the link badge keeps the desktop emblem's own colours: the full-colour emblem wins over the
             // symbolic one, while the share badge takes the desktop theme's full-colour emblem first
@@ -2416,6 +2428,16 @@ static int run_selftest_m7(void) {
             ST_CHECK(badge_use_ink(BADGE_SHARE, 16)); // other badges still follow their picked colour
             A.badge_color[BADGE_LINK] = saved_link;
             A.badge_color[BADGE_SHARE] = saved_share;
+            // without the full-colour emblem, the share badge falls back to the symbolic one, still tinted
+            snprintf(path, sizeof path, "%s/data/icons/FETheme/scalable/places/emblem-shared.svg", base);
+            unlink(path);
+            sysi_reset();
+            ST_CHECK(!sysi_pixels(sh, 16)); // starts the lookup
+            ST_CHECK(st_wait_cond(c_sysi_settled, 5000));
+            art = icon_raster(sh, 16, 16);
+            ST_CHECK(art && art[(8 * 16 + 8) * 4] == 0x12 && art[(8 * 16 + 8) * 4 + 1] == 0x34 && art[(8 * 16 + 8) * 4 + 2] == 0x56);
+            free(art);
+            ST_CHECK(!badge_is_bundled(BADGE_SHARE, 16));
         }
         { // drawing a full-colour badge must not replace the folder's ink box for the next badge in the stack
             int bp = MAX(8, (int)roundf(MAX(S(7), 48 * 0.32f)));
