@@ -155,7 +155,10 @@ static bool badge_use_ink(int badge, int px) {
 
 // A badge (BADGE_*) on the icon at (x, y), size px: at the lower right corner of the artwork just drawn there (icon
 // sets fill their square box differently: wide or squarer folders, padding below), so it sits on the folder's corner
-// with every set; slot 1 sits left of slot 0, slot 2 left of that, at least 7 px. Drawn in one colour (badge_color), with a thin ring of the background. The artwork is the custom icon theme's emblem, the desktop theme's link emblem (File icons = System), or the app's own; theme artwork keeps its own colours unless one is picked.
+// with every set; slot 1 sits left of slot 0, slot 2 left of that, at least 7 px. Drawn in one colour (badge_color),
+// with a thin ring of the background. The artwork is the custom icon theme's emblem, the desktop theme's link emblem
+// (File icons = System), or the app's own. A picked colour tints custom emblems and app marks; the desktop link emblem
+// keeps its own colours.
 static bool draw_badge(f32 x, f32 y, f32 size, int badge, int slot, bool hidden) {
     int id = badge_art_id(badge);
     f32 b = roundf(MAX(S(7), size * 0.32f));
@@ -185,8 +188,8 @@ static bool draw_badge(f32 x, f32 y, f32 size, int badge, int slot, bool hidden)
         }
     }
     // Rasterize at the target size: scaling a small Lucide stroke makes thin lines look uneven.
-    SDL_Texture *t = big_icon_tex_ex(id, px, ink);
-    if (!t) { px = BADGE_ART_PX; t = big_icon_tex_ex(id, px, ink); }
+    SDL_Texture *t = big_icon_tex_ex(id, px, ink, false);
+    if (!t) { px = BADGE_ART_PX; t = big_icon_tex_ex(id, px, ink, false); }
     if (!t) return draw_icon_id(bx, by, b, id, hidden);
     draw_flush();
     SDL_SetTextureAlphaMod(t, (u8)(255.f * g_alpha * (hidden ? 0.55f : 1.f)));
@@ -333,7 +336,7 @@ static bool draw_repo_folder(f32 x, f32 y, f32 s, const GitSub *g, const char *n
     SDL_SetTextureAlphaMod(t, 255);
     if (s < S(24)) return true;
     f32 m = roundf(s * 0.42f); // the mark: centred on the front
-    SDL_Texture *mt = big_icon_tex_ex(badge_art_id(badge), MAX(8, (int)m), true);
+    SDL_Texture *mt = big_icon_tex_ex(badge_art_id(badge), MAX(8, (int)m), true, false);
     if (mt) {
         Color c = C(rgb_mix(col, 0xFFFFFF, 0.6f));
         SDL_SetTextureColorMod(mt, (u8)(255 * c.r), (u8)(255 * c.g), (u8)(255 * c.b));
