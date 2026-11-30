@@ -273,11 +273,12 @@ static u8 *sysi_raster(const char *path, int px, u32 ink) {
 // Freedesktop names for a bundled icon id, most specific first (the generic folder / document last).
 static int sysi_names(int id, const char **out) {
     // the link and share badges (File icons > System only, see sysi_pixels): the theme's symbolic emblems, which are
-    // one-colour shapes made to be tinted. Never the full-colour ones (Yaru's link is a blue disc with a white arrow:
-    // in the badge's one colour it would be a plain disc). Git keeps the app's logo; Borg has no freedesktop emblem.
+    // one-colour shapes made to be tinted. The link also accepts the legacy "symbolic-link" name after the symbolic
+    // one. Never the full-colour "emblem-symbolic-link" (Yaru's is a blue disc with a white arrow: in the badge's one
+    // colour it would be a plain disc). Git keeps the app's logo; Borg has no freedesktop emblem.
     if (id >= ICON_BADGE_BASE && id < ICON_BADGE_BASE + BADGE_COUNT) {
         int b = id - ICON_BADGE_BASE;
-        if (b == BADGE_LINK) { out[0] = "emblem-symbolic-link-symbolic"; return 1; }
+        if (b == BADGE_LINK) { out[0] = "emblem-symbolic-link-symbolic"; out[1] = "symbolic-link"; return 2; }
         if (b == BADGE_SHARE) { out[0] = "emblem-shared-symbolic"; return 1; }
         return 0;
     }

@@ -2244,9 +2244,12 @@ static int run_selftest_m7(void) {
         mkdir_p(path, 0755);
         snprintf(path, sizeof path, "%s/data/icons/FETheme/scalable/places/user-home.svg", base);
         st_write_text(path, svg16);
-        // emblems: a symbolic share one (used for the share badge), only a full-colour link one (never used)
+        // emblems: a symbolic share one (used for the share badge), the legacy symbolic-link fallback, and a
+        // full-colour link one that must stay unused (it is not a freedesktop emblem name)
         snprintf(path, sizeof path, "%s/data/icons/FETheme/scalable/places/emblem-shared-symbolic.svg", base);
         st_write_text(path, svg16);
+        snprintf(path, sizeof path, "%s/data/icons/FETheme/scalable/places/symbolic-link.svg", base);
+        st_write_text(path, "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"16\" height=\"16\"><rect width=\"16\" height=\"16\" fill=\"#654321\"/></svg>");
         snprintf(path, sizeof path, "%s/data/icons/FETheme/scalable/places/emblem-symbolic-link.svg", base);
         st_write_text(path, svg16);
         snprintf(path, sizeof path, "%s/data/icons/FEParent/48", base);
@@ -2294,7 +2297,7 @@ static int run_selftest_m7(void) {
             if (si->id == bin) ST_CHECK(si->state == SYSI_NONE);
         }
         ST_CHECK(big_icon_tex(doc, 96) != NULL);
-        { // the badges: the share one from the theme's symbolic emblem (its mask: the shape only), the link one the app's
+        { // the badges: the share one from the theme's symbolic emblem, the link one from the legacy fallback
             int sh = badge_art_id(BADGE_SHARE), ln = badge_art_id(BADGE_LINK), gi = badge_art_id(BADGE_GIT);
             Glyph *m = icon_glyph_mask(sh, 16); // the app's mark while the desktop's is looked up: its corner is empty
             ST_CHECK(m && g_atlas[((size_t)(m->y + 1) * ATLAS_SIZE + m->x + 1) * 4 + 3] == 0);
@@ -2303,13 +2306,16 @@ static int run_selftest_m7(void) {
             m = icon_glyph_mask(sh, 16); // ... then the desktop's (a full square), still white: tinted when drawn
             const u8 *px = m ? &g_atlas[((size_t)(m->y + 1) * ATLAS_SIZE + m->x + 1) * 4] : NULL;
             ST_CHECK(px && px[3] == 255 && px[0] == 255 && px[2] == 255);
-            bool share_ready = false, link_none = false, git_asked = false;
+            m = icon_glyph_mask(ln, 16); // the desktop's legacy emblem, copied over the app's mark as a white mask
+            px = m ? &g_atlas[((size_t)(m->y + 1) * ATLAS_SIZE + m->x + 1) * 4] : NULL;
+            ST_CHECK(px && px[3] == 255 && px[0] == 255 && px[1] == 255 && px[2] == 255);
+            bool share_ready = false, link_ready = false, git_asked = false;
             for (int i = 0; i < g_nsysicons; i++) {
                 if (g_sysicons[i].id == sh) share_ready = g_sysicons[i].state == SYSI_READY;
-                if (g_sysicons[i].id == ln) link_none = g_sysicons[i].state == SYSI_NONE; // (no -symbolic one)
+                if (g_sysicons[i].id == ln) link_ready = g_sysicons[i].state == SYSI_READY;
                 if (g_sysicons[i].id == gi) git_asked = g_sysicons[i].state == SYSI_READY; // (no names: none)
             }
-            ST_CHECK(share_ready && link_none && !git_asked);
+            ST_CHECK(share_ready && link_ready && !git_asked);
         }
         d = xcalloc(1, sizeof *d);
         *d = (DesktopLook){.icons = "FEBad"}; // another desktop theme: asked again
@@ -2324,6 +2330,7 @@ static int run_selftest_m7(void) {
         ST_CHECK(!icon_system_selected() && g_nsysicons == 0);
         icon_glyph(fo, 16); // (built-in sets never ask the desktop, for the badges either)
         icon_glyph_mask(badge_art_id(BADGE_SHARE), 16);
+        icon_glyph_mask(badge_art_id(BADGE_LINK), 16);
         ST_CHECK(g_nsysicons == 0);
         if (save_home[0]) setenv("XDG_DATA_HOME", save_home, 1); else unsetenv("XDG_DATA_HOME");
         if (save_dirs[0]) setenv("XDG_DATA_DIRS", save_dirs, 1); else unsetenv("XDG_DATA_DIRS");
