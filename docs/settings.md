@@ -215,8 +215,8 @@ File icons > **System** (`icon_theme=System`) uses the desktop's icon theme for 
 the settings portal names (else KDE's or GTK's settings), followed when it changes. The bundled icon shows until the
 desktop's is there, and wherever its theme has none. The link and share badges take the theme's symbolic emblems
 (`emblem-symbolic-link-symbolic`, `emblem-shared-symbolic`) when it has them, still drawn in the badge's colour; the
-Git and Borg badges stay the app's own. A Samba or NFS share configured on this machine wears the theme's
-`folder-remote-smb` / `folder-remote-nfs` when it has one.
+link badge also accepts the legacy `symbolic-link` emblem. The Git and Borg badges stay the app's own. A Samba or NFS
+share configured on this machine wears the theme's `folder-remote-smb` / `folder-remote-nfs` when it has one.
 
 `app_icon_mode=custom|file_icon|default` (Options -> Appearance -> App icon, directly under File icons) selects
 the window and launcher icon. `app_icon` (empty by default) remembers the absolute `.svg`/`.png` path typed in that
