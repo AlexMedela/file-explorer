@@ -228,6 +228,20 @@ static int share_folder_icon(void) {
     return -1;
 }
 
+// A shared folder's icon: for a Samba / NFS share configured here, the theme's folder-remote-smb / folder-remote-nfs
+// first (Samba when it's both), then the generic share_folder_icon(). False when the theme has none (the caller
+// draws the plain folder, and the share badge goes on it).
+static int share_kind_extra(const char *path) {
+    unsigned kind = local_share_kind(g_local_shares, path);
+    return kind & LOCAL_SHARE_SMB ? EXTRA_FOLDER_REMOTE_SMB : kind & LOCAL_SHARE_NFS ? EXTRA_FOLDER_REMOTE_NFS : -1;
+}
+static bool draw_share_folder_icon(f32 x, f32 y, f32 s, const char *path, bool hidden) {
+    int id = extra_icon(share_kind_extra(path));
+    if (id >= 0 && icon_has_art(id) && draw_icon_id(x, y, s, id, hidden)) return true; // (System: none drawn until the desktop's arrive)
+    id = share_folder_icon();
+    return id >= 0 && draw_icon_id(x, y, s, id, hidden);
+}
+
 static int repo_folder_icon(const GitSub *g); // below
 // The badges a row carries, in the order they stack: a shared folder, a symlink, a repository. Returns how many.
 // A Borg repository is not a Git one: it keeps its own mark, not the Git logo. A shared folder that already wears
@@ -344,10 +358,7 @@ static bool draw_dir_entry_icon(Pane *p, const Entry *e, f32 x, f32 y, f32 s, bo
     path_join(path, sizeof path, p->path, e->name);
     bool sh = folder_is_share(path);
     if (share) *share = sh;
-    if (sh) {
-        int id = share_folder_icon();
-        if (id >= 0 && draw_icon_id(x, y, s, id, hidden)) { if (share_icon) *share_icon = true; return true; }
-    }
+    if (sh && draw_share_folder_icon(x, y, s, path, hidden)) { if (share_icon) *share_icon = true; return true; }
     draw_dir_icon(x, y, s, rel_base(e->name), hidden);
     return true;
 }
@@ -465,8 +476,7 @@ static bool draw_tab_folder(f32 x, f32 y, f32 s, Pane *p) {
     icon_shown_reset();
     bool share_icon = false, repo_icon = draw_repo_folder(x, y, s, g, path_basename(p->path), false);
     if (!repo_icon) {
-        int id = share ? share_folder_icon() : -1;
-        if (id >= 0 && draw_icon_id(x, y, s, id, false)) share_icon = true;
+        if (share && draw_share_folder_icon(x, y, s, p->path, false)) share_icon = true;
         else draw_path_icon(x, y, s, p->path);
     }
     int b[3], n = entry_badges(true, false, g, p->path, share, share_icon, repo_icon, b);
