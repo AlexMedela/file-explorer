@@ -2329,6 +2329,13 @@ static int run_selftest_m7(void) {
             ST_CHECK(art && art[(8 * 16 + 8) * 4] == 0x12 && art[(8 * 16 + 8) * 4 + 1] == 0x34 && art[(8 * 16 + 8) * 4 + 2] == 0x56);
             free(art);
             ST_CHECK(link_badge_from_desktop(16)); // the badge must be drawn in that artwork's own colours
+            u32 saved_link = A.badge_color[BADGE_LINK], saved_share = A.badge_color[BADGE_SHARE];
+            A.badge_color[BADGE_LINK] = 0x013FC1C9;
+            A.badge_color[BADGE_SHARE] = 0x018E939E;
+            ST_CHECK(!badge_use_ink(BADGE_LINK, 16)); // a picked colour must not flatten the desktop emblem
+            ST_CHECK(badge_use_ink(BADGE_SHARE, 16)); // other badges still follow their picked colour
+            A.badge_color[BADGE_LINK] = saved_link;
+            A.badge_color[BADGE_SHARE] = saved_share;
         }
         { // a custom emblem still wins over the desktop theme's artwork
             char idir[PATH_MAX], ipath[PATH_MAX], cdir[PATH_MAX];
