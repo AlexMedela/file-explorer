@@ -146,7 +146,7 @@ static u32 badge_color(int badge) { return A.badge_color[badge] ? A.badge_color[
 
 // A badge (BADGE_*) on the icon at (x, y), size px: at the lower right corner of the artwork just drawn there (icon
 // sets fill their square box differently: wide or squarer folders, padding below), so it sits on the folder's corner
-// with every set; slot 1 sits left of slot 0, slot 2 left of that, at least 7 px. Drawn in one colour (badge_color), with a thin ring of the background. The artwork is the custom icon theme's emblem (its own colours, unless one is picked) or the app's own.
+// with every set; slot 1 sits left of slot 0, slot 2 left of that, at least 7 px. Drawn in one colour (badge_color), with a thin ring of the background. The artwork is the custom icon theme's emblem, the desktop theme's link emblem (File icons = System), or the app's own; theme artwork keeps its own colours unless one is picked.
 static bool draw_badge(f32 x, f32 y, f32 size, int badge, int slot, bool hidden) {
     int id = badge_art_id(badge);
     f32 b = roundf(MAX(S(7), size * 0.32f));
@@ -159,6 +159,8 @@ static bool draw_badge(f32 x, f32 y, f32 size, int badge, int slot, bool hidden)
     f32 bx = roundf(right - b * (1 + slot)), by = roundf(bottom - b);
     CustomIconTheme *ct = icon_custom();
     bool ink = !(ct && ct->badge[badge]) || A.badge_color[badge];
+    // a desktop link emblem is artwork, not a tintable mark: keep its own colours unless the user picked one
+    if (badge == BADGE_LINK && link_badge_from_desktop(px) && !A.badge_color[badge]) ink = false;
     if (ink) { // one colour (the usual case): a mask in the atlas, drawn in the batch like text
         int gp = MAX(1, (int)b); // (rasterized at the drawn size, drawn 1:1: a scaled small stroke looks uneven)
         Glyph *g = icon_glyph_mask(id, gp);

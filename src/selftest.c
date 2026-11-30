@@ -2244,14 +2244,18 @@ static int run_selftest_m7(void) {
         mkdir_p(path, 0755);
         snprintf(path, sizeof path, "%s/data/icons/FETheme/scalable/places/user-home.svg", base);
         st_write_text(path, svg16);
-        // emblems: a symbolic share one (used for the share badge), the legacy symbolic-link fallback, and a
-        // full-colour link one that must stay unused (it is not a freedesktop emblem name)
+        // emblems: the share badge keeps only its symbolic name; the link badge takes the desktop theme's own
+        // artwork first (the full-colour emblem), then the symbolic and legacy names
         snprintf(path, sizeof path, "%s/data/icons/FETheme/scalable/places/emblem-shared-symbolic.svg", base);
         st_write_text(path, svg16);
+        snprintf(path, sizeof path, "%s/data/icons/FETheme/scalable/places/emblem-shared.svg", base);
+        st_write_text(path, "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"16\" height=\"16\"><rect width=\"16\" height=\"16\" fill=\"#0000ff\"/></svg>");
+        snprintf(path, sizeof path, "%s/data/icons/FETheme/scalable/places/emblem-symbolic-link.svg", base);
+        st_write_text(path, "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"16\" height=\"16\"><rect width=\"16\" height=\"16\" fill=\"#00ff80\"/></svg>");
+        snprintf(path, sizeof path, "%s/data/icons/FETheme/scalable/places/emblem-symbolic-link-symbolic.svg", base);
+        st_write_text(path, "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"16\" height=\"16\"><rect width=\"16\" height=\"16\" fill=\"#ff0000\"/></svg>");
         snprintf(path, sizeof path, "%s/data/icons/FETheme/scalable/places/symbolic-link.svg", base);
         st_write_text(path, "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"16\" height=\"16\"><rect width=\"16\" height=\"16\" fill=\"#654321\"/></svg>");
-        snprintf(path, sizeof path, "%s/data/icons/FETheme/scalable/places/emblem-symbolic-link.svg", base);
-        st_write_text(path, svg16);
         snprintf(path, sizeof path, "%s/data/icons/FEParent/48", base);
         mkdir_p(path, 0755);
         snprintf(path, sizeof path, "%s/data/icons/FEParent/index.theme", base);
@@ -2297,7 +2301,7 @@ static int run_selftest_m7(void) {
             if (si->id == bin) ST_CHECK(si->state == SYSI_NONE);
         }
         ST_CHECK(big_icon_tex(doc, 96) != NULL);
-        { // the badges: the share one from the theme's symbolic emblem, the link one from the legacy fallback
+        { // the badges: the share one from the theme's symbolic emblem, the link one from the theme's own artwork
             int sh = badge_art_id(BADGE_SHARE), ln = badge_art_id(BADGE_LINK), gi = badge_art_id(BADGE_GIT);
             Glyph *m = icon_glyph_mask(sh, 16); // the app's mark while the desktop's is looked up: its corner is empty
             ST_CHECK(m && g_atlas[((size_t)(m->y + 1) * ATLAS_SIZE + m->x + 1) * 4 + 3] == 0);
@@ -2306,7 +2310,7 @@ static int run_selftest_m7(void) {
             m = icon_glyph_mask(sh, 16); // ... then the desktop's (a full square), still white: tinted when drawn
             const u8 *px = m ? &g_atlas[((size_t)(m->y + 1) * ATLAS_SIZE + m->x + 1) * 4] : NULL;
             ST_CHECK(px && px[3] == 255 && px[0] == 255 && px[2] == 255);
-            m = icon_glyph_mask(ln, 16); // the desktop's legacy emblem, copied over the app's mark as a white mask
+            m = icon_glyph_mask(ln, 16); // the desktop's emblem, copied over the app's mark as a white mask
             px = m ? &g_atlas[((size_t)(m->y + 1) * ATLAS_SIZE + m->x + 1) * 4] : NULL;
             ST_CHECK(px && px[3] == 255 && px[0] == 255 && px[1] == 255 && px[2] == 255);
             bool share_ready = false, link_ready = false, git_asked = false;
@@ -2316,6 +2320,48 @@ static int run_selftest_m7(void) {
                 if (g_sysicons[i].id == gi) git_asked = g_sysicons[i].state == SYSI_READY; // (no names: none)
             }
             ST_CHECK(share_ready && link_ready && !git_asked);
+            // the link badge keeps the desktop emblem's own colours: the full-colour emblem wins over the
+            // symbolic and legacy names, while the share badge stays on its one-colour symbolic artwork
+            u8 *art = icon_raster(ln, 16, 16);
+            ST_CHECK(art && art[(8 * 16 + 8) * 4] == 0x00 && art[(8 * 16 + 8) * 4 + 1] == 0xff && art[(8 * 16 + 8) * 4 + 2] == 0x80);
+            free(art);
+            art = icon_raster(sh, 16, 16);
+            ST_CHECK(art && art[(8 * 16 + 8) * 4] == 0x12 && art[(8 * 16 + 8) * 4 + 1] == 0x34 && art[(8 * 16 + 8) * 4 + 2] == 0x56);
+            free(art);
+            ST_CHECK(link_badge_from_desktop(16)); // the badge must be drawn in that artwork's own colours
+        }
+        { // a custom emblem still wins over the desktop theme's artwork
+            char idir[PATH_MAX], ipath[PATH_MAX], cdir[PATH_MAX];
+            icon_themes_dir(idir, sizeof idir);
+            snprintf(cdir, sizeof cdir, "%s/LinkCustom", idir);
+            mkdir_p(cdir, 0700);
+            snprintf(ipath, sizeof ipath, "%s/emblem-symbolic-link.svg", cdir);
+            st_write_text(ipath, "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"16\" height=\"16\"><rect width=\"16\" height=\"16\" fill=\"#0000ff\"/></svg>");
+            icon_themes_reload();
+            int ct = icon_theme_find("LinkCustom");
+            ST_CHECK(ct >= ICON_THEMES);
+            opt_choice_set(OPT_ICON_THEME, ct);
+            int ln = badge_art_id(BADGE_LINK);
+            ST_CHECK(!link_badge_from_desktop(16) && badge_icon(BADGE_LINK) == ln);
+            u8 *art = icon_raster(ln, 16, 16);
+            ST_CHECK(art && art[(8 * 16 + 8) * 4] == 0x00 && art[(8 * 16 + 8) * 4 + 2] == 0xff);
+            free(art);
+            snprintf(ipath, sizeof ipath, "rm -rf '%s'", cdir);
+            if (system(ipath)) {}
+            icon_themes_reload();
+            opt_choice_set(OPT_ICON_THEME, sys);
+        }
+        { // a theme with only the symbolic name (Reversal-dark) still supplies own-colour link artwork
+            snprintf(path, sizeof path, "%s/data/icons/FETheme/scalable/places/emblem-symbolic-link.svg", base);
+            unlink(path);
+            sysi_reset();
+            int ln = badge_art_id(BADGE_LINK);
+            ST_CHECK(!sysi_pixels(ln, 16)); // starts the lookup
+            ST_CHECK(st_wait_cond(c_sysi_settled, 5000));
+            u8 *art = icon_raster(ln, 16, 16);
+            ST_CHECK(art && art[(8 * 16 + 8) * 4] == 0xff && art[(8 * 16 + 8) * 4 + 1] == 0x00 && art[(8 * 16 + 8) * 4 + 2] == 0x00);
+            free(art);
+            ST_CHECK(link_badge_from_desktop(16));
         }
         d = xcalloc(1, sizeof *d);
         *d = (DesktopLook){.icons = "FEBad"}; // another desktop theme: asked again

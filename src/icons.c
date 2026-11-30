@@ -486,6 +486,14 @@ static NSVGimage *icon_image(int id) {
 
 #include "system_icons.c"
 
+// The link badge's pixels came from the desktop icon theme: draw that emblem's own artwork instead of tinting its
+// alpha mask (a full-colour emblem becomes a plain disc when flattened). A custom theme's emblem wins, and any other
+// File icons set keeps its own or the app's mark.
+static bool link_badge_from_desktop(int px) {
+    CustomIconTheme *c = icon_custom();
+    return icon_system_selected() && !(c && c->badge[BADGE_LINK]) && sysi_pixels(badge_art_id(BADGE_LINK), px) != NULL;
+}
+
 // Preserve icon hue and internal shading while improving pale artwork on light navigation surfaces. Raw icon pixels
 // and caches stay theme-independent: the tint is applied only at draw time, from the surface being drawn over.
 // Only grey pixels count as light: white / light-grey artwork vanishes on a light surface, but coloured artwork (a
