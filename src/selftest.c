@@ -1,6 +1,8 @@
 // selftest.c - headless self-tests (--selftest, --selftest-ops, --selftest-m4 ... m11): drive the real input
 // handlers and frames in sandboxed /tmp folders with private config dirs (included from app.c)
 
+#include <sys/time.h>
+
 // --- self-test: drives real input handlers + frames (run under ASan) ------
 
 static int st_fail;
@@ -9109,6 +9111,37 @@ static int run_selftest_git(void) {
         ST_CHECK(!git_sub_probe(&j, 0, NULL, 0, time(NULL), &g));
         ST_CHECK(!norepo_has(norepo_key(GIT_BASE "/subs/fresh", mt)));
     }
+    { // --- a mount change clears that cache too, even when the mount keeps the folder's time (and is a local mount)
+        const char *ma = GIT_BASE "/mounts-a", *mb = GIT_BASE "/mounts-b";
+        st_write_text(ma, "tmpfs /tmp tmpfs rw 0 0\n"); // same remote list in both: only a local mount changes
+        st_write_text(mb, "tmpfs /tmp tmpfs rw 0 0\ntmpfs /var/tmp tmpfs rw 0 0\n");
+        setenv("FE_MOUNTS", ma, 1);
+        remote_mounts_load();
+        const char *dir = GIT_BASE "/subs/mounted";
+        mkdir_p(dir, 0755);
+        struct timespec old[2] = {{time(NULL) - 3600, 0}, {time(NULL) - 3600, 0}};
+        utimensat(AT_FDCWD, dir, old, 0);
+        struct stat st;
+        stat(dir, &st);
+        i64 mt = st.st_mtime;
+        char *nm = (char *)"mounted";
+        GitSubsJob j = {.git = true, .n = 1, .names = &nm, .mtimes = &mt};
+        snprintf(j.path, sizeof j.path, GIT_BASE "/subs");
+        GitSub g;
+        ST_CHECK(!git_sub_probe(&j, 0, NULL, 0, time(NULL), &g));
+        ST_CHECK(norepo_has(norepo_key(dir, mt)));
+        mkdir_p(GIT_BASE "/subs/mounted/.git", 0755);
+        st_write_text(GIT_BASE "/subs/mounted/.git/HEAD", "ref: refs/heads/main\n");
+        utimensat(AT_FDCWD, dir, old, 0); // a mount over the folder leaves its old time in place
+        stat(dir, &st);
+        ST_CHECK(st.st_mtime == mt);
+        setenv("FE_MOUNTS", mb, 1);
+        remote_mounts_load();
+        ST_CHECK(!norepo_has(norepo_key(dir, mt))); // the mount change forgets the old answer
+        ST_CHECK(git_sub_probe(&j, 0, NULL, 0, time(NULL), &g) && !strcmp(g.branch, "main"));
+        unsetenv("FE_MOUNTS");
+        remote_mounts_load();
+    }
     // --- parser: states, folders get the strongest state inside, ignored folders don't spread, counts
     GitResult *g = git_parse(g_st_git_out, sizeof g_st_git_out - 1);
     ST_CHECK(g->repo && !strcmp(g->branch, "main") && !g->detached && !strcmp(g->upstream, "origin/main") && g->ahead == 2 && g->behind == 1);
@@ -11376,6 +11409,45 @@ static int run_selftest_borg(void) {
     ST_CHECK(g && g->borg == BORG_V1 && (g = st_borg_sub(p, "repo2")) && g->borg == BORG_V2);
     ST_CHECK(!st_borg_sub(p, "fake") && !st_borg_sub(p, "plain") && !pane_borg_repo(p) && !p->ly.has_snapbar);
     { GitSub self; ST_CHECK(!pane_self_sub(p, &self)); } // /home itself: a plain folder (its tab too)
+    { // a borgfs mount that appears after /home was listed: its row still wears the tag after going in and back
+        const char *child = BORG_BASE "/home/borgfs-child";
+        mkdir_p(child, 0755);
+        struct timeval old[2] = {{time(NULL) - 3600, 0}, {time(NULL) - 3600, 0}};
+        utimes(child, old); // so the no-repo cache is used on the first listing too
+        setenv("FE_GIT", "/bin/false", 1); // selftests need a stand-in even where there is no .git
+        A.git_status = true;
+        pane_navigate(p, BORG_BASE "/home", true);
+        st_borg_settle();
+        ST_CHECK(!st_borg_sub(p, "borgfs-child"));
+        char mf2[PATH_MAX];
+        snprintf(mf2, sizeof mf2, "%s/mounts-cycle", BORG_BASE);
+        FILE *f = fopen(mf2, "w");
+        ST_CHECK(f != NULL);
+        if (f) {
+            fprintf(f, "borgfs %s fuse ro 0 0\n", child);
+            fclose(f);
+        }
+        setenv("FE_MOUNTS", mf2, 1);
+        remote_mounts_load();
+        st_borg_settle(); // a mount change refreshes the cached repository scans too
+        ST_CHECK(borgfs_mount_at(child));
+        { const GitSub *g = st_borg_sub(p, "borgfs-child"); ST_CHECK(g && g->borg == BORG_V1 && g->mounted); }
+        pane_navigate(p, child, true);
+        st_borg_settle();
+        ST_CHECK(pane_borg_repo_mounted(p));
+        pane_navigate(p, BORG_BASE "/home", true);
+        st_borg_settle();
+        const GitSub *g = st_borg_sub(p, "borgfs-child");
+        ST_CHECK(g && g->borg == BORG_V1 && g->mounted);
+        unsetenv("FE_MOUNTS");
+        remote_mounts_load();
+        st_borg_settle();
+        ST_CHECK(!st_borg_sub(p, "borgfs-child")); // and the tag goes when the mount goes
+        unsetenv("FE_GIT");
+        A.git_status = false;
+        pane_navigate(p, BORG_BASE "/home", true);
+        st_borg_settle();
+    }
     st_shot("borg-pills");
     int pview = p->view;
     p->view = VIEW_GRID;
