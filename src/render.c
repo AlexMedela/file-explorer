@@ -156,13 +156,14 @@ static bool badge_use_ink(int badge, int px) {
 // A badge (BADGE_*) on the icon at (x, y), size px: at the lower right corner of the artwork just drawn there (icon
 // sets fill their square box differently: wide or squarer folders, padding below), so it sits on the folder's corner
 // with every set; slot 1 sits left of slot 0, slot 2 left of that, at least 7 px. Drawn in one colour (badge_color),
-// with a thin ring of the background. The artwork is the custom icon theme's emblem, the desktop theme's link emblem
-// (File icons = System), or the app's own. A picked colour tints custom emblems and app marks; the desktop link emblem
-// keeps its own colours.
+// with a thin ring of the background unless the artwork is the app's own mark. The artwork is the custom icon theme's
+// emblem, the desktop theme's link emblem (File icons = System), or the app's own. A picked colour tints custom emblems
+// and app marks; the desktop link emblem keeps its own colours.
 static bool draw_badge(f32 x, f32 y, f32 size, int badge, int slot, bool hidden) {
     int id = badge_art_id(badge);
     f32 b = roundf(MAX(S(7), size * 0.32f));
     int px = MAX(8, (int)b);
+    bool ring = !badge_is_bundled(badge, px);
     f32 right = x + size, bottom = y + size * BADGE_BOTTOM;
     if (g_icon_shown.id >= 0 && g_icon_shown.px == (int)roundf(size)) { // a little past the artwork's corner, in the box
         right = MIN(x + size, x + size * g_icon_shown.ink.r + b * BADGE_OVER);
@@ -180,9 +181,11 @@ static bool draw_badge(f32 x, f32 y, f32 size, int badge, int slot, bool hidden)
             c.a *= a;
             // a thin ring of the background round the shape (its four sides: a full one swallows a small mark), so the
             // mark reads on any folder colour
-            f32 o = MAX(1.f, roundf(S(1)));
-            static const int ring[4][2] = {{-1, 0}, {1, 0}, {0, -1}, {0, 1}};
-            for (int k = 0; k < 4; k++) draw_glyph_scale_xy(g, bx + ring[k][0] * o, by + ring[k][1] * o, sc, sc, r);
+            if (ring) {
+                f32 o = MAX(1.f, roundf(S(1)));
+                static const int ring_off[4][2] = {{-1, 0}, {1, 0}, {0, -1}, {0, 1}};
+                for (int k = 0; k < 4; k++) draw_glyph_scale_xy(g, bx + ring_off[k][0] * o, by + ring_off[k][1] * o, sc, sc, r);
+            }
             draw_glyph_scale_xy(g, bx, by, sc, sc, c);
             return true;
         }
@@ -198,9 +201,11 @@ static bool draw_badge(f32 x, f32 y, f32 size, int badge, int slot, bool hidden)
         // mark reads on any folder colour
         Color r = C(g_icon_surface_bg ? g_icon_surface_bg : COL_BG), c = C(badge_color(badge));
         SDL_SetTextureColorMod(t, (u8)(255 * r.r), (u8)(255 * r.g), (u8)(255 * r.b));
-        f32 o = MAX(1.f, roundf(S(1)));
-        static const int ring[4][2] = {{-1, 0}, {1, 0}, {0, -1}, {0, 1}};
-        for (int k = 0; k < 4; k++) SDL_RenderTexture(A.ren, t, NULL, &(SDL_FRect){bx + ring[k][0] * o, by + ring[k][1] * o, b, b});
+        if (ring) {
+            f32 o = MAX(1.f, roundf(S(1)));
+            static const int ring_off[4][2] = {{-1, 0}, {1, 0}, {0, -1}, {0, 1}};
+            for (int k = 0; k < 4; k++) SDL_RenderTexture(A.ren, t, NULL, &(SDL_FRect){bx + ring_off[k][0] * o, by + ring_off[k][1] * o, b, b});
+        }
         SDL_SetTextureColorMod(t, (u8)(255 * c.r), (u8)(255 * c.g), (u8)(255 * c.b));
     } else {
         f32 tint = icon_texture_tint(t);
