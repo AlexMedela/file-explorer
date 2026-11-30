@@ -140,6 +140,15 @@ static bool draw_icon_id(f32 x, f32 y, f32 s, int id, bool hidden) {
 // The colour a badge is drawn in (Options > Badges): the one picked, else the default grey.
 static u32 badge_color(int badge) { return A.badge_color[badge] ? A.badge_color[badge] & 0xFFFFFF : COL_TEXT_DIM; }
 
+// Whether a badge is drawn as a one-colour mark. A custom emblem or a picked badge colour normally tints it; a
+// desktop link emblem is the exception: it is full-colour artwork, so even a picked colour must not flatten it.
+static bool badge_use_ink(int badge, int px) {
+    CustomIconTheme *ct = icon_custom();
+    bool ink = !(ct && ct->badge[badge]) || A.badge_color[badge];
+    if (badge == BADGE_LINK && link_badge_from_desktop(px)) ink = false;
+    return ink;
+}
+
 #define BADGE_BOTTOM 0.9f // where a badge's bottom sits, of the icon's size, when the artwork's edges aren't known (a
                           // vector fallback): on the folder's lower edge, not the box's
 #define BADGE_OVER 0.2f   // how far a badge reaches past the artwork's corner, of the badge's size
@@ -157,10 +166,7 @@ static bool draw_badge(f32 x, f32 y, f32 size, int badge, int slot, bool hidden)
         bottom = MIN(y + size, y + size * g_icon_shown.ink.b + b * BADGE_OVER);
     }
     f32 bx = roundf(right - b * (1 + slot)), by = roundf(bottom - b);
-    CustomIconTheme *ct = icon_custom();
-    bool ink = !(ct && ct->badge[badge]) || A.badge_color[badge];
-    // a desktop link emblem is artwork, not a tintable mark: keep its own colours unless the user picked one
-    if (badge == BADGE_LINK && link_badge_from_desktop(px) && !A.badge_color[badge]) ink = false;
+    bool ink = badge_use_ink(badge, px); // a desktop link emblem keeps its own artwork even with a picked colour
     if (ink) { // one colour (the usual case): a mask in the atlas, drawn in the batch like text
         int gp = MAX(1, (int)b); // (rasterized at the drawn size, drawn 1:1: a scaled small stroke looks uneven)
         Glyph *g = icon_glyph_mask(id, gp);
