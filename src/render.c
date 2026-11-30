@@ -1836,11 +1836,15 @@ static void draw_repo_pill(const GitSub *g, f32 x, f32 y, f32 h, f32 maxw, bool 
     // a solid border: the repository's colour (the grey chip: the dim text's)
     draw_rrect_outline(x, py, pw, ph, ph * 0.5f, MAX(1.f, roundf(S(1))), bright ? CA(COL_SEL_TEXT, 0.6f) : rc ? C(rc & 0xFFFFFF) : CA(COL_TEXT_DIM, 0.7f));
     Color ic = bright ? C(COL_SEL_DIM) : rc ? C(rc & 0xFFFFFF) : C(COL_TEXT_DIM);
+    bool alone = A.repo_tag == REPO_TAG_ICON; // the mark alone: centred in the pill
     if (g->borg) {
         f32 is = roundf(S(12));
-        draw_ui_icon(UI_ROTATE_CCW_CLOCK, x + S(7), roundf(py + (ph - is) * 0.5f), is, ic);
-    } else draw_branch_icon_px(x + S(7), py + ph * 0.5f, (int)roundf(S(11)), ic); // (the text's height, as Borg's clock)
-    if (A.repo_tag == REPO_TAG_ICON) return; // the mark alone
+        draw_ui_icon(UI_ROTATE_CCW_CLOCK, alone ? roundf(x + (pw - is) * 0.5f) : x + S(7), roundf(py + (ph - is) * 0.5f), is, ic);
+    } else { // (the text's height, as Borg's clock); the glyph itself is narrower than its square
+        int px = (int)roundf(S(11));
+        draw_branch_icon_px(alone ? x + (pw - (f32)px * 577.f / 677.f) * 0.5f : x + S(7), py + ph * 0.5f, px, ic);
+    }
+    if (alone) return;
     f32 tx = x + S(23);
     draw_text_fit(fs, tx, text_y(fs, py, ph), x + pw - S(8) - tx, b, (int)strlen(b), bright ? C(COL_SEL_TEXT) : rc ? C(COL_TEXT) : C(COL_TEXT2), 0);
     f32 rx = x + pw + S(8);
