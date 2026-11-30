@@ -2389,7 +2389,7 @@ static int run_selftest_m7(void) {
             if (si->id == bin) ST_CHECK(si->state == SYSI_NONE);
         }
         ST_CHECK(big_icon_tex(doc, 96) != NULL);
-        { // the badges: the share one from the theme's symbolic emblem, the link one from the theme's own artwork
+        { // the badges: the share one from the theme's full-colour emblem, the link one from the theme's own artwork
             int sh = badge_art_id(BADGE_SHARE), ln = badge_art_id(BADGE_LINK), gi = badge_art_id(BADGE_GIT);
             int bo = badge_art_id(BADGE_BORG);
             Glyph *m = icon_glyph_mask(sh, 16); // the app's mark while the desktop's is looked up: its corner is empty
