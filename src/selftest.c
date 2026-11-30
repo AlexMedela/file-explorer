@@ -381,6 +381,40 @@ static bool st_brand_icon_green(void) {
     return green;
 }
 
+// Pixels of an exact RGB colour inside a rectangle of a renderer snapshot.
+static int st_count_rgb(SDL_Surface *s, int x0, int y0, int x1, int y1, u8 r, u8 g, u8 b) {
+    SDL_Surface *c = s ? SDL_ConvertSurface(s, SDL_PIXELFORMAT_RGBA8888) : NULL;
+    if (!c) return 0;
+    int n = 0;
+    x0 = MAX(x0, 0), y0 = MAX(y0, 0), x1 = MIN(x1, c->w), y1 = MIN(y1, c->h);
+    for (int y = y0; y < y1; y++)
+        for (int x = x0; x < x1; x++) {
+            const u8 *p = (const u8 *)c->pixels + (size_t)y * c->pitch + (size_t)x * 4;
+            u8 rr, gg, bb, aa;
+            SDL_GetRGBA(*(const u32 *)p, SDL_GetPixelFormatDetails(c->format), SDL_GetSurfacePalette(c), &rr, &gg, &bb, &aa);
+            if (rr == r && gg == g && bb == b) n++;
+        }
+    SDL_DestroySurface(c);
+    return n;
+}
+
+// The ring marker is drawn antialiased around a small emblem, so count visibly green pixels rather than exact green.
+static int st_count_green(SDL_Surface *s, int x0, int y0, int x1, int y1) {
+    SDL_Surface *c = s ? SDL_ConvertSurface(s, SDL_PIXELFORMAT_RGBA8888) : NULL;
+    if (!c) return 0;
+    int n = 0;
+    x0 = MAX(x0, 0), y0 = MAX(y0, 0), x1 = MIN(x1, c->w), y1 = MIN(y1, c->h);
+    for (int y = y0; y < y1; y++)
+        for (int x = x0; x < x1; x++) {
+            const u8 *p = (const u8 *)c->pixels + (size_t)y * c->pitch + (size_t)x * 4;
+            u8 r, g, b, a;
+            SDL_GetRGBA(*(const u32 *)p, SDL_GetPixelFormatDetails(c->format), SDL_GetSurfacePalette(c), &r, &g, &b, &a);
+            if (r < 96 && g > 140 && b < 96) n++;
+        }
+    SDL_DestroySurface(c);
+    return n;
+}
+
 static void st_shot(const char *name) {
     const char *dir = getenv("FE_SHOTS");
     if (!dir) return;
@@ -2214,6 +2248,50 @@ static int run_selftest_m7(void) {
         ST_CHECK(icon_src(badge_art_id(BADGE_SHARE)) && strstr(icon_src(badge_art_id(BADGE_SHARE)), "stroke-width=\"3\"")); // drawn a little bolder
         ST_CHECK(trash_icon(true) == icon_find("trash-full") && trash_icon(false) == icon_find("trash")); // built in: both bins
         for (int b = 0; b < BADGE_COUNT; b++) ST_CHECK(badge_is_bundled(b, 16));
+    }
+    { // built-in marks have no background ring; a tinted custom emblem keeps it
+        u32 saved = A.badge_color[BADGE_LINK], saved_bg = g_icon_surface_bg;
+        A.badge_color[BADGE_LINK] = 0xFF4020u;
+        g_icon_surface_bg = 0x00FF00u;
+        SDL_SetRenderDrawColor(A.ren, 0x20, 0x10, 0x30, 0xFF);
+        SDL_RenderClear(A.ren);
+        icon_shown_reset();
+        ST_CHECK(draw_badge(100, 100, 48, BADGE_LINK, 0, false));
+        draw_flush();
+        SDL_Surface *shot = SDL_RenderReadPixels(A.ren, NULL);
+        ST_CHECK(shot != NULL);
+        if (shot) {
+            ST_CHECK(st_count_green(shot, 96, 96, 152, 148) == 0);
+            ST_CHECK(st_count_rgb(shot, 96, 96, 152, 148, 0xFF, 0x40, 0x20) > 0);
+            SDL_DestroySurface(shot);
+        }
+        char dir[PATH_MAX], path[PATH_MAX + 64];
+        icon_themes_dir(dir, sizeof dir);
+        snprintf(path, sizeof path, "%s/OutlineIcons", dir);
+        mkdir_p(path, 0700);
+        snprintf(path, sizeof path, "%s/OutlineIcons/emblem-symbolic-link.svg", dir);
+        st_write_text(path, "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"16\" height=\"16\"><rect width=\"16\" height=\"16\" fill=\"#FFFFFF\"/></svg>");
+        icon_themes_reload();
+        int ct = icon_theme_find("OutlineIcons");
+        ST_CHECK(ct >= ICON_THEMES);
+        opt_choice_set(OPT_ICON_THEME, ct);
+        SDL_SetRenderDrawColor(A.ren, 0x20, 0x10, 0x30, 0xFF);
+        SDL_RenderClear(A.ren);
+        icon_shown_reset();
+        ST_CHECK(draw_badge(100, 100, 48, BADGE_LINK, 0, false));
+        draw_flush();
+        shot = SDL_RenderReadPixels(A.ren, NULL);
+        ST_CHECK(shot != NULL);
+        if (shot) {
+            ST_CHECK(st_count_green(shot, 96, 96, 152, 148) > 0);
+            SDL_DestroySurface(shot);
+        }
+        opt_choice_set(OPT_ICON_THEME, 0);
+        snprintf(path, sizeof path, "rm -rf '%s/OutlineIcons'", dir);
+        if (system(path)) {}
+        icon_themes_reload();
+        A.badge_color[BADGE_LINK] = saved;
+        g_icon_surface_bg = saved_bg;
     }
     { // File icons "System": the desktop's icon theme, looked up and drawn on a worker, over the bundled icon meanwhile
         const char *base = "/tmp/fe-m7-sysicons";
