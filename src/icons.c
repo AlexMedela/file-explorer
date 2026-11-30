@@ -490,8 +490,7 @@ static NSVGimage *icon_image(int id) {
 // alpha mask (a full-colour emblem becomes a plain disc when flattened). A custom theme's emblem wins, and any other
 // File icons set keeps its own or the app's mark.
 static bool link_badge_from_desktop(int px) {
-    CustomIconTheme *c = icon_custom();
-    return icon_system_selected() && !(c && c->badge[BADGE_LINK]) && sysi_pixels(badge_art_id(BADGE_LINK), px) != NULL;
+    return icon_system_selected() && sysi_pixels(badge_art_id(BADGE_LINK), px) != NULL;
 }
 
 // Preserve icon hue and internal shading while improving pale artwork on light navigation surfaces. Raw icon pixels
@@ -821,19 +820,20 @@ static int g_nbig;
 static u64 g_big_clock;
 
 // ink: the artwork's shape only (every pixel white, its alpha kept), to be drawn in one colour (the badges).
-static SDL_Texture *big_icon_tex_ex(int id, int px, bool ink) {
+// track: this is the file / folder artwork under badges; a badge's own texture must not replace its ink box.
+static SDL_Texture *big_icon_tex_ex(int id, int px, bool ink, bool track) {
     if (id < 0 || id >= icon_id_limit() || px <= 0 || px > 512) return NULL;
     g_big_clock++;
     for (int i = 0; i < g_nbig; i++)
         if (g_big_icons[i].id == id && g_big_icons[i].px == px && g_big_icons[i].ink == ink) {
             g_big_icons[i].used = g_big_clock;
-            if (!ink) icon_shown_set(id, px, g_big_icons[i].box);
+            if (track && !ink) icon_shown_set(id, px, g_big_icons[i].box);
             return g_big_icons[i].tex;
         }
     u8 *buf = icon_raster(id, px, px);
     if (!buf) return NULL;
     IconInk box = icon_ink_of(buf, px);
-    if (!ink) icon_shown_set(id, px, box);
+    if (track && !ink) icon_shown_set(id, px, box);
     if (ink)
         for (int i = 0; i < px * px; i++) buf[i * 4] = buf[i * 4 + 1] = buf[i * 4 + 2] = 255;
     SDL_Texture *tex = SDL_CreateTexture(g_ren, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_STATIC, px, px);
@@ -857,7 +857,7 @@ static SDL_Texture *big_icon_tex_ex(int id, int px, bool ink) {
     g_big_icons[k] = (BigIcon){id, px, tex, g_big_clock, lightness, ink, box};
     return tex;
 }
-static SDL_Texture *big_icon_tex(int id, int px) { return big_icon_tex_ex(id, px, false); }
+static SDL_Texture *big_icon_tex(int id, int px) { return big_icon_tex_ex(id, px, false, true); }
 
 static f32 icon_texture_tint(SDL_Texture *tex) {
     if (!g_icon_surface_bg) return 1.f;
@@ -1159,8 +1159,9 @@ static void icon_themes_readme(const char *dir) {
         "  (also tried: emblem-mounted, emblem-synchronizing, emblem-shared,\n"
         "   emblem-backup, emblem-history)\n"
         "  If an emblem is not provided by the custom theme, the app uses its\n"
-        "  built-in badge. (With File icons > System, the link and share badges\n"
-        "  come from the desktop theme's symbolic emblems when it has them.)\n\n"
+        "  built-in badge. (With File icons > System, the link badge comes from\n"
+        "  the desktop theme's emblem when it has one, in its own colours; the\n"
+        "  share badge uses its symbolic emblem, tinted like the built-in marks.)\n\n"
         "Borg repository folders\n"
         "-----------------------\n"
         "  folder-backup.svg          Folder icon for Borg/BorgBase/borgfs repositories\n"

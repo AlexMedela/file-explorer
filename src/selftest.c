@@ -2337,6 +2337,23 @@ static int run_selftest_m7(void) {
             A.badge_color[BADGE_LINK] = saved_link;
             A.badge_color[BADGE_SHARE] = saved_share;
         }
+        { // drawing a full-colour badge must not replace the folder's ink box for the next badge in the stack
+            int bp = MAX(8, (int)roundf(MAX(S(7), 48 * 0.32f)));
+            u32 saved = A.badge_color[BADGE_LINK];
+            A.badge_color[BADGE_LINK] = 0;
+            u8 *pre = icon_raster(badge_art_id(BADGE_LINK), bp, bp); // load the emblem at the size draw_badge uses
+            if (pre) free(pre);
+            ST_CHECK(st_wait_cond(c_sysi_settled, 5000));
+            pre = icon_raster(badge_art_id(BADGE_LINK), bp, bp);
+            ST_CHECK(pre && link_badge_from_desktop(bp));
+            if (pre) free(pre);
+            for (int i = 0; i < 2; i++) { // first uncached, then from the big-icon cache
+                icon_shown_set(fo, 48, (IconInk){.r = 0.42f, .b = 0.78f});
+                ST_CHECK(draw_badge(100, 100, 48, BADGE_LINK, 0, false));
+                ST_CHECK(g_icon_shown.id == fo && g_icon_shown.px == 48 && g_icon_shown.ink.r == 0.42f && g_icon_shown.ink.b == 0.78f);
+            }
+            A.badge_color[BADGE_LINK] = saved;
+        }
         { // a custom emblem still wins over the desktop theme's artwork
             char idir[PATH_MAX], ipath[PATH_MAX], cdir[PATH_MAX];
             icon_themes_dir(idir, sizeof idir);
