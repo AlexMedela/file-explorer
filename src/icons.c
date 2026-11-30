@@ -487,7 +487,8 @@ static NSVGimage *icon_image(int id) {
 #include "system_icons.c"
 
 // Whether badge BADGE_* has desktop-theme pixels at px. The badges only exist under File icons = System; the link
-// takes the desktop theme's own emblem first, the share badge its symbolic emblem, and the app's marks have no names.
+// takes the desktop theme's own emblem, the share badge its full-colour emblem then its symbolic one, and the app's
+// Git/Borg marks have no desktop names.
 static bool badge_from_desktop(int badge, int px) {
     return icon_system_selected() && sysi_pixels(badge_art_id(badge), px) != NULL;
 }
@@ -1173,7 +1174,8 @@ static void icon_themes_readme(const char *dir) {
         "  If an emblem is not provided by the custom theme, the app uses its\n"
         "  built-in badge. (With File icons > System, the link badge comes from\n"
         "  the desktop theme's emblem when it has one, in its own colours; the\n"
-        "  share badge uses its symbolic emblem, tinted like the built-in marks.)\n\n"
+        "  share badge takes emblem-shared before emblem-shared-symbolic, tinted\n"
+        "  like the built-in marks.)\n\n"
         "Borg repository folders\n"
         "-----------------------\n"
         "  folder-backup.svg          Folder icon for Borg/BorgBase/borgfs repositories\n"

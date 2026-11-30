@@ -366,7 +366,8 @@ static void sysi_job(void *arg) { // (worker)
 // The desktop's pixels for bundled icon id at px, NULL while they're on their way or if it has none (draw the
 // bundled one). The first ask starts the lookup.
 // The badges only while File icons > System is selected (with any other set they're that set's or the app's own).
-// The link tries the desktop theme's own emblem first (sysi_names); the share badge uses its symbolic emblem.
+// The link tries the desktop theme's own emblem first (sysi_names); the share badge takes emblem-shared before
+// emblem-shared-symbolic. Git and Borg have no desktop names.
 static const u8 *sysi_pixels(int id, int px) {
     bool badge = id >= ICON_BADGE_BASE && id < ICON_BADGE_BASE + BADGE_COUNT;
     if (badge && !icon_system_selected()) return NULL;
