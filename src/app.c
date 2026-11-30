@@ -10663,6 +10663,12 @@ static void git_remote_web(const char *url, char *disp, size_t dcap, char *web, 
 static void git_subs_done(void *arg) {
     GitSubsJob *j = arg;
     g_gsubs_busy--;
+    if (j->gen != atomic_load(&g_mounts_gen)) { // a mount change invalidated this result while it was in flight
+        for (int i = 0; i < j->nsubs; i++) free(j->subs[i].name);
+        free(j->subs);
+        free(j);
+        return;
+    }
     g_gsubs_gen++; // (the per-entry answers drawn from the old ones are stale)
     struct GitSubs *d = NULL, *lru = NULL;
     for (int i = 0; i < GIT_SUBDIRS && !d; i++) {
