@@ -1,9 +1,34 @@
 # Changelog
 
-## Unreleased
+## 0.14.0
 
 **New**
-- GNOME-style window buttons: round, in the corner and order your desktop's button layout says, and in your GTK theme's colours (Catppuccin and other themes that colour them, else Adwaita's look), like Nautilus and other GNOME apps. On by default on GNOME; Options > Appearance > Window button style switches between GNOME and Windows.
+- GNOME-style window buttons: round, in the corner and order your desktop's button layout says, and in your GTK theme's colours (Catppuccin and other themes that colour them, else Adwaita's look), like Nautilus and other GNOME apps. On by default on GNOME; Options > Appearance > Window button style switches between GNOME and Windows. Thanks to @zeropaulsy.
+
+- Title bar: two modes, System (the desktop's own title bar) and Default (Explorer's own, the same on every desktop); Default draws minimise / maximise / close with your desktop's artwork (KDE window decoration, icon theme, else Adwaita). Thanks to @juangiler.
+
+- Icon view: names without spaces (`ghidra_11.0.1_PUBLIC`, `steam-42700.log`) wrap onto the second line like in GNOME Files, broken after `-` and `_` or before the extension, and a name still too long is shortened in the middle so its end stays visible. Thanks to @zeropaulsy.
+
+- Options > Context menus hides entries you don't use from the file and folder right-click menu. Thanks to @ItsZariep.
+
+- Visit location (search results) and Follow link (symbolic links) in the right-click menu and on Ctrl+Shift+L: show the file selected in its own folder, or go to the link's target. Thanks to @ItsZariep.
+
+- Folder badges for shared, symbolically linked and Git / Borg repository folders, on the corner of the folder artwork; Options > Badges gives each kind its own colour (grey by default) and styles the repository tag (full, icon alone or hidden). Mounted BorgFS / BorgBase repositories open as folders. Thanks to @juangiler.
+
+- Samba and NFS shares use the icon theme's `folder-remote-smb` / `folder-remote-nfs`; with File icons > System, the badges take the desktop's own emblems.
+
+- When the Trash can't be used (turned off, read-only or full drive), the failed card offers Delete permanently…, after asking. Thanks to @ItsZariep.
+
+- Faster with big folders and many pictures: thumbnails read the shared thumbnail cache and decode JPEGs at reduced size with libjpeg-turbo when it's installed; repository detection, contents search, sorting by date groups, the disk usage map, drag and drop, Ctrl+P, folder sizes and text drawing do much less work, and settings, the trash, the sidebar and drive checks no longer read the disk on the UI thread.
+
+**Fixed**
+- The launcher icon comes back when switching from File Icon to Default. Thanks to @teraflop09-web and @juangiler.
+- A click on an open dialog's or menu's close button over the title bar closes it instead of starting a window move. Thanks to @juangiler.
+- The Connect to server dialog scrolls in a short window instead of being cut off, and its fields read Icon / Display / Name. Thanks to @juangiler.
+- Cloud (rclone) remotes stay under Cloud while connecting instead of moving to Network for a moment, and only a remote's own folder wears the shared icon. Thanks to @juangiler.
+- Options shows the desktop's accent next to "Desktop's accent colour", and the Blue preset stays blue with the System theme. Thanks to @juangiler.
+- Dropping onto any row of an expanded folder in the tree view drops into that folder.
+- The trash icon is no longer near-black on light themes, and the desktop's window-control icons are drawn as large as the built-in ones.
 
 ## 0.13.1
 
