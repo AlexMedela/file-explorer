@@ -47,6 +47,7 @@ static void settings_defaults(void) {
     A.title_bar = TITLEBAR_DEFAULT;
     A.round_corners = false;
     A.window_buttons = true;
+    A.wb_style = WBTN_AUTO;
     A.brand_logo = true;
     A.repo_tag = REPO_TAG_FULL;
     A.repo_icon = REPO_ICON_KEEP;
@@ -332,7 +333,12 @@ static void settings_load(void) {
         else if (!strcmp(k, "update_seen")) snprintf(A.upd_seen, sizeof A.upd_seen, "%s", v);
         else if (!strcmp(k, "title_bar")) A.title_bar = !strcmp(v, "system") ? TITLEBAR_SYSTEM : TITLEBAR_DEFAULT;
         else if (!strcmp(k, "round_corners")) A.round_corners = atoi(v);
-        else if (!strcmp(k, "window_buttons")) A.window_buttons = atoi(v);
+        else if (!strcmp(k, "window_buttons")) {
+            int s = !strcmp(v, "gnome") ? WBTN_GNOME : !strcmp(v, "windows") ? WBTN_WINDOWS : !strcmp(v, "auto") ? WBTN_AUTO : -1;
+            if (s >= 0) A.window_buttons = true, A.wb_style = s; // (a look, from builds before window_button_style)
+            else A.window_buttons = atoi(v);
+        }
+        else if (!strcmp(k, "window_button_style")) A.wb_style = !strcmp(v, "gnome") ? WBTN_GNOME : !strcmp(v, "windows") ? WBTN_WINDOWS : WBTN_AUTO;
         else if (!strcmp(k, "brand_logo")) A.brand_logo = atoi(v);
         else if (!strcmp(k, "repo_tag")) A.repo_tag = !strcmp(v, "icon") ? REPO_TAG_ICON : !strcmp(v, "hidden") ? REPO_TAG_HIDDEN : REPO_TAG_FULL;
         else if (!strcmp(k, "repo_icon")) A.repo_icon = !strcmp(v, "match") ? REPO_ICON_MATCH : REPO_ICON_KEEP;
@@ -639,6 +645,7 @@ static void settings_write(FILE *f) {
     fprintf(f, "title_bar=%s\n", A.title_bar == TITLEBAR_SYSTEM ? "system" : "default");
     fprintf(f, "round_corners=%d\n", A.round_corners);
     fprintf(f, "window_buttons=%d\n", A.window_buttons);
+    fprintf(f, "window_button_style=%s\n", A.wb_style == WBTN_GNOME ? "gnome" : A.wb_style == WBTN_WINDOWS ? "windows" : "auto");
     fprintf(f, "brand_logo=%d\n", A.brand_logo);
     fprintf(f, "repo_tag=%s\nrepo_icon=%s\n", A.repo_tag == REPO_TAG_ICON ? "icon" : A.repo_tag == REPO_TAG_HIDDEN ? "hidden" : "full",
             A.repo_icon == REPO_ICON_MATCH ? "match" : "keep");

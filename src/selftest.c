@@ -6254,6 +6254,125 @@ static int run_selftest_m9(void) {
         ST_CHECK(!A.csd && A.r_wctl.w == 0 && A.r_wstrip.w == 0);
     }
 
+    { // GNOME window buttons: placed by button-layout, coloured from the GTK theme's CSS (else the Adwaita look)
+        const char *css_path = M9_BASE "/gtk.css";
+        FILE *cf = fopen(css_path, "w");
+        ST_CHECK(cf != NULL);
+        if (cf) {
+            fputs("@define-color wb_red #f38ba8;\n/* windowcontrols > button.close > image { background-color: #000; } */\n"
+                  "@keyframes spin { to { -gtk-icon-transform: rotate(1turn); } }\n"
+                  "windowcontrols > button.minimize:not(.suggested-action), windowcontrols > button.close:not(.suggested-action) "
+                  "{ color: transparent; background: none; }\n"
+                  "windowcontrols > button.close:hover:not(.suggested-action), windowcontrols > button.minimize:hover { color: #24273a; }\n"
+                  "windowcontrols > button.minimize:not(.suggested-action) > image { background-color: #fab387; }\n"
+                  "windowcontrols > button.maximize > image { background-color: rgba(166, 227, 161, 1); }\n"
+                  "windowcontrols > button.close:not(.suggested-action):not(.destructive-action) > image { background-color: @wb_red; }\n"
+                  "windowcontrols > button.close:active > image { background-color: alpha(@wb_red, 0.5); }\n"
+                  "windowcontrols > button.close:backdrop > image { background-color: rgba(239, 241, 245, 0.3); }\n", cf);
+            fclose(cf);
+        }
+        setenv("FE_GTK_CSS", css_path, 1);
+        setenv("FE_BUTTON_LAYOUT", "close,minimize:appmenu,maximize", 1);
+        A.title_bar = TITLEBAR_DEFAULT;
+        A.wb_style = WBTN_GNOME;
+        titlebar_apply();
+        st_frames(1);
+        ST_CHECK(A.csd && A.wb_gnome && g_wb.themed);
+        #define ST_NEAR(c, hex) (fabsf((c).r - ((hex) >> 16 & 255) / 255.f) < 0.01f && fabsf((c).g - ((hex) >> 8 & 255) / 255.f) < 0.01f && fabsf((c).b - ((hex) & 255) / 255.f) < 0.01f)
+        ST_CHECK(ST_NEAR(g_wb.fill[WB_CLOSE][WS_NORMAL].c, 0xf38ba8) && ST_NEAR(g_wb.fill[WB_MIN][WS_NORMAL].c, 0xfab387));
+        ST_CHECK(ST_NEAR(g_wb.fill[WB_MAX][WS_NORMAL].c, 0xa6e3a1) && ST_NEAR(g_wb.fill[WB_MAX][WS_HOVER].c, 0xa6e3a1));
+        ST_CHECK(fabsf(g_wb.fill[WB_CLOSE][WS_ACTIVE].c.a - 0.5f) < 0.01f && fabsf(g_wb.fill[WB_CLOSE][WS_BACKDROP].c.a - 0.3f) < 0.01f);
+        ST_CHECK(g_wb.glyph[WB_CLOSE][WS_NORMAL].set && g_wb.glyph[WB_CLOSE][WS_NORMAL].c.a == 0); // symbol only on hover
+        ST_CHECK(ST_NEAR(g_wb.glyph[WB_CLOSE][WS_HOVER].c, 0x24273a) && !g_wb.glyph[WB_MAX][WS_NORMAL].set);
+        { // Catppuccin-MB: the symbols hidden by a rule for every button, mix() on hover, none for close's hover
+            const char *css2 = M9_BASE "/gtk-mb.css";
+            FILE *c2 = fopen(css2, "w");
+            ST_CHECK(c2 != NULL);
+            if (c2) {
+                fputs("windowcontrols > button:not(.suggested-action):not(.destructive-action) { min-height: 16px; color: transparent; }\n"
+                      "windowcontrols > button.close:not(.suggested-action) { background-color: #f38ba8; }\n"
+                      "windowcontrols > button.close:hover:not(.suggested-action) { background-color: #f38ba8; }\n"
+                      "windowcontrols > button.close:active:not(.suggested-action) { background-color: #f38ba8; color: mix(#eff1f5,#a6e3a1,0.25); }\n"
+                      "windowcontrols > button.close:backdrop:not(.suggested-action) { color: transparent; }\n"
+                      "windowcontrols > button.minimize:not(.suggested-action) { background-color: #fab387; }\n"
+                      "windowcontrols > button.minimize:hover:not(.suggested-action) { background-color: #fab387; color: mix(#eff1f5,#a6e3a1,0.25); }\n"
+                      "windowcontrols > button.maximize:not(.suggested-action) { background-color: #a6e3a1; }\n"
+                      "windowcontrols > button.maximize:hover:not(.suggested-action) { color: mix(#eff1f5,#a6e3a1,0.25); }\n", c2);
+                fclose(c2);
+            }
+            setenv("FE_GTK_CSS", css2, 1);
+            titlebar_apply();
+            ST_CHECK(g_wb.themed && ST_NEAR(g_wb.fill[WB_MAX][WS_HOVER].c, 0xa6e3a1));
+            for (int k = 0; k < WB_COUNT; k++) // hidden at rest and unfocused, shown on hover and press
+                ST_CHECK(g_wb.glyph[k][WS_NORMAL].set && g_wb.glyph[k][WS_NORMAL].c.a == 0 && g_wb.glyph[k][WS_BACKDROP].c.a == 0 &&
+                         (!g_wb.glyph[k][WS_HOVER].set || g_wb.glyph[k][WS_HOVER].c.a > 0.5f) && g_wb.glyph[k][WS_ACTIVE].c.a > 0.5f);
+            ST_CHECK(ST_NEAR(g_wb.glyph[WB_MIN][WS_HOVER].c, 0xddede0) && ST_NEAR(g_wb.glyph[WB_CLOSE][WS_HOVER].c, 0xddede0));
+            setenv("FE_GTK_CSS", css_path, 1);
+            titlebar_apply();
+        }
+        #undef ST_NEAR
+        // close, minimise at the top left (in that order, before the logo); maximise alone at the top right
+        Rect bc = wctl_button(WB_CLOSE), bm = wctl_button(WB_MIN), bx = wctl_button(WB_MAX);
+        ST_CHECK(bc.w > 0 && bm.w > 0 && bx.w > 0 && bc.x == 0 && bc.x < bm.x && bm.x + bm.w <= A.r_brand.x + A.r_brand.w);
+        ST_CHECK(fabsf(bx.x + bx.w - (f32)A.W) < 1 && A.r_wctl_l.w > 0 && A.r_wctl.w > 0 && A.r_wctl.w < S(60));
+        ST_CHECK(A.wdot[WB_CLOSE].w == roundf(S(16)) && in_rect(bc, A.wdot[WB_CLOSE].x + 1, A.wdot[WB_CLOSE].y + 1));
+        f32 d = SDL_GetWindowPixelDensity(A.win);
+        #define ST_HIT(px, py) window_hit_test(A.win, &(SDL_Point){(int)((px) / d), (int)((py) / d)}, NULL)
+        ST_CHECK(ST_HIT(bm.x + bm.w * 0.5f, bm.y + bm.h * 0.5f) == SDL_HITTEST_NORMAL);
+        ST_CHECK(ST_HIT(A.r_brand.x + A.r_brand.w - S(12), A.r_brand.h * 0.5f) == SDL_HITTEST_DRAGGABLE); // the rest still moves it
+        #undef ST_HIT
+        A.last_opened[0] = 0;
+        st_mouse(SDL_EVENT_MOUSE_BUTTON_DOWN, A.wdot[WB_CLOSE].x + S(8), A.wdot[WB_CLOSE].y + S(8), SDL_BUTTON_LEFT, 1, 0);
+        st_mouse(SDL_EVENT_MOUSE_BUTTON_UP, 0, 0, 0, 0, 0);
+        ST_CHECK(!strcmp(A.last_opened, "window:close"));
+        st_mouse(SDL_EVENT_MOUSE_BUTTON_DOWN, A.wdot[WB_MAX].x + S(8), A.wdot[WB_MAX].y + S(8), SDL_BUTTON_LEFT, 1, 0);
+        st_mouse(SDL_EVENT_MOUSE_BUTTON_UP, 0, 0, 0, 0, 0);
+        ST_CHECK(!strcmp(A.last_opened, "window:maximise"));
+        st_mouse(SDL_EVENT_MOUSE_MOTION, A.wdot[WB_CLOSE].x + S(8), A.wdot[WB_CLOSE].y + S(8), 0, 0, 0); // hovered: symbol shown
+        st_frames(1);
+        st_shot("m9-titlebar-gnome");
+        // the usual Ubuntu layout: all three at the top right, in order; the preview gets the strip above it
+        setenv("FE_BUTTON_LAYOUT", "appmenu:minimize,maximize,close", 1);
+        bool pv = A.preview_on;
+        if (!pv) preview_toggle();
+        titlebar_apply();
+        ST_CHECK(A.r_wctl_l.w == 0 && wctl_button(WB_MIN).x < wctl_button(WB_MAX).x && wctl_button(WB_MAX).x < wctl_button(WB_CLOSE).x);
+        ST_CHECK(fabsf(A.r_wctl.x + A.r_wctl.w - (f32)A.W) < 1 && A.r_wstrip.w > 0);
+        st_frames(1);
+        st_shot("m9-titlebar-gnome-right");
+        if (!pv) preview_toggle();
+        // no colon: everything on the left; only close
+        setenv("FE_BUTTON_LAYOUT", "close", 1);
+        titlebar_apply();
+        ST_CHECK(A.r_wctl.w == 0 && A.r_wstrip.w == 0 && wctl_button(WB_CLOSE).w > 0 && wctl_button(WB_MIN).w == 0 && wctl_button(WB_MAX).w == 0);
+        // no name row above the sidebar: no room in the left corner, so the left ones join the right
+        setenv("FE_BUTTON_LAYOUT", "close,minimize:maximize", 1);
+        int bn = A.brand_name;
+        A.brand_name = BRAND_HIDDEN;
+        titlebar_apply();
+        layout();
+        ST_CHECK(A.r_brand.h == 0 && A.r_wctl_l.w == 0 && wctl_button(WB_CLOSE).x < wctl_button(WB_MIN).x && wctl_button(WB_MIN).x < wctl_button(WB_MAX).x);
+        ST_CHECK(fabsf(A.r_wctl.x + A.r_wctl.w - (f32)A.W) < 1);
+        A.brand_name = bn;
+        layout();
+        // a theme that doesn't colour them: Adwaita's circles (bigger)
+        setenv("FE_GTK_CSS", "none", 1);
+        setenv("FE_BUTTON_LAYOUT", ":minimize,maximize,close", 1);
+        titlebar_apply();
+        ST_CHECK(!g_wb.themed && A.wdot[WB_CLOSE].w == roundf(S(24)));
+        st_frames(1);
+        st_shot("m9-titlebar-adwaita");
+        // the Windows look: three cells, whatever the layout says; the setting is saved
+        A.wb_style = WBTN_WINDOWS;
+        titlebar_apply();
+        ST_CHECK(!A.wb_gnome && wctl_button(WB_MIN).w == roundf(S(46)) && A.r_wctl_l.w == 0);
+        unsetenv("FE_GTK_CSS");
+        unsetenv("FE_BUTTON_LAYOUT");
+        A.wb_style = WBTN_AUTO;
+        A.title_bar = TITLEBAR_SYSTEM;
+        titlebar_apply();
+        ST_CHECK(!A.csd && !A.wb_gnome && A.r_wctl_l.w == 0);
+    }
     { // Options > Actions: the list, the editor (only what changed is written, the rest of the file stays), a new one,
       // templates, on / off, order (the files get numbered), Edit as text, delete, search
         char *old_dh = getenv("XDG_DATA_HOME") ? strdup(getenv("XDG_DATA_HOME")) : NULL;
