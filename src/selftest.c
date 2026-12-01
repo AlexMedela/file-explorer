@@ -6284,6 +6284,32 @@ static int run_selftest_m9(void) {
         ST_CHECK(fabsf(g_wb.fill[WB_CLOSE][WS_ACTIVE].c.a - 0.5f) < 0.01f && fabsf(g_wb.fill[WB_CLOSE][WS_BACKDROP].c.a - 0.3f) < 0.01f);
         ST_CHECK(g_wb.glyph[WB_CLOSE][WS_NORMAL].set && g_wb.glyph[WB_CLOSE][WS_NORMAL].c.a == 0); // symbol only on hover
         ST_CHECK(ST_NEAR(g_wb.glyph[WB_CLOSE][WS_HOVER].c, 0x24273a) && !g_wb.glyph[WB_MAX][WS_NORMAL].set);
+        { // Catppuccin-MB: the symbols hidden by a rule for every button, mix() on hover, none for close's hover
+            const char *css2 = M9_BASE "/gtk-mb.css";
+            FILE *c2 = fopen(css2, "w");
+            ST_CHECK(c2 != NULL);
+            if (c2) {
+                fputs("windowcontrols > button:not(.suggested-action):not(.destructive-action) { min-height: 16px; color: transparent; }\n"
+                      "windowcontrols > button.close:not(.suggested-action) { background-color: #f38ba8; }\n"
+                      "windowcontrols > button.close:hover:not(.suggested-action) { background-color: #f38ba8; }\n"
+                      "windowcontrols > button.close:active:not(.suggested-action) { background-color: #f38ba8; color: mix(#eff1f5,#a6e3a1,0.25); }\n"
+                      "windowcontrols > button.close:backdrop:not(.suggested-action) { color: transparent; }\n"
+                      "windowcontrols > button.minimize:not(.suggested-action) { background-color: #fab387; }\n"
+                      "windowcontrols > button.minimize:hover:not(.suggested-action) { background-color: #fab387; color: mix(#eff1f5,#a6e3a1,0.25); }\n"
+                      "windowcontrols > button.maximize:not(.suggested-action) { background-color: #a6e3a1; }\n"
+                      "windowcontrols > button.maximize:hover:not(.suggested-action) { color: mix(#eff1f5,#a6e3a1,0.25); }\n", c2);
+                fclose(c2);
+            }
+            setenv("FE_GTK_CSS", css2, 1);
+            titlebar_apply();
+            ST_CHECK(g_wb.themed && ST_NEAR(g_wb.fill[WB_MAX][WS_HOVER].c, 0xa6e3a1));
+            for (int k = 0; k < WB_COUNT; k++) // hidden at rest and unfocused, shown on hover and press
+                ST_CHECK(g_wb.glyph[k][WS_NORMAL].set && g_wb.glyph[k][WS_NORMAL].c.a == 0 && g_wb.glyph[k][WS_BACKDROP].c.a == 0 &&
+                         (!g_wb.glyph[k][WS_HOVER].set || g_wb.glyph[k][WS_HOVER].c.a > 0.5f) && g_wb.glyph[k][WS_ACTIVE].c.a > 0.5f);
+            ST_CHECK(ST_NEAR(g_wb.glyph[WB_MIN][WS_HOVER].c, 0xddede0) && ST_NEAR(g_wb.glyph[WB_CLOSE][WS_HOVER].c, 0xddede0));
+            setenv("FE_GTK_CSS", css_path, 1);
+            titlebar_apply();
+        }
         #undef ST_NEAR
         // close, minimise at the top left (in that order, before the logo); maximise alone at the top right
         Rect bc = wctl_button(WB_CLOSE), bm = wctl_button(WB_MIN), bx = wctl_button(WB_MAX);

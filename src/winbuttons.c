@@ -116,13 +116,30 @@ static bool wb_color(const char *v, int depth, Color *out) {
         out->a *= CLAMP(strtof(comma + 1, NULL), 0.f, 1.f);
         return true;
     }
-    return false; // (currentColor, mix(), shade(), gradients...: not a plain colour)
+    if (!strncmp(s, "mix(", 4) && depth < 8) { // mix(c1, c2, f): c1 * (1 - f) + c2 * f, split at top-level commas
+        char *in = s + 4, *c1 = NULL, *c2 = NULL;
+        int pd = 0;
+        for (char *q = in; *q; q++) {
+            if (*q == '(') pd++;
+            else if (*q == ')') { if (!pd) { *q = 0; break; } pd--; }
+            else if (*q == ',' && !pd) { if (!c1) c1 = q; else if (!c2) c2 = q; }
+        }
+        if (!c1 || !c2) return false;
+        *c1 = *c2 = 0;
+        Color a, b;
+        if (!wb_color(in, depth + 1, &a) || !wb_color(c1 + 1, depth + 1, &b)) return false;
+        f32 f = CLAMP(strtof(c2 + 1, NULL), 0.f, 1.f);
+        *out = (Color){a.r + (b.r - a.r) * f, a.g + (b.g - a.g) * f, a.b + (b.b - a.b) * f, a.a + (b.a - a.a) * f};
+        return true;
+    }
+    return false; // (currentColor, shade(), gradients...: not a plain colour)
 }
 
-// --- the CSS: windowcontrols > button.<kind>[:state] [> image] { background(-color): ...; color: ... } ---
+// --- the CSS: windowcontrols > button[.<kind>][:state] [> image] { background(-color): ...; color: ... } ---
 
+#define WB_ANY WB_COUNT // a rule for every button (windowcontrols > button: no kind), under the ones for one kind
 typedef struct {
-    WbColor img_bg[WB_COUNT][WS_COUNT], btn_bg[WB_COUNT][WS_COUNT], img_fg[WB_COUNT][WS_COUNT], btn_fg[WB_COUNT][WS_COUNT];
+    WbColor img_bg[WB_COUNT + 1][WS_COUNT], btn_bg[WB_COUNT + 1][WS_COUNT], img_fg[WB_COUNT + 1][WS_COUNT], btn_fg[WB_COUNT + 1][WS_COUNT];
 } WbRules;
 
 static bool wb_class(const char *s, const char *cls) { // ".close" as a whole class name
@@ -156,7 +173,8 @@ static void wb_selector(WbRules *R, const char *sel, size_t len, const char *bod
     if (wb_class(b, ".minimize")) { kind = WB_MIN; nk++; }
     if (wb_class(b, ".maximize")) { kind = WB_MAX; nk++; }
     if (wb_class(b, ".close")) { kind = WB_CLOSE; nk++; }
-    if (nk != 1) return;
+    if (nk > 1) return;
+    if (!nk) kind = WB_ANY;
     size_t l = strlen(b);
     while (l && (b[l - 1] == ' ' || b[l - 1] == '\n' || b[l - 1] == '\t')) b[--l] = 0;
     const char *last = b;
@@ -277,10 +295,14 @@ static bool wb_load_css(const char *path) {
     memset(g_wb.fill, 0, sizeof g_wb.fill);
     memset(g_wb.glyph, 0, sizeof g_wb.glyph);
     int colored = 0;
+    const int G = WB_ANY;
     for (int k = 0; k < WB_COUNT; k++) {
-        for (int s = 0; s < WS_COUNT; s++) {
+        for (int s = 0; s < WS_COUNT; s++) { // this button's rules, else those for every button
             g_wb.fill[k][s] = wb_first(&R->img_bg[k][s], &R->btn_bg[k][s]);
-            g_wb.glyph[k][s] = R->img_fg[k][s].set ? R->img_fg[k][s] : R->btn_fg[k][s]; // (transparent counts: hidden)
+            if (!g_wb.fill[k][s].set) g_wb.fill[k][s] = wb_first(&R->img_bg[G][s], &R->btn_bg[G][s]);
+            const WbColor *fg[] = {&R->img_fg[k][s], &R->img_fg[G][s], &R->btn_fg[k][s], &R->btn_fg[G][s]};
+            g_wb.glyph[k][s] = (WbColor){0};
+            for (int i = 0; i < 4 && !g_wb.glyph[k][s].set; i++) g_wb.glyph[k][s] = *fg[i]; // (transparent counts: hidden)
         }
         // unset states take after the others: hover <- normal, pressed <- hover, unfocused <- normal
         static const int from[WS_COUNT] = {-1, WS_NORMAL, WS_HOVER, WS_NORMAL};
@@ -290,6 +312,16 @@ static bool wb_load_css(const char *path) {
         }
         if (g_wb.fill[k][WS_NORMAL].set && g_wb.fill[k][WS_NORMAL].c.a > 0.5f) colored++;
     }
+    // A symbol hidden at rest shows on hover and press: where the theme leaves it hidden there too (Catppuccin's
+    // close button), it takes another button's colour for that state, else the dark / light one drawn for unset.
+    for (int s = WS_HOVER; s <= WS_ACTIVE; s++)
+        for (int k = 0; k < WB_COUNT; k++) {
+            WbColor *g = &g_wb.glyph[k][s];
+            if (!g->set || g->c.a > 0.01f) continue;
+            *g = (WbColor){0};
+            for (int j = 0; j < WB_COUNT && !g->set; j++)
+                if (g_wb.glyph[j][s].set && g_wb.glyph[j][s].c.a > 0.01f) *g = g_wb.glyph[j][s];
+        }
     free(R);
     for (int i = 0; i < g_wb_ndefs; i++) free(g_wb_defs[i].val);
     free(g_wb_defs);
