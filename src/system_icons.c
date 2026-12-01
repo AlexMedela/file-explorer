@@ -273,12 +273,13 @@ static u8 *sysi_raster(const char *path, int px, u32 ink) {
 // Freedesktop names for a bundled icon id, most specific first (the generic folder / document last).
 static int sysi_names(int id, const char **out) {
     // the link and share badges (File icons > System only, see sysi_pixels): the desktop theme's own artwork. The
-    // link takes the full-colour emblem first (drawn in its own colours by draw_badge), then the symbolic and legacy
-    // names. The share badge keeps only its symbolic emblem; Git keeps the app's logo; Borg has no freedesktop emblem.
+    // link takes the full-colour emblem first (drawn in its own colours by draw_badge), then the symbolic one. The
+    // share badge takes the full-colour emblem before the symbolic one; Git keeps the app's logo; Borg has no
+    // freedesktop emblem.
     if (id >= ICON_BADGE_BASE && id < ICON_BADGE_BASE + BADGE_COUNT) {
         int b = id - ICON_BADGE_BASE;
-        if (b == BADGE_LINK) { out[0] = "emblem-symbolic-link"; out[1] = "emblem-symbolic-link-symbolic"; out[2] = "symbolic-link"; return 3; }
-        if (b == BADGE_SHARE) { out[0] = "emblem-shared-symbolic"; return 1; }
+        if (b == BADGE_LINK) { out[0] = "emblem-symbolic-link"; out[1] = "emblem-symbolic-link-symbolic"; return 2; }
+        if (b == BADGE_SHARE) { out[0] = "emblem-shared"; out[1] = "emblem-shared-symbolic"; return 2; }
         return 0;
     }
     if (id >= ICON_EXTRA_BASE && id < ICON_EXTRA_BASE + EXTRA_COUNT) {
@@ -365,7 +366,8 @@ static void sysi_job(void *arg) { // (worker)
 // The desktop's pixels for bundled icon id at px, NULL while they're on their way or if it has none (draw the
 // bundled one). The first ask starts the lookup.
 // The badges only while File icons > System is selected (with any other set they're that set's or the app's own).
-// The link tries the desktop theme's own emblem first (sysi_names); the share badge uses its symbolic emblem.
+// The link tries the desktop theme's own emblem first (sysi_names); the share badge takes emblem-shared before
+// emblem-shared-symbolic. Git and Borg have no desktop names.
 static const u8 *sysi_pixels(int id, int px) {
     bool badge = id >= ICON_BADGE_BASE && id < ICON_BADGE_BASE + BADGE_COUNT;
     if (badge && !icon_system_selected()) return NULL;

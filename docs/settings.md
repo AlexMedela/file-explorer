@@ -213,10 +213,11 @@ copy and paste, Shift+PageUp/PageDown scroll back, Ctrl+Shift+W closes, Ctrl+Tab
 
 File icons > **System** (`icon_theme=System`) uses the desktop's icon theme for files, folders and the Trash: the one
 the settings portal names (else KDE's or GTK's settings), followed when it changes. The bundled icon shows until the
-desktop's is there, and wherever its theme has none. The link badge takes the theme's own emblem
-(`emblem-symbolic-link`, then `emblem-symbolic-link-symbolic`, then the legacy `symbolic-link`) and draws it in the
-theme's colours, even if a badge colour is picked; the share badge takes `emblem-shared-symbolic`, still drawn in the
-badge's colour. The Git and Borg
+desktop's is there, and wherever its theme has none. A selected custom file icon theme supplies badge artwork
+first; under System the link badge then takes the theme's own emblem
+(`emblem-symbolic-link`, then `emblem-symbolic-link-symbolic`) and draws it in the
+theme's colours, even if a badge colour is picked; the share badge takes `emblem-shared`, then
+`emblem-shared-symbolic`, still drawn in the badge's colour. The Git and Borg
 badges stay the app's own. A Samba or NFS
 share configured on this machine wears the theme's `folder-remote-smb` / `folder-remote-nfs` when it has one.
 
