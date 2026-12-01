@@ -2000,14 +2000,17 @@ static void draw_cells(Pane *p, bool active, i64 hover, u32 sel_col, u32 sel_cur
                 draw_rrect_outline(fr.x, fr.y, fr.w, fr.h, S(4), MAX(1.f, S(1.2f)), C(COL_ACCENT));
                 te_draw(&A.ren_te, f, fr, roundf(S(4)), C(COL_TEXT));
             } else {
-                int st[3], ln[3];
-                int nl = wrap_text(f, name, lw, st, ln, 3);
-                for (int k = 0; k < MIN(nl, 2); k++) {
-                    int len = (k == 1 && nl > 2) ? nlen - st[1] : ln[k]; // second line takes the rest, elided
-                    f32 tw = MIN(text_width(f, name + st[k], len), lw);
-                    draw_text_fit(f, roundf(r.x + (r.w - tw) * 0.5f), lyy + k * lh, lw, name + st[k], len, name_c, 0);
+                int st[2], ln[2];
+                int nl = wrap_name(f, name, nlen, lw, st, ln, 2);
+                bool cut_off = false;
+                for (int k = 0; k < nl; k++) {
+                    f32 tw = text_width(f, name + st[k], ln[k]);
+                    if (tw > lw) cut_off = true, tw = lw;
+                    f32 tx = roundf(r.x + (r.w - tw) * 0.5f);
+                    if (k == nl - 1) draw_text_fit_mid(f, tx, lyy + k * lh, lw, name + st[k], ln[k], name_c); // the last line takes the rest
+                    else draw_text_fit(f, tx, lyy + k * lh, lw, name + st[k], ln[k], name_c, 0);
                 }
-                if (nl > 2) fit_tip_offer_box(r.x + (r.w - lw) * 0.5f, lyy, lw, 2 * lh, name, nlen); // the whole name, not the second line's end
+                if (cut_off) fit_tip_offer_box(r.x + (r.w - lw) * 0.5f, lyy, lw, nl * lh, name, nlen); // the whole name, not the last line's
             }
         }
         g_alpha = 1.f;
@@ -4500,9 +4503,10 @@ static void draw_preview(void) {
 
     // name (wrapped)
     int st[4], ln[4];
-    int nl = wrap_text(f, name, w, st, ln, 4);
+    int nl = wrap_name(f, name, (int)strlen(name), w, st, ln, 4);
     for (int i = 0; i < nl; i++) {
-        draw_text_fit(f, x, y, w, name + st[i], ln[i], C(COL_TEXT_STRONG), 0);
+        if (i == nl - 1) draw_text_fit_mid(f, x, y, w, name + st[i], ln[i], C(COL_TEXT_STRONG));
+        else draw_text_fit(f, x, y, w, name + st[i], ln[i], C(COL_TEXT_STRONG), 0);
         y += roundf(f->line_h * 1.2f);
     }
     y += roundf(S(10));
