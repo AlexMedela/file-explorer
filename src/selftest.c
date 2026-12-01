@@ -9043,6 +9043,19 @@ static const GitSub *st_git_sub(Pane *p, const char *name) { // the branch pill 
         if (!strcmp(p->L->entries[i].name, name)) return git_entry_sub(p, &p->L->entries[i]);
     return NULL;
 }
+static struct GitSubs *st_gsubs_for(const char *path) { // the cached subfolder answers for one folder
+    for (int i = 0; i < GIT_SUBDIRS; i++)
+        if (!strcmp(g_gsubs[i].path, path)) return &g_gsubs[i];
+    return NULL;
+}
+static GitSubsJob *st_subs_job(const char *path, const char *name) {
+    GitSubsJob *j = xcalloc(1, sizeof *j);
+    snprintf(j->path, sizeof j->path, "%s", path);
+    j->nsubs = 1;
+    j->subs = xcalloc(1, sizeof *j->subs);
+    j->subs[0].name = strdup(name);
+    return j;
+}
 
 static int run_selftest_git(void) {
     st_wait();
@@ -9054,6 +9067,7 @@ static int run_selftest_git(void) {
         struct stat st;
         stat(GIT_BASE "/subs/plain", &st);
         GitSubsJob j = {.git = true, .n = 1};
+        j.gen = atomic_load(&g_mounts_gen);
         snprintf(j.path, sizeof j.path, GIT_BASE "/subs");
         char *nm = "plain";
         i64 mt = st.st_mtime;
@@ -9089,6 +9103,7 @@ static int run_selftest_git(void) {
         i64 mt = st.st_mtime;
         char *nm = (char *)"mounted";
         GitSubsJob j = {.git = true, .n = 1, .names = &nm, .mtimes = &mt};
+        j.gen = atomic_load(&g_mounts_gen);
         snprintf(j.path, sizeof j.path, GIT_BASE "/subs");
         GitSub g;
         ST_CHECK(!git_sub_probe(&j, 0, NULL, 0, time(NULL), &g));
@@ -9104,6 +9119,38 @@ static int run_selftest_git(void) {
         ST_CHECK(git_sub_probe(&j, 0, NULL, 0, time(NULL), &g) && !strcmp(g.branch, "main"));
         unsetenv("FE_MOUNTS");
         remote_mounts_load();
+    }
+    { // --- generation fencing: a job from before a mount change cannot poison the caches afterwards
+        const char *dir = GIT_BASE "/subs/gen-stale";
+        mkdir_p(dir, 0755);
+        struct timespec old[2] = {{time(NULL) - 3600, 0}, {time(NULL) - 3600, 0}};
+        utimensat(AT_FDCWD, dir, old, 0);
+        struct stat st;
+        stat(dir, &st);
+        i64 mt = st.st_mtime;
+        u64 key = norepo_key(dir, mt), old_gen = atomic_load(&g_mounts_gen);
+        norepo_add(key, old_gen);
+        ST_CHECK(norepo_has(key));
+        git_norepo_clear();
+        ST_CHECK(!norepo_has(key));
+        norepo_add(key, old_gen); // a stale probe finishing after the clear
+        ST_CHECK(!norepo_has(key));
+        norepo_add(key, atomic_load(&g_mounts_gen)); // a fresh probe may still remember it
+        ST_CHECK(norepo_has(key));
+        git_norepo_clear();
+
+        const char *path = GIT_BASE "/subs/gen-order";
+        u64 stale_gen = atomic_load(&g_mounts_gen);
+        git_norepo_clear(); // the mount change between the two jobs
+        u64 fresh_gen = atomic_load(&g_mounts_gen);
+        GitSubsJob *fresh = st_subs_job(path, "fresh"), *stale = st_subs_job(path, "stale");
+        fresh->gen = fresh_gen;
+        stale->gen = stale_gen;
+        g_gsubs_busy += 2;
+        git_subs_done(fresh);
+        git_subs_done(stale); // the old job lands last
+        struct GitSubs *d = st_gsubs_for(path);
+        ST_CHECK(d && d->n == 1 && !strcmp(d->v[0].name, "fresh"));
     }
     // --- parser: states, folders get the strongest state inside, ignored folders don't spread, counts
     GitResult *g = git_parse(g_st_git_out, sizeof g_st_git_out - 1);
