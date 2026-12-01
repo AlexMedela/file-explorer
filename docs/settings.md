@@ -64,9 +64,10 @@ desktops that close and tile windows from the keyboard; the tab strip then runs 
 `window_button_style=auto` (Options -> Appearance -> Window button style) picks the look of those buttons: `gnome` on
 GNOME, `windows` elsewhere. `gnome` draws round buttons where the desktop's `button-layout` puts them (gsettings
 `org.gnome.desktop.wm.preferences`: left or right corner, which ones, in what order; with no name above the sidebar
-they all go to the right), coloured like libadwaita apps: from `~/.config/gtk-4.0/gtk.css`, else the GTK theme's
-`gtk-4.0` CSS (`gtk-dark.css` with a dark preference), when it colours the `windowcontrols` buttons (Catppuccin and
-other macOS-like themes); otherwise Adwaita's faint circles with symbols. Only plain colours are read (not images); the
+they all go to the right, and with some on the left the sidebar widens so the name beside them still fits), coloured
+like libadwaita apps: from `~/.config/gtk-4.0/gtk.css`, else the GTK theme's `gtk-4.0` CSS (`gtk-dark.css` with a
+dark preference) and the files it `@import`s, when it colours the `windowcontrols` buttons (Catppuccin and other
+macOS-like themes); otherwise Adwaita's faint circles with symbols. Only plain colours are read (not images); the
 layout and colours are read at startup and when the setting is picked again. `windows` is the Windows-sized minimise /
 maximise / close. `FE_WIN_BUTTONS=gnome|windows` overrides it for one run; `FE_WB_DEBUG=1` prints which layout and CSS
 file were used.

@@ -2,7 +2,8 @@
 // Round buttons placed by the desktop's button-layout (left / right corner, which buttons, in what order), coloured
 // from the GTK 4 theme's CSS when it colours them (Catppuccin and other macOS-like themes: the circle is the
 // windowcontrols button's image), else libadwaita's look: faint circles with symbolic icons in our text colour.
-// Read when the title bar is set up and when the setting changes (gsettings once, then one CSS file or two).
+// Read on a worker when the title bar is set up and when the setting changes (gsettings, then a CSS file or two and
+// what they @import); until then the right corner holds Ubuntu's three.
 
 enum { WB_MIN, WB_MAX, WB_CLOSE, WB_COUNT };          // A.wbtn[] (the Windows look uses the same order)
 enum { WS_NORMAL, WS_HOVER, WS_ACTIVE, WS_BACKDROP, WS_COUNT };
@@ -20,17 +21,16 @@ typedef struct {
     char css[1024];                    // where the colours came from ("" = none)
     bool loaded;
 } WinButtons;
-static WinButtons g_wb;
+static WinButtons g_wb; // (main thread; the worker fills its own copy)
 
 // --- button-layout ("appmenu:minimize,maximize,close"): before the colon the left corner, after it the right ---
 
-static void wb_parse_layout(const char *s) {
-    g_wb.nleft = g_wb.nright = 0;
+static void wb_parse_layout(WinButtons *wb, const char *s) {
+    wb->nleft = wb->nright = 0;
     char buf[256];
     snprintf(buf, sizeof buf, "%s", s);
     bool seen[WB_COUNT] = {0};
-    bool colon = strchr(buf, ':') != NULL;
-    char *right = colon ? strchr(buf, ':') : NULL;
+    char *right = strchr(buf, ':');
     if (right) *right++ = 0;
     for (int side = 0; side < 2; side++) {
         char *part = side ? right : buf;
@@ -40,8 +40,8 @@ static void wb_parse_layout(const char *s) {
             int k = !strcmp(t, "minimize") ? WB_MIN : !strcmp(t, "maximize") ? WB_MAX : !strcmp(t, "close") ? WB_CLOSE : -1;
             if (k < 0 || seen[k]) continue; // (appmenu, icon, spacer: not ours)
             seen[k] = true;
-            if (side) g_wb.right[g_wb.nright++] = k;
-            else g_wb.left[g_wb.nleft++] = k;
+            if (side) wb->right[wb->nright++] = k;
+            else wb->left[wb->nleft++] = k;
         }
     }
 }
@@ -52,13 +52,23 @@ typedef struct {
     char name[64];
     char *val;
 } WbDef;
-static WbDef *g_wb_defs;
-static int g_wb_ndefs;
+
+#define WB_ANY WB_COUNT // a rule for every button (windowcontrols > button: no kind), under the ones for one kind
+typedef struct {
+    WbColor img_bg[WB_COUNT + 1][WS_COUNT], btn_bg[WB_COUNT + 1][WS_COUNT], img_fg[WB_COUNT + 1][WS_COUNT], btn_fg[WB_COUNT + 1][WS_COUNT];
+} WbRules;
+
+typedef struct { // one CSS file being read, with what it @imports (on the worker: nothing shared)
+    WbRules R;
+    WbDef *defs; // @define-color, in order
+    int ndefs;
+    int nfiles; // files read, @imports included (a bound against import loops)
+} WbParse;
 
 static int wb_hexv(char c) { return c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : c >= 'A' && c <= 'F' ? c - 'A' + 10 : -1; }
 
 // A CSS colour: #rgb(a) / #rrggbb(aa), rgb() / rgba(), transparent / none, white / black, @named, alpha(c, a).
-static bool wb_color(const char *v, int depth, Color *out) {
+static bool wb_color(WbParse *P, const char *v, int depth, Color *out) {
     while (*v == ' ' || *v == '\t' || *v == '\n') v++;
     char s[256];
     snprintf(s, sizeof s, "%s", v);
@@ -98,8 +108,8 @@ static bool wb_color(const char *v, int depth, Color *out) {
         return true;
     }
     if (s[0] == '@' && depth < 8) {
-        for (int i = g_wb_ndefs - 1; i >= 0; i--) // (the last definition wins)
-            if (!strcmp(g_wb_defs[i].name, s + 1)) return wb_color(g_wb_defs[i].val, depth + 1, out);
+        for (int i = P->ndefs - 1; i >= 0; i--) // (the last definition wins)
+            if (!strcmp(P->defs[i].name, s + 1)) return wb_color(P, P->defs[i].val, depth + 1, out);
         return false;
     }
     if (!strncmp(s, "alpha(", 6) && depth < 8) { // alpha(colour, factor): the colour's last top-level comma
@@ -112,7 +122,7 @@ static bool wb_color(const char *v, int depth, Color *out) {
         }
         if (!comma) return false;
         *comma = 0;
-        if (!wb_color(in, depth + 1, out)) return false;
+        if (!wb_color(P, in, depth + 1, out)) return false;
         out->a *= CLAMP(strtof(comma + 1, NULL), 0.f, 1.f);
         return true;
     }
@@ -127,7 +137,7 @@ static bool wb_color(const char *v, int depth, Color *out) {
         if (!c1 || !c2) return false;
         *c1 = *c2 = 0;
         Color a, b;
-        if (!wb_color(in, depth + 1, &a) || !wb_color(c1 + 1, depth + 1, &b)) return false;
+        if (!wb_color(P, in, depth + 1, &a) || !wb_color(P, c1 + 1, depth + 1, &b)) return false;
         f32 f = CLAMP(strtof(c2 + 1, NULL), 0.f, 1.f);
         *out = (Color){a.r + (b.r - a.r) * f, a.g + (b.g - a.g) * f, a.b + (b.b - a.b) * f, a.a + (b.a - a.a) * f};
         return true;
@@ -136,11 +146,6 @@ static bool wb_color(const char *v, int depth, Color *out) {
 }
 
 // --- the CSS: windowcontrols > button[.<kind>][:state] [> image] { background(-color): ...; color: ... } ---
-
-#define WB_ANY WB_COUNT // a rule for every button (windowcontrols > button: no kind), under the ones for one kind
-typedef struct {
-    WbColor img_bg[WB_COUNT + 1][WS_COUNT], btn_bg[WB_COUNT + 1][WS_COUNT], img_fg[WB_COUNT + 1][WS_COUNT], btn_fg[WB_COUNT + 1][WS_COUNT];
-} WbRules;
 
 static bool wb_class(const char *s, const char *cls) { // ".close" as a whole class name
     size_t n = strlen(cls);
@@ -151,7 +156,8 @@ static bool wb_class(const char *s, const char *cls) { // ".close" as a whole cl
     return false;
 }
 
-static void wb_selector(WbRules *R, const char *sel, size_t len, const char *body) {
+static void wb_selector(WbParse *P, const char *sel, size_t len, const char *body) {
+    WbRules *R = &P->R;
     char b[1024];
     size_t o = 0;
     for (size_t i = 0; i < len && o + 1 < sizeof b; i++) { // without :not(...)
@@ -199,13 +205,33 @@ static void wb_selector(WbRules *R, const char *sel, size_t len, const char *bod
         if (imp) *imp = 0;
         Color c;
         bool bg = !strcmp(name, "background-color") || !strcmp(name, "background"), fg = !strcmp(name, "color");
-        if ((!bg && !fg) || !wb_color(val, 0, &c)) continue;
+        if ((!bg && !fg) || !wb_color(P, val, 0, &c)) continue;
         WbColor *slot = bg ? (img ? &R->img_bg[kind][st] : &R->btn_bg[kind][st]) : (img ? &R->img_fg[kind][st] : &R->btn_fg[kind][st]);
         *slot = (WbColor){true, c}; // (later rules win: same specificity within a state)
     }
 }
 
-static void wb_parse_css(char *css, WbRules *R) {
+static char *wb_read(const char *path);
+
+// "@import url("x.css");" / "@import 'x.css';": the file, relative to the importing one's folder ("" if not a file).
+static void wb_import_path(const char *s, const char *dir, char *out, size_t cap) {
+    out[0] = 0;
+    while (*s == ' ' || *s == '\t') s++;
+    if (!strncmp(s, "url(", 4)) s += 4;
+    while (*s == ' ') s++;
+    char q = *s == '"' || *s == '\'' ? *s++ : 0, name[512];
+    size_t n = 0;
+    while (s[n] && n + 1 < sizeof name && (q ? s[n] != q : s[n] != ')' && s[n] != ' ' && s[n] != ';')) { name[n] = s[n]; n++; }
+    name[n] = 0;
+    if (!n || strstr(name, "://")) return; // (resource:///..., remote: not ours to read)
+    if (!strncmp(name, "file:", 5)) memmove(name, name + 5, strlen(name + 5) + 1);
+    if (name[0] == '/') snprintf(out, cap, "%s", name);
+    else snprintf(out, cap, "%s/%s", dir, name);
+}
+
+static void wb_parse_file(WbParse *P, const char *path, int depth);
+
+static void wb_parse_css(WbParse *P, char *css, const char *dir, int depth) {
     for (char *p = css; (p = strstr(p, "/*")); ) { // comments out
         char *e = strstr(p + 2, "*/");
         if (!e) { *p = 0; break; }
@@ -223,14 +249,23 @@ static void wb_parse_css(char *css, WbRules *R) {
                 char *ne = q;
                 while (ne < semi && *ne != ' ' && *ne != '\t') ne++;
                 if (ne - q > 0 && ne - q < 64) {
-                    g_wb_defs = xrealloc(g_wb_defs, (size_t)(g_wb_ndefs + 1) * sizeof *g_wb_defs);
-                    WbDef *d = &g_wb_defs[g_wb_ndefs++];
+                    P->defs = xrealloc(P->defs, (size_t)(P->ndefs + 1) * sizeof *P->defs);
+                    WbDef *d = &P->defs[P->ndefs++];
                     memcpy(d->name, q, (size_t)(ne - q));
                     d->name[ne - q] = 0;
                     d->val = xmalloc((size_t)(semi - ne) + 1);
                     memcpy(d->val, ne, (size_t)(semi - ne));
                     d->val[semi - ne] = 0;
                 }
+                p = semi + 1;
+                continue;
+            }
+            if (!strncmp(p, "@import", 7)) { // themes split their CSS into files (gtk.css: @import "gtk-main.css")
+                char *semi = strchr(p, ';'), path[1024];
+                if (!semi) break;
+                *semi = 0;
+                wb_import_path(p + 7, dir, path, sizeof path);
+                if (path[0]) wb_parse_file(P, path, depth + 1);
                 p = semi + 1;
                 continue;
             }
@@ -256,7 +291,7 @@ static void wb_parse_css(char *css, WbRules *R) {
                 if (*q == '(') pd++;
                 else if (*q == ')') pd--;
                 else if ((*q == ',' && !pd) || q == br) {
-                    wb_selector(R, s0, (size_t)(q - s0), br + 1);
+                    wb_selector(P, s0, (size_t)(q - s0), br + 1);
                     s0 = q + 1;
                 }
             }
@@ -272,11 +307,27 @@ static char *wb_read(const char *path) {
     char *s = xmalloc(cap);
     while ((r = fread(s + n, 1, cap - n - 1, f)) > 0) {
         n += r;
+        if (n > (16u << 20)) break; // (not a stylesheet)
         if (n + 1 >= cap) { cap *= 2; s = xrealloc(s, cap); }
     }
     fclose(f);
     s[n] = 0;
     return s;
+}
+
+// One file and (depth-first, in place) what it @imports.
+static void wb_parse_file(WbParse *P, const char *path, int depth) {
+    if (depth > 4 || P->nfiles >= 32) return;
+    char *css = wb_read(path);
+    if (!css) return;
+    P->nfiles++;
+    char dir[1024];
+    snprintf(dir, sizeof dir, "%s", path);
+    char *sl = strrchr(dir, '/');
+    if (sl) *sl = 0;
+    else snprintf(dir, sizeof dir, ".");
+    wb_parse_css(P, css, dir, depth);
+    free(css);
 }
 
 static WbColor wb_first(const WbColor *a, const WbColor *b) { // the first one set that isn't fully transparent
@@ -285,61 +336,58 @@ static WbColor wb_first(const WbColor *a, const WbColor *b) { // the first one s
     return (WbColor){0};
 }
 
-// Load one CSS file; true if it colours the buttons.
-static bool wb_load_css(const char *path) {
-    char *css = wb_read(path);
-    if (!css) return false;
-    WbRules *R = xcalloc(1, sizeof *R);
-    wb_parse_css(css, R);
-    free(css);
-    memset(g_wb.fill, 0, sizeof g_wb.fill);
-    memset(g_wb.glyph, 0, sizeof g_wb.glyph);
+// Load one CSS file (and its imports) into wb; true if it colours the buttons.
+static bool wb_load_css(WinButtons *wb, const char *path) {
+    WbParse *P = xcalloc(1, sizeof *P);
+    wb_parse_file(P, path, 0);
+    bool any = P->nfiles > 0;
+    WbRules *R = &P->R;
+    memset(wb->fill, 0, sizeof wb->fill);
+    memset(wb->glyph, 0, sizeof wb->glyph);
     int colored = 0;
     const int G = WB_ANY;
-    for (int k = 0; k < WB_COUNT; k++) {
+    for (int k = 0; any && k < WB_COUNT; k++) {
         for (int s = 0; s < WS_COUNT; s++) { // this button's rules, else those for every button
-            g_wb.fill[k][s] = wb_first(&R->img_bg[k][s], &R->btn_bg[k][s]);
-            if (!g_wb.fill[k][s].set) g_wb.fill[k][s] = wb_first(&R->img_bg[G][s], &R->btn_bg[G][s]);
+            wb->fill[k][s] = wb_first(&R->img_bg[k][s], &R->btn_bg[k][s]);
+            if (!wb->fill[k][s].set) wb->fill[k][s] = wb_first(&R->img_bg[G][s], &R->btn_bg[G][s]);
             const WbColor *fg[] = {&R->img_fg[k][s], &R->img_fg[G][s], &R->btn_fg[k][s], &R->btn_fg[G][s]};
-            g_wb.glyph[k][s] = (WbColor){0};
-            for (int i = 0; i < 4 && !g_wb.glyph[k][s].set; i++) g_wb.glyph[k][s] = *fg[i]; // (transparent counts: hidden)
+            wb->glyph[k][s] = (WbColor){0};
+            for (int i = 0; i < 4 && !wb->glyph[k][s].set; i++) wb->glyph[k][s] = *fg[i]; // (transparent counts: hidden)
         }
         // unset states take after the others: hover <- normal, pressed <- hover, unfocused <- normal
         static const int from[WS_COUNT] = {-1, WS_NORMAL, WS_HOVER, WS_NORMAL};
         for (int s = 1; s < WS_COUNT; s++) {
-            if (!g_wb.fill[k][s].set) g_wb.fill[k][s] = g_wb.fill[k][from[s]];
-            if (!g_wb.glyph[k][s].set) g_wb.glyph[k][s] = g_wb.glyph[k][from[s]];
+            if (!wb->fill[k][s].set) wb->fill[k][s] = wb->fill[k][from[s]];
+            if (!wb->glyph[k][s].set) wb->glyph[k][s] = wb->glyph[k][from[s]];
         }
-        if (g_wb.fill[k][WS_NORMAL].set && g_wb.fill[k][WS_NORMAL].c.a > 0.5f) colored++;
+        if (wb->fill[k][WS_NORMAL].set && wb->fill[k][WS_NORMAL].c.a > 0.5f) colored++;
     }
     // A symbol hidden at rest shows on hover and press: where the theme leaves it hidden there too (Catppuccin's
     // close button), it takes another button's colour for that state, else the dark / light one drawn for unset.
     for (int s = WS_HOVER; s <= WS_ACTIVE; s++)
         for (int k = 0; k < WB_COUNT; k++) {
-            WbColor *g = &g_wb.glyph[k][s];
+            WbColor *g = &wb->glyph[k][s];
             if (!g->set || g->c.a > 0.01f) continue;
             *g = (WbColor){0};
             for (int j = 0; j < WB_COUNT && !g->set; j++)
-                if (g_wb.glyph[j][s].set && g_wb.glyph[j][s].c.a > 0.01f) *g = g_wb.glyph[j][s];
+                if (wb->glyph[j][s].set && wb->glyph[j][s].c.a > 0.01f) *g = wb->glyph[j][s];
         }
-    free(R);
-    for (int i = 0; i < g_wb_ndefs; i++) free(g_wb_defs[i].val);
-    free(g_wb_defs);
-    g_wb_defs = NULL;
-    g_wb_ndefs = 0;
+    for (int i = 0; i < P->ndefs; i++) free(P->defs[i].val);
+    free(P->defs);
+    free(P);
     if (colored < 2) return false; // (one coloured button is a close button made red, not a coloured set)
-    snprintf(g_wb.css, sizeof g_wb.css, "%s", path);
+    snprintf(wb->css, sizeof wb->css, "%s", path);
     return true;
 }
 
 // Which CSS: the user's gtk.css (where libadwaita apps get theirs, as Nautilus here), else the GTK 4 part of the
 // theme (gtk-dark.css with a dark preference). FE_GTK_CSS=<file> or "none" (tests).
-static void wb_load_theme(const char *theme, bool dark) {
-    g_wb.themed = false;
-    g_wb.css[0] = 0;
+static void wb_load_theme(WinButtons *wb, const char *theme, bool dark) {
+    wb->themed = false;
+    wb->css[0] = 0;
     const char *env = getenv("FE_GTK_CSS");
     if (env) {
-        g_wb.themed = strcmp(env, "none") && wb_load_css(env);
+        wb->themed = strcmp(env, "none") && wb_load_css(wb, env);
         return;
     }
     char path[1024], cfg[512];
@@ -347,7 +395,7 @@ static void wb_load_theme(const char *theme, bool dark) {
     if (x && x[0] == '/') snprintf(cfg, sizeof cfg, "%s", x);
     else snprintf(cfg, sizeof cfg, "%s/.config", home);
     snprintf(path, sizeof path, "%s/gtk-4.0/gtk.css", cfg);
-    if (wb_load_css(path)) { g_wb.themed = true; return; }
+    if (wb_load_css(wb, path)) { wb->themed = true; return; }
     if (!theme[0]) return;
     char dirs[2048], data[512];
     const char *xd = getenv("XDG_DATA_HOME"), *dd = getenv("XDG_DATA_DIRS");
@@ -360,42 +408,65 @@ static void wb_load_theme(const char *theme, bool dark) {
         const char *sub = n < 2 ? "" : "/themes"; // (XDG_DATA_DIRS entries get /themes)
         for (int pass = dark ? 0 : 1; pass < 2; pass++) {
             snprintf(path, sizeof path, "%s%s/%s/gtk-4.0/%s", d, sub, theme, pass ? "gtk.css" : "gtk-dark.css");
-            if (wb_load_css(path)) { g_wb.themed = true; return; }
+            if (wb_load_css(wb, path)) { wb->themed = true; return; }
         }
     }
 }
 
-// The desktop's settings: button-layout, GTK theme and dark preference, one gsettings call each in one shell.
-// FE_BUTTON_LAYOUT overrides the layout (tests); without gsettings, Ubuntu's ":minimize,maximize,close".
-static void wb_load(void) {
-    char out[1024] = "", layout[256] = ":minimize,maximize,close", theme[256] = "";
-    bool dark = false;
-    const char *env = getenv("FE_BUTTON_LAYOUT");
-    if (!A.selftest) {
-        char *const argv[] = {"sh", "-c",
-                              "gsettings get org.gnome.desktop.wm.preferences button-layout; "
-                              "gsettings get org.gnome.desktop.interface gtk-theme; "
-                              "gsettings get org.gnome.desktop.interface color-scheme", NULL};
-        if (run_capture(argv, out, sizeof out) == 0) {
-            char *save = NULL, *line[3] = {0};
-            int i = 0;
-            for (char *t = strtok_r(out, "\n", &save); t && i < 3; t = strtok_r(NULL, "\n", &save)) line[i++] = t;
-            if (line[0] && line[0][0] == '\'') snprintf(layout, sizeof layout, "%s", line[0]);
-            if (line[1] && line[1][0] == '\'') {
-                snprintf(theme, sizeof theme, "%s", line[1] + 1);
-                char *q = strchr(theme, '\'');
-                if (q) *q = 0;
-            }
-            dark = line[2] && strstr(line[2], "prefer-dark");
-        }
+// One gsettings key, its quotes off; false if gsettings, the schema or the key is missing.
+static bool wb_gsetting(const char *schema, const char *key, char *out, size_t cap) {
+    char *const argv[] = {"gsettings", "get", (char *)schema, (char *)key, NULL};
+    char buf[512];
+    if (run_capture(argv, buf, sizeof buf) != 0 || buf[0] != '\'') return false;
+    char *q = strchr(buf + 1, '\'');
+    if (q) *q = 0;
+    snprintf(out, cap, "%s", buf + 1);
+    return true;
+}
+
+// The desktop's settings (button-layout, GTK theme and dark preference) and the theme's colours, into wb. Runs on a
+// worker (selftests: inline, without gsettings). FE_BUTTON_LAYOUT overrides the layout (tests); without gsettings,
+// Ubuntu's ":minimize,maximize,close".
+static void wb_load(WinButtons *wb, bool ask_desktop) {
+    char layout[256] = ":minimize,maximize,close", theme[256] = "", scheme[64] = "";
+    if (ask_desktop) {
+        wb_gsetting("org.gnome.desktop.wm.preferences", "button-layout", layout, sizeof layout);
+        wb_gsetting("org.gnome.desktop.interface", "gtk-theme", theme, sizeof theme);
+        wb_gsetting("org.gnome.desktop.interface", "color-scheme", scheme, sizeof scheme);
     }
+    bool dark = strstr(scheme, "prefer-dark") != NULL;
+    const char *env = getenv("FE_BUTTON_LAYOUT");
     if (env) snprintf(layout, sizeof layout, "%s", env);
-    wb_parse_layout(layout);
-    wb_load_theme(theme, dark);
-    g_wb.loaded = true;
+    wb_parse_layout(wb, layout);
+    wb_load_theme(wb, theme, dark);
+    wb->loaded = true;
     if (getenv("FE_WB_DEBUG"))
         fprintf(stderr, "window buttons: layout '%s', theme '%s'%s, colours from %s\n", layout, theme, dark ? " (dark)" : "",
-                g_wb.css[0] ? g_wb.css : "(none: Adwaita look)");
+                wb->css[0] ? wb->css : "(none: Adwaita look)");
+}
+
+typedef struct {
+    int gen;
+    WinButtons wb;
+} WbJob;
+static int g_wb_gen; // the latest load asked for: older results are dropped
+
+static void layout(void);
+
+static void wb_loaded(void *arg) { // main thread
+    WbJob *j = arg;
+    if (j->gen == g_wb_gen) {
+        g_wb = j->wb;
+        layout();
+        A.redraw = true;
+    }
+    free(j);
+}
+
+static void wb_load_job(void *arg) {
+    WbJob *j = arg;
+    wb_load(&j->wb, true);
+    main_post(wb_loaded, j);
 }
 
 static bool wb_gnome_wanted(void) {
@@ -408,9 +479,34 @@ static bool wb_gnome_wanted(void) {
 }
 
 // Which look, and (the GNOME one) the desktop's layout and colours: reread each time (setting changed, startup).
+// The earlier ones stay until the new ones arrive.
 static void wb_refresh(void) {
     A.wb_gnome = wb_gnome_wanted();
-    if (A.wb_gnome) wb_load();
+    if (!A.wb_gnome) return;
+    WbJob *j = xcalloc(1, sizeof *j);
+    j->gen = ++g_wb_gen;
+    if (A.selftest) { // (the caller lays out)
+        wb_load(&j->wb, false);
+        g_wb = j->wb;
+        free(j);
+        return;
+    }
+    pool_submit(wb_load_job, j);
+}
+
+static const char *brand_label(void); // render.c
+
+// The sidebar width the name row needs with GNOME buttons in its left corner: them, the logo and the whole name.
+static f32 wb_brand_min_width(void) {
+    if (!A.csd || !A.window_buttons || !A.wb_gnome || A.brand_name == BRAND_HIDDEN || !g_wb.nleft || !A.font_brand.nfaces) return 0;
+    f32 d = roundf(S(g_wb.themed ? 16 : 24)), gap = roundf(S(g_wb.themed ? 6 : 10)), m = roundf(S(12));
+    f32 x = m + (d + gap) * (f32)g_wb.nleft - gap + roundf(gap * 0.5f) + roundf(S(8)); // as wb_layout and draw_brand place them
+    if (A.brand_logo) {
+        f32 lh = roundf(S(17));
+        x += roundf(lh * 624.f / 456.f) + roundf(S(8));
+    }
+    const char *name = brand_label();
+    return ceilf(x + text_width(&A.font_brand, name, (int)strlen(name)) + S(8) + 1);
 }
 
 // Button positions. Windows: three 46 px cells at the top right. GNOME: circles in the corners the layout names,
@@ -426,16 +522,18 @@ static void wb_layout(f32 W, f32 bh) {
         for (int k = 0; k < WB_COUNT; k++) A.wbtn[k] = (Rect){A.r_wctl.x + bw * (f32)k, 0, k == 2 ? A.r_wctl.w - 2 * bw : bw, bh};
         return;
     }
-    f32 d = roundf(S(g_wb.themed ? 16 : 24)), gap = roundf(S(g_wb.themed ? 6 : 10)), m = roundf(S(12));
+    static const WinButtons ubuntu = {.right = {WB_MIN, WB_MAX, WB_CLOSE}, .nright = 3}; // (until the desktop's arrive)
+    const WinButtons *wb = g_wb.loaded ? &g_wb : &ubuntu;
+    f32 d = roundf(S(wb->themed ? 16 : 24)), gap = roundf(S(wb->themed ? 6 : 10)), m = roundf(S(12));
     f32 pitch = d + gap, half = roundf(gap * 0.5f);
     // no name row above the sidebar (Name: hidden): no room at the top left, so they all go to the right
-    int right[WB_COUNT], nright = 0, nleft = A.r_brand.h > 0 ? g_wb.nleft : 0;
-    if (!nleft) for (int i = 0; i < g_wb.nleft; i++) right[nright++] = g_wb.left[i];
-    for (int i = 0; i < g_wb.nright && nright < WB_COUNT; i++) right[nright++] = g_wb.right[i];
+    int right[WB_COUNT], nright = 0, nleft = A.r_brand.h > 0 ? wb->nleft : 0;
+    if (!nleft) for (int i = 0; i < wb->nleft; i++) right[nright++] = wb->left[i];
+    for (int i = 0; i < wb->nright && nright < WB_COUNT; i++) right[nright++] = wb->right[i];
     for (int side = 0; side < 2; side++) {
         int n = side ? nright : nleft;
         if (!n) continue;
-        const int *ks = side ? right : g_wb.left;
+        const int *ks = side ? right : wb->left;
         f32 cy = roundf((side ? bh : A.r_brand.h) * 0.5f); // centred in the tab bar; on the left, level with the logo
         f32 x0 = side ? W - m - pitch * (f32)n + gap : m; // first circle's left edge
         for (int i = 0; i < n; i++) {

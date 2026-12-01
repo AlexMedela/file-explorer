@@ -1335,6 +1335,7 @@ static void layout(void) {
     f32 W = (f32)A.W, H = (f32)A.H;
     // the sidebar keeps >= 520 px for the panels when the window is narrow
     f32 tb = 0, st = picker_active() ? picker_bar_h() : roundf(S(28)), sb = roundf(MIN(S(CLAMP(A.side_w, 150.f, 480.f)), MAX(S(150), W - S(520))));
+    sb = MAX(sb, MIN(wb_brand_min_width(), roundf(W * 0.5f))); // GNOME buttons in the name row's corner: the whole name still fits
     f32 bh = A.brand_name == BRAND_HIDDEN ? 0 : roundf(S(44)); // logo centred on the tab strip
     A.r_brand = (Rect){0, 0, sb, bh};
     A.r_sidebar = (Rect){0, bh, sb, H - st - bh};

@@ -6307,6 +6307,18 @@ static int run_selftest_m9(void) {
                 ST_CHECK(g_wb.glyph[k][WS_NORMAL].set && g_wb.glyph[k][WS_NORMAL].c.a == 0 && g_wb.glyph[k][WS_BACKDROP].c.a == 0 &&
                          (!g_wb.glyph[k][WS_HOVER].set || g_wb.glyph[k][WS_HOVER].c.a > 0.5f) && g_wb.glyph[k][WS_ACTIVE].c.a > 0.5f);
             ST_CHECK(ST_NEAR(g_wb.glyph[WB_MIN][WS_HOVER].c, 0xddede0) && ST_NEAR(g_wb.glyph[WB_CLOSE][WS_HOVER].c, 0xddede0));
+            // the same rules reached through @import (relative to the importing file); an import loop ends
+            const char *css3 = M9_BASE "/gtk-imp.css", *css4 = M9_BASE "/gtk-loop.css";
+            FILE *c3 = fopen(css3, "w"), *c4 = fopen(css4, "w");
+            ST_CHECK(c3 && c4);
+            if (c3) { fputs("@import url(\"gtk-mb.css\");\n@import 'resource:///org/gtk/x.css';\n", c3); fclose(c3); }
+            if (c4) { fputs("@import \"gtk-loop.css\";\nwindowcontrols > button.close { background-color: #f00; }\n", c4); fclose(c4); }
+            setenv("FE_GTK_CSS", css3, 1);
+            titlebar_apply();
+            ST_CHECK(g_wb.themed && ST_NEAR(g_wb.fill[WB_MAX][WS_HOVER].c, 0xa6e3a1) && ST_NEAR(g_wb.glyph[WB_MIN][WS_HOVER].c, 0xddede0));
+            setenv("FE_GTK_CSS", css4, 1);
+            titlebar_apply();
+            ST_CHECK(!g_wb.themed);
             setenv("FE_GTK_CSS", css_path, 1);
             titlebar_apply();
         }
@@ -6316,6 +6328,25 @@ static int run_selftest_m9(void) {
         ST_CHECK(bc.w > 0 && bm.w > 0 && bx.w > 0 && bc.x == 0 && bc.x < bm.x && bm.x + bm.w <= A.r_brand.x + A.r_brand.w);
         ST_CHECK(fabsf(bx.x + bx.w - (f32)A.W) < 1 && A.r_wctl_l.w > 0 && A.r_wctl.w > 0 && A.r_wctl.w < S(60));
         ST_CHECK(A.wdot[WB_CLOSE].w == roundf(S(16)) && in_rect(bc, A.wdot[WB_CLOSE].x + 1, A.wdot[WB_CLOSE].y + 1));
+        { // the name row widens the sidebar so the whole name fits beside the buttons (at most half the window)
+            int bn0 = A.brand_name;
+            char bt0[sizeof A.brand_text];
+            memcpy(bt0, A.brand_text, sizeof bt0);
+            f32 need = wb_brand_min_width();
+            ST_CHECK(need > 0 && A.r_brand.w >= MIN(need, roundf((f32)A.W * 0.5f)));
+            { // ...as draw_brand lays the row out: the name gets its whole width
+                f32 tx = roundf(A.r_wctl_l.x + A.r_wctl_l.w + S(8)) + (A.brand_logo ? roundf(roundf(S(17)) * 624.f / 456.f) + roundf(S(8)) : 0);
+                const char *nm = brand_label();
+                ST_CHECK(A.r_wctl_l.w > 0 && A.r_brand.w - tx - S(8) >= text_width(&A.font_brand, nm, (int)strlen(nm)));
+            }
+            A.brand_name = BRAND_CUSTOM;
+            snprintf(A.brand_text, sizeof A.brand_text, "A rather long name for this computer");
+            layout();
+            ST_CHECK(wb_brand_min_width() > need && A.r_brand.w >= MIN(wb_brand_min_width(), roundf((f32)A.W * 0.5f)) && A.r_brand.w <= roundf((f32)A.W * 0.5f) + 1);
+            A.brand_name = bn0;
+            memcpy(A.brand_text, bt0, sizeof bt0);
+            layout();
+        }
         f32 d = SDL_GetWindowPixelDensity(A.win);
         #define ST_HIT(px, py) window_hit_test(A.win, &(SDL_Point){(int)((px) / d), (int)((py) / d)}, NULL)
         ST_CHECK(ST_HIT(bm.x + bm.w * 0.5f, bm.y + bm.h * 0.5f) == SDL_HITTEST_NORMAL);
@@ -6366,6 +6397,7 @@ static int run_selftest_m9(void) {
         A.wb_style = WBTN_WINDOWS;
         titlebar_apply();
         ST_CHECK(!A.wb_gnome && wctl_button(WB_MIN).w == roundf(S(46)) && A.r_wctl_l.w == 0);
+        ST_CHECK(wb_brand_min_width() == 0);
         unsetenv("FE_GTK_CSS");
         unsetenv("FE_BUTTON_LAYOUT");
         A.wb_style = WBTN_AUTO;
