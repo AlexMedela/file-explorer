@@ -2664,6 +2664,40 @@ static int run_selftest_m7(void) {
         ST_CHECK(g_fit_tip_len == 0);
     }
 
+    // grid labels: names without spaces break after - and _, before the extension's dot (not inside "11.0.1"),
+    // mid-word only when nothing else fits; the last line takes the rest
+    {
+        Font *f = &A.font;
+        int st[3], ln[3], n;
+#define WRAP(s, w, mx) (n = wrap_name(f, s, (int)strlen(s), (w), st, ln, mx))
+#define LINE(s, k, want) (n > (k) && ln[k] == (int)strlen(want) && !memcmp((s) + st[k], want, strlen(want)))
+        const char *a = "ntfs3-symlink-fix.log";
+        WRAP(a, text_width(f, "ntfs3-symlink-", 14) + 1, 3);
+        ST_CHECK(n == 2 && LINE(a, 0, "ntfs3-symlink-") && LINE(a, 1, "fix.log"));
+        const char *b = "steam-42700.log";
+        WRAP(b, text_width(f, "steam-42700.l", 13), 3);
+        ST_CHECK(n == 2 && LINE(b, 0, "steam-42700") && LINE(b, 1, ".log"));
+        const char *c = "ghidra_11.0.1_PUBLIC";
+        WRAP(c, text_width(f, "ghidra_11.0.1_P", 15), 3);
+        ST_CHECK(n == 2 && LINE(c, 0, "ghidra_11.0.1_") && LINE(c, 1, "PUBLIC"));
+        WRAP(c, text_width(f, "ghidra_11.0", 11), 2); // "11.0.1" isn't split at its dots
+        ST_CHECK(n == 2 && LINE(c, 0, "ghidra_") && LINE(c, 1, "11.0.1_PUBLIC"));
+        const char *d = "abcdefghijklmnopqrstuvwxyz";
+        WRAP(d, text_width(f, "abcdefghij", 10), 2);
+        ST_CHECK(n == 2 && LINE(d, 0, "abcdefghij") && LINE(d, 1, "klmnopqrstuvwxyz"));
+        const char *e = "two words.txt";
+        WRAP(e, text_width(f, "two words", 9), 3); // a space is dropped where it breaks
+        ST_CHECK(n == 2 && LINE(e, 0, "two words") && LINE(e, 1, ".txt"));
+        WRAP(e, text_width(f, "two wo", 6), 2);
+        ST_CHECK(n == 2 && LINE(e, 0, "two") && LINE(e, 1, "words.txt"));
+        WRAP("Videos", S(200), 2);
+        ST_CHECK(n == 1 && ln[0] == 6);
+        WRAP(d, 1, 2); // narrower than a character: still one per line, no endless loop
+        ST_CHECK(n == 2 && ln[0] == 1 && st[1] == 1);
+#undef WRAP
+#undef LINE
+    }
+
 m7_done:
     st_rmrf(M7_BASE);
     if (st_fail) { fprintf(stderr, "SELFTEST-M7: %d failure(s)\n", st_fail); return 1; }

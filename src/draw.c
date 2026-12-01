@@ -513,5 +513,98 @@ static void draw_text_fit(Font *f, f32 x, f32 y, f32 maxw, const char *s, int le
     draw_text(f, ex, y, ELLIPSIS, 3, c);
 }
 
+// The longest start of s (whole characters) at most maxw wide, in bytes; 0 when not even the first character fits.
+static int text_fit_len(Font *f, const char *s, int len, f32 maxw) {
+    if (text_width(f, s, len) <= maxw) return len;
+    if (text_complex(s, len)) { // shaped widths don't add up per character: bisect
+        int lo = 0, hi = len;
+        while (lo < hi) {
+            int mid = (lo + hi + 1) / 2;
+            while (mid > lo && ((u8)s[mid] & 0xC0) == 0x80) mid--;
+            if (mid == lo) {
+                mid = lo + 1;
+                while (mid < hi && ((u8)s[mid] & 0xC0) == 0x80) mid++;
+            }
+            if (text_width(f, s, mid) <= maxw) lo = mid;
+            else hi = mid - 1;
+        }
+        while (lo > 0 && ((u8)s[lo] & 0xC0) == 0x80) lo--;
+        return lo;
+    }
+    const char *p = s, *end = s + len;
+    f32 acc = 0;
+    while (p < end) {
+        const char *q = p;
+        acc += font_glyph(f, utf8_decode(&q, end))->adv;
+        if (acc > maxw) break;
+        p = q;
+    }
+    return (int)(p - s);
+}
+
+// Draw a line that may not fit maxw elided in the middle ("start...end"), so the end of a file name - its extension -
+// stays readable. Shaped text is elided at the end (draw_text_fit). No tooltip of its own: the caller offers one.
+static void draw_text_fit_mid(Font *f, f32 x, f32 y, f32 maxw, const char *s, int len, Color c) {
+    if (maxw <= 0) return;
+    if (text_complex(s, len) || text_width(f, s, len) <= maxw) { draw_text_fit(f, x, y, maxw, s, len, c, 0); return; }
+    f32 avail = maxw - text_width(f, ELLIPSIS, 3), tw = 0;
+    if (avail <= 0) return;
+    const char *end = s + len, *t = end; // the tail: whole characters from the end, up to half the room
+    while (t > s) {
+        const char *q = t - 1;
+        while (q > s && ((u8)*q & 0xC0) == 0x80) q--;
+        const char *r = q;
+        f32 a = font_glyph(f, utf8_decode(&r, end))->adv;
+        if (tw + a > avail * 0.5f) break;
+        tw += a;
+        t = q;
+    }
+    int head = text_fit_len(f, s, (int)(t - s), avail - tw);
+    f32 ex = draw_text(f, x, y, s, head, c);
+    ex = draw_text(f, ex, y, ELLIPSIS, 3, c);
+    draw_text(f, ex, y, t, (int)(end - t), c);
+}
+
+// Whether a file name may break onto a new line just before s[i] (other than at a space): after a dash, underscore,
+// comma, plus or closing bracket; before an opening bracket; before a dot (".tar.gz" stays together) unless the dot
+// sits between digits ("11.0.1").
+static bool name_break_before(const char *s, int len, int i) {
+    char a = s[i - 1], b = s[i];
+    if (a == ' ' || b == ' ') return false;
+    if (strchr("-_,;+~)]}", a) && !strchr("-_.,;)]}", b)) return true;
+    if (b == '.' && a != '.') return !(i + 1 < len && a >= '0' && a <= '9' && s[i + 1] >= '0' && s[i + 1] <= '9');
+    if (strchr("([{", b) && !strchr("([{", a)) return true;
+    return false;
+}
+
+// Wrap a file name into at most max lines of maxw, the way GNOME Files does: each line as long as fits, broken at the
+// last space or name_break_before() that fits, mid-word only when nothing else does. The last line takes the rest of
+// the name (the caller elides it when it's too long: draw_text_fit_mid). Returns the number of lines.
+static int wrap_name(Font *f, const char *s, int len, f32 maxw, int *starts, int *lens, int max) {
+    int n = 0, i = 0;
+    while (i < len && n < max) {
+        int rest = len - i;
+        starts[n] = i;
+        if (n == max - 1 || text_width(f, s + i, rest) <= maxw) { lens[n++] = rest; break; }
+        int fit = text_fit_len(f, s + i, rest, maxw), cut = -1, next = -1;
+        for (int j = i + 1; j <= i + fit && j < len; j++) {
+            if (s[j] == ' ') cut = j, next = j + 1; // (the space itself may hang past the edge)
+            else if (name_break_before(s, len, j)) cut = next = j;
+        }
+        if (cut < 0) { // one long word: as many characters as fit (at least one)
+            cut = i + fit;
+            if (cut == i) {
+                cut++;
+                while (cut < len && ((u8)s[cut] & 0xC0) == 0x80) cut++;
+            }
+            next = cut;
+        }
+        lens[n++] = cut - i;
+        i = next;
+        while (i < len && s[i] == ' ') i++;
+    }
+    return n;
+}
+
 // Vertically center a line of text in a box of height h starting at y.
 static inline f32 text_y(Font *f, f32 y, f32 h) { return roundf(y + (h - (f->ascent + f->descent)) * 0.5f); }
