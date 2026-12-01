@@ -598,7 +598,10 @@ static void on_mouse_down_pane(Pane *p, SDL_MouseButtonEvent *b, f32 x, f32 y) {
             }
         }
         if (r < 0) {
-            if (!ctrl && !shift) sel_clear(p);
+            if (!ctrl && !shift) { // clicking off: nothing selected and no cursor outline left behind, as in a fresh folder
+                sel_clear(p);
+                p->cursor = p->anchor = -1;
+            }
             if (b->clicks == 2 && A.dblclick_up && !ctrl && !shift) { // double-click on empty space: parent folder
                 drag_cancel();
                 if (p->search_q[0]) search_exit(p);
