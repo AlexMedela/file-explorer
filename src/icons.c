@@ -486,11 +486,23 @@ static NSVGimage *icon_image(int id) {
 
 #include "system_icons.c"
 
+// Whether badge BADGE_* has desktop-theme pixels at px. The badges only exist under File icons = System; the link
+// takes the desktop theme's own emblem first, the share badge its symbolic emblem, and the app's marks have no names.
+static bool badge_from_desktop(int badge, int px) {
+    return icon_system_selected() && sysi_pixels(badge_art_id(badge), px) != NULL;
+}
+
+// Whether the badge is the app's own artwork right now: no custom-theme emblem and no desktop-theme emblem.
+static bool badge_is_bundled(int badge, int px) {
+    CustomIconTheme *c = icon_custom();
+    return !(c && c->badge[badge]) && !badge_from_desktop(badge, px);
+}
+
 // The link badge's pixels came from the desktop icon theme: draw that emblem's own artwork instead of tinting its
 // alpha mask (a full-colour emblem becomes a plain disc when flattened). A custom theme's emblem wins, and any other
 // File icons set keeps its own or the app's mark.
 static bool link_badge_from_desktop(int px) {
-    return icon_system_selected() && sysi_pixels(badge_art_id(BADGE_LINK), px) != NULL;
+    return badge_from_desktop(BADGE_LINK, px);
 }
 
 // Preserve icon hue and internal shading while improving pale artwork on light navigation surfaces. Raw icon pixels
