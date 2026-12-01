@@ -40,7 +40,7 @@ static const OptDef g_opts[] = {
     {OC_APPEARANCE, OK_BOOL, OPT_SMOOTH, "Smooth scrolling", "Ease scrolling, go further on quick wheel turns, let touchpad swipes glide on"},
     {OC_APPEARANCE, OK_CHOICE, OPT_TAB_STYLE, "Tab style", "Classic: the open tab joins the folder below it, above the navigation bar; Pills: rounded tabs centred in a box below it"},
     {OC_APPEARANCE, OK_CHOICE, OPT_TITLE_BAR, "Title bar", "Window buttons and dragging: the desktop's own title bar (System), or Explorer's own on every desktop (Default)"},
-    {OC_APPEARANCE, OK_BOOL, OPT_WINDOW_BUTTONS, "Window buttons", "Minimise, maximise and close at the top right of Explorer's own title bar; without them, the desktop's keys close it"},
+    {OC_APPEARANCE, OK_BOOL, OPT_WINDOW_BUTTONS, "Window buttons", "Minimise, maximise and close in Explorer's own title bar (top right, or where GNOME's button layout puts them); without them, the desktop's keys close it"},
     {OC_APPEARANCE, OK_CHOICE, OPT_WB_STYLE, "Window button style", "GNOME: round, placed and coloured like your desktop's (Automatic: on GNOME)"},
     {OC_APPEARANCE, OK_BOOL, OPT_ROUND_CORNERS, "Rounded corners", "Round the window's corners with a drop shadow"},
     {OC_BADGES, OK_BADGE, OPT_BADGE_GIT, "Git", "Git repository folders, and their tag (a swatch, or #RRGGBB / #RGB then Enter; empty: grey)"},
