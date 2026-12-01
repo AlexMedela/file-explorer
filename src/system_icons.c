@@ -272,13 +272,12 @@ static u8 *sysi_raster(const char *path, int px, u32 ink) {
 
 // Freedesktop names for a bundled icon id, most specific first (the generic folder / document last).
 static int sysi_names(int id, const char **out) {
-    // the link and share badges (File icons > System only, see sysi_pixels): the theme's symbolic emblems, which are
-    // one-colour shapes made to be tinted. The link also accepts the legacy "symbolic-link" name after the symbolic
-    // one. Never the full-colour "emblem-symbolic-link" (Yaru's is a blue disc with a white arrow: in the badge's one
-    // colour it would be a plain disc). Git keeps the app's logo; Borg has no freedesktop emblem.
+    // the link and share badges (File icons > System only, see sysi_pixels): the desktop theme's own artwork. The
+    // link takes the full-colour emblem first (drawn in its own colours by draw_badge), then the symbolic and legacy
+    // names. The share badge keeps only its symbolic emblem; Git keeps the app's logo; Borg has no freedesktop emblem.
     if (id >= ICON_BADGE_BASE && id < ICON_BADGE_BASE + BADGE_COUNT) {
         int b = id - ICON_BADGE_BASE;
-        if (b == BADGE_LINK) { out[0] = "emblem-symbolic-link-symbolic"; out[1] = "symbolic-link"; return 2; }
+        if (b == BADGE_LINK) { out[0] = "emblem-symbolic-link"; out[1] = "emblem-symbolic-link-symbolic"; out[2] = "symbolic-link"; return 3; }
         if (b == BADGE_SHARE) { out[0] = "emblem-shared-symbolic"; return 1; }
         return 0;
     }
@@ -365,8 +364,8 @@ static void sysi_job(void *arg) { // (worker)
 
 // The desktop's pixels for bundled icon id at px, NULL while they're on their way or if it has none (draw the
 // bundled one). The first ask starts the lookup.
-// The badges only while File icons > System is selected (with any other set they're that set's or the app's own), and
-// only their symbolic emblems (sysi_names).
+// The badges only while File icons > System is selected (with any other set they're that set's or the app's own).
+// The link tries the desktop theme's own emblem first (sysi_names); the share badge uses its symbolic emblem.
 static const u8 *sysi_pixels(int id, int px) {
     bool badge = id >= ICON_BADGE_BASE && id < ICON_BADGE_BASE + BADGE_COUNT;
     if (badge && !icon_system_selected()) return NULL;
