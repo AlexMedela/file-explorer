@@ -536,6 +536,15 @@ static void norepo_add(u64 key) {
     pthread_mutex_unlock(&g_norepo.mtx);
 }
 
+// A mount can put a repository at a path whose folder time didn't change: the cached "no repository" answers no
+// longer say anything about it. Any thread may be probing while this runs, hence the lock.
+static void git_norepo_clear(void) {
+    pthread_mutex_lock(&g_norepo.mtx);
+    if (g_norepo.cap) memset(g_norepo.k, 0, (size_t)g_norepo.cap * sizeof *g_norepo.k);
+    g_norepo.n = 0;
+    pthread_mutex_unlock(&g_norepo.mtx);
+}
+
 // Whether subfolder i of the job is a Git or Borg repository; *g filled when it is (the name not set).
 static bool git_sub_probe(GitSubsJob *j, int i, char **bfs, int nbfs, time_t now, GitSub *g) {
     char dir[PATH_MAX], probe[PATH_MAX + 8], gitdir[PATH_MAX];
