@@ -201,7 +201,8 @@ a few lines of shell integration after your own startup files (bash: `--rcfile` 
 just updates and what you typed stays. Other shells, or one whose startup files fail before that, get a `cd` typed. A
 `fastfetch` your startup files or fish's greeting run is skipped in the panel (typed at its prompt, it runs). Tabs that had it open get it back after a restart, with
 a new shell; `terminal_panel_height` is its height. Terminal tabs: Shift+F4 opens a terminal tab in the current
-folder (an SSH session in the same remote folder for SFTP connections); right-click for a local or an external terminal. The external
+folder (an SSH session in the same remote folder for SFTP connections); right-click for a local or an external terminal (right-click a folder to open it there; in tree view a
+file opens its subfolder). The external
 terminal is `$TERMINAL`, else xdg-terminal-exec, else the desktop's own; Options > Integration > Terminal app picks one of
 the terminals installed instead, or type an executable name or absolute path (no arguments) in Terminal executable and
 press Apply; Default clears it back to Automatic (`external_terminal=`; the list holds the usual ones on `$PATH` and

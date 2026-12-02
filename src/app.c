@@ -542,6 +542,8 @@ typedef struct {
     f32 ox, oy;
     bool folder;     // the folder's own menu (empty space, the ... button): its actions are about the folder,
     bool act_folder; // not the selection or the cursor (set while one of them runs)
+    bool item;       // an item's right-click menu (its terminals open in that item's folder)
+    bool act_item;   // (set while one of its actions runs)
 } Menu;
 #define MENU_RADIUS roundf(S(9))      // menus' corners
 #define MENU_JOIN_RADIUS roundf(S(9)) // the rounded inside corners where a submenu meets its menu
@@ -6434,6 +6436,20 @@ static void paste_dir(Pane *p, char *out, size_t cap) {
     }
 }
 
+// Where a terminal opened from a menu starts: an item's menu opens it in that folder (tree view: in the subfolder a
+// file sits in); the folder's menu, F4 and Shift+F4 in the pane's folder.
+static void term_dir(Pane *p, char *out, size_t cap) {
+    snprintf(out, cap, "%s", p->path);
+    if (!A.menu.act_item || pane_du_on(p) || !p->L || !p->order || p->cursor < 0 || p->cursor >= (i64)p->count) return;
+    const Entry *e = &p->L->entries[p->order[p->cursor]];
+    path_join(out, cap, p->path, e->name);
+    if (!(e->flags & ENT_DIR)) {
+        char *sl = strrchr(e->name, '/') ? strrchr(out, '/') : NULL;
+        if (sl) *sl = 0;
+        else snprintf(out, cap, "%s", p->path);
+    }
+}
+
 static void drop_menu_do(int act);
 static void open_with_menu_app(Pane *p, int k);
 #define ACT_UA_BASE 700 // custom actions (*.action files): + index in g_ua
@@ -6589,11 +6605,11 @@ static void do_action(Pane *p, int act) {
         toast(n > 1 ? "Copied %d paths" : "Copied path", n);
         break;
     }
-    case ACT_TERMINAL: open_terminal(p->path); break;
+    case ACT_TERMINAL: { char d[PATH_MAX]; term_dir(p, d, sizeof d); open_terminal(d); break; }
     case ACT_TERM_PANEL: dock_toggle(); break;
     case ACT_TERM_FOCUS: dock_focus_toggle(); break;
-    case ACT_TERMINAL_LOCAL: term_tab_open(p->path, NULL); break;
-    case ACT_TERMINAL_EXTERNAL: ext_terminal(p->path); break;
+    case ACT_TERMINAL_LOCAL: { char d[PATH_MAX]; term_dir(p, d, sizeof d); term_tab_open(d, NULL); break; }
+    case ACT_TERMINAL_EXTERNAL: { char d[PATH_MAX]; term_dir(p, d, sizeof d); ext_terminal(d); break; }
     case ACT_TERM_COPY: if (active_term()) term_copy(active_term()); break;
     case ACT_TERM_PASTE: if (active_term()) term_paste(active_term()); break;
     case ACT_TERM_CLEAR: if (active_term()) term_clear_scrollback(active_term()); break;
@@ -8144,6 +8160,7 @@ static void menu_open(Pane *p, f32 x, f32 y, bool on_item) {
     menu_filter_hidden(m);
     menu_finish(x, y);
     m->folder = !on_item;
+    m->item = on_item;
 }
 
 static void menu_add_check(const char *label, int act, bool checked, bool enabled) {
@@ -9218,7 +9235,7 @@ static void menu_layout(Menu *m, f32 x, f32 y, f32 x_left) {
     m->r = (Rect){roundf(x), roundf(y), w, h};
     m->scroll = CLAMP(m->scroll, 0.f, MAX(0.f, m->content_h - m->r.h));
     m->open = true;
-    m->folder = false;
+    m->folder = m->item = false;
     A.redraw = true;
 }
 
@@ -9358,8 +9375,9 @@ static void menu_activate(int i) {
     f32 ox = m->ox, oy = m->oy;
     Pane *mp = m->pane;
     m->act_folder = m->folder;
+    m->act_item = m->item;
     if (mp && pane_exists(mp)) do_action(mp, m->items[i].act);
-    m->act_folder = false;
+    m->act_folder = m->act_item = false;
     if (keep && reopen && mp && pane_exists(mp)) {
         int hv = i;
         reopen(mp, ox, oy);
@@ -9377,8 +9395,9 @@ static void menu_sub_activate(int i) {
     if (!ok) return;
     Pane *mp = m->pane;
     m->act_folder = m->folder;
+    m->act_item = m->item;
     if (mp && pane_exists(mp)) do_action(mp, act);
-    m->act_folder = false;
+    m->act_folder = m->act_item = false;
 }
 
 static void menu_move_in(Menu *m, int dir) {

@@ -5777,6 +5777,24 @@ static int run_selftest_m9(void) {
         A.ren_pane = NULL;
         st_wait();
     }
+    // an item's menu opens terminals in that folder (a file: the subfolder it sits in); without the menu, the pane's
+    {
+        const char *rows[2] = {"tree/deep", "tree/renamed.txt"}, *want[2] = {"terminal:" M9_BASE "/tree/deep", "terminal:" M9_BASE "/tree"};
+        for (int k = 0; k < 2; k++) {
+            f32 ry = st_row_y(p, rows[k]), rx = p->ly.col_name + S(60);
+            st_mouse(SDL_EVENT_MOUSE_BUTTON_DOWN, rx, ry, SDL_BUTTON_RIGHT, 1, 0);
+            st_mouse(SDL_EVENT_MOUSE_BUTTON_UP, rx, ry, SDL_BUTTON_RIGHT, 1, 0);
+            int ext = -1;
+            for (int i = 0; i < A.menu.n; i++)
+                if (A.menu.items[i].act == ACT_TERMINAL_EXTERNAL) ext = i;
+            ST_CHECK(A.menu.open && ext >= 0);
+            A.last_opened[0] = 0;
+            menu_activate(ext);
+            ST_CHECK(!strcmp(A.last_opened, want[k]));
+        }
+        do_action(p, ACT_TERMINAL_EXTERNAL);
+        ST_CHECK(!strcmp(A.last_opened, "terminal:" M9_BASE));
+    }
     // chevron click collapses
     {
         f32 ry2 = st_row_y(p, "tree");
