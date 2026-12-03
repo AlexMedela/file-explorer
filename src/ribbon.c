@@ -76,7 +76,7 @@ static int ribbon_lines(f32 len) {
 
 // The entry under the cursor of the pane (NULL: none, or a line of a contents search).
 static Entry *ribbon_cursor_entry(Pane *p) {
-    if (!p || !p->L || !p->order || p->cursor < 0 || p->cursor >= (i64)p->count) return NULL;
+    if (!p || !p->L || !p->order || pane_cur(p) < 0 || p->cursor >= (i64)p->count) return NULL;
     Entry *e = &p->L->entries[p->order[p->cursor]];
     return e->flags & ENT_MATCH ? NULL : e;
 }

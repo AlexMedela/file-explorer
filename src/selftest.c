@@ -5459,6 +5459,25 @@ static int run_selftest_m9(void) {
     st_mouse(SDL_EVENT_MOUSE_BUTTON_UP, rx, ry, SDL_BUTTON_LEFT, 1, SDL_KMOD_NONE);
     st_wait();
     ST_CHECK(!strcmp(active_pane()->path, M9_BASE));
+    // clicking off the rows: nothing selected, the cursor keeps its row but isn't shown or acted on
+    i64 c0 = p->cursor;
+    ST_CHECK(c0 >= 0 && p->sel_count == 1 && !p->cur_hidden);
+    st_mouse(SDL_EVENT_MOUSE_BUTTON_DOWN, rx, ey, SDL_BUTTON_LEFT, 1, SDL_KMOD_NONE);
+    st_mouse(SDL_EVENT_MOUSE_BUTTON_UP, rx, ey, SDL_BUTTON_LEFT, 1, SDL_KMOD_NONE);
+    ST_CHECK(p->sel_count == 0 && p->cursor == c0 && p->cur_hidden && pane_cur(p) < 0);
+    {
+        int n = -1;
+        char **v = pane_selection_paths(p, &n); // Delete, Copy... have nothing to take
+        ST_CHECK(!v && n == 0);
+    }
+    st_key(SDLK_RETURN, SDL_KMOD_NONE); // Enter doesn't open the unseen row
+    st_wait();
+    ST_CHECK(!strcmp(active_pane()->path, M9_BASE));
+    pane_refresh(p); // a refresh of the same folder keeps it hidden
+    st_wait();
+    ST_CHECK(p->cur_hidden && p->sel_count == 0);
+    st_key(SDLK_DOWN, SDL_KMOD_NONE); // the arrows go on from it and show it again
+    ST_CHECK(!p->cur_hidden && p->cursor == MIN(c0 + 1, (i64)p->count - 1) && p->sel_count == 1);
 
     // --- the external terminal (Options > Integration): one executable field with Apply/Default ---
     ST_CHECK(!g_external_terminal[0]);

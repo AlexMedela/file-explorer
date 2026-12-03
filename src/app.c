@@ -247,6 +247,7 @@ typedef struct Pane {
     u8 *sel;        // per-entry selection flags
     u32 sel_count;
     i64 cursor, anchor;
+    bool cur_hidden; // clicked off the items: the cursor keeps its place but isn't shown or acted on until a move
     f64 scroll, scroll_target;
     f32 rb_scroll; // the ribbon (Scroll): slid along by
     int sort_key;
@@ -3558,6 +3559,7 @@ static void pane_drop_prev(Pane *p) {
 static void pane_load_ex(Pane *p, const char *path_in, bool scan) {
     char path[PATH_MAX]; // path_in may alias p->path
     snprintf(path, sizeof path, "%s", path_in);
+    if (strcmp(path, p->path)) p->cur_hidden = false;
     char ti[PATH_MAX];
     int dt = trash_drive_of(path);
     if (dt >= 0 && !strcmp(path + strlen(g_troots[dt].dir), "/files")) trash_dirs(path, sizeof path, ti, sizeof ti); // a drive's trash: the one Trash
@@ -3908,6 +3910,9 @@ static f32 tree_indent(const Listing *L, const Entry *e) {
     return roundf(S(16)) * (f32)(ent_depth(L, e->name) + 1);
 }
 
+// The cursor that stands in for an empty selection: none while it's hidden, so nothing unseen gets acted on.
+static i64 pane_cur(const Pane *p) { return p->cur_hidden ? -1 : p->cursor; }
+
 static char **pane_selected_names(Pane *p, int *n) {
     *n = 0;
     if (!p->order || !p->sel_count) return NULL;
@@ -3968,6 +3973,7 @@ static void move_cursor(Pane *p, i64 pos, bool shift, bool ctrl) {
         p->anchor = pos;
     }
     p->cursor = pos;
+    p->cur_hidden = false;
     ensure_visible(p, pos);
     A.redraw = true;
 }
@@ -4253,6 +4259,7 @@ static void pane_poll(Pane *p) {
         p->reload_no_select = false;
         if (pos < 0 && p->count) pos = 0;
         p->cursor = p->anchor = pos;
+        if (focus) p->cur_hidden = false; // a picked item (renamed, created, the folder came from) is shown
         f64 ptop = (f64)(pos / MAX(1, ly->per_row)) * ly->cell_h;
         if (focus && (ptop < p->scroll || ptop + ly->cell_h > p->scroll + ly->list.h))
             p->scroll = ptop - ly->list.h * 0.5;
@@ -5981,7 +5988,7 @@ static char **pane_selection_paths(Pane *p, int *n) {
     *n = 0;
     if (pane_du_on(p)) return du_selection_paths(p, n); // disk usage: the item picked in the map
     if (!p->order) return NULL;
-    bool use_cursor = !p->sel_count && p->cursor >= 0;
+    bool use_cursor = !p->sel_count && pane_cur(p) >= 0;
     u32 cnt = use_cursor ? 1 : p->sel_count;
     if (!cnt) return NULL;
     char **v = xmalloc(cnt * sizeof(char *));
@@ -6028,6 +6035,7 @@ static void begin_rename(Pane *p, i64 pos) {
     te_set(&A.ren_te, base, 0, stem);
     A.edit_pane = NULL;
     p->cursor = p->anchor = pos;
+    p->cur_hidden = false;
     ensure_visible(p, pos);
     A.redraw = true;
 }
@@ -6927,7 +6935,7 @@ static char **arc_selection(Pane *p, int *n) {
     char **v = xmalloc((size_t)MAX(p->sel_count, 1u) * sizeof(char *));
     for (u32 i = 0; i < p->count; i++) {
         u32 e = p->order[i];
-        if (!p->sel[e] && !(p->sel_count == 0 && (i64)i == p->cursor)) continue;
+        if (!p->sel[e] && !(p->sel_count == 0 && (i64)i == pane_cur(p))) continue;
         char m[PATH_MAX];
         if (inner[0]) snprintf(m, sizeof m, "%s/%s", inner, p->L->entries[e].name);
         else snprintf(m, sizeof m, "%s", p->L->entries[e].name);
@@ -7544,7 +7552,7 @@ static char **ua_selection(Pane *p, int *n, bool **dirs) {
     *n = 0;
     *dirs = NULL;
     if (!p->order || !p->L) return NULL;
-    bool use_cursor = !p->sel_count && p->cursor >= 0 && p->cursor < (i64)p->count;
+    bool use_cursor = !p->sel_count && pane_cur(p) >= 0 && p->cursor < (i64)p->count;
     u32 cnt = use_cursor ? 1 : p->sel_count;
     if (!cnt) return NULL;
     char **v = xmalloc(cnt * sizeof(char *));
@@ -8602,7 +8610,7 @@ static void trash_restore(Pane *p, bool all) {
          **aux = xmalloc((size_t)cap * sizeof(char *));
     for (u32 i = 0; i < p->count; i++) {
         Entry *e = &p->L->entries[p->order[i]];
-        if (!all && !p->sel[p->order[i]] && !(p->sel_count == 0 && (i64)i == p->cursor)) continue;
+        if (!all && !p->sel[p->order[i]] && !(p->sel_count == 0 && (i64)i == pane_cur(p))) continue;
         char orig[PATH_MAX], date[32], sp[PATH_MAX + 16], ip[PATH_MAX + 16];
         if (!trash_info(e->name, orig, sizeof orig, date, sizeof date) || !trash_item_paths(e->name, sp, ip, sizeof ip, NULL, 0)) continue;
         if (n == cap) {
@@ -8755,7 +8763,7 @@ static void trash_delete(Pane *p, bool all) {
     char **names = xmalloc((size_t)MAX(1, L ? L->count : 0) * sizeof(char *));
     for (u32 i = 0; L && i < (all ? L->count : p->count); i++) {
         u32 ei = all ? i : p->order[i];
-        if (!all && !p->sel[ei] && !(p->sel_count == 0 && (i64)i == p->cursor)) continue;
+        if (!all && !p->sel[ei] && !(p->sel_count == 0 && (i64)i == pane_cur(p))) continue;
         names[n++] = (char *)L->entries[ei].name;
     }
     trash_confirm_delete(names, n, all);
@@ -9500,7 +9508,7 @@ static void drag_facts(Pane *p) {
     snprintf(g_dragf.parent, sizeof g_dragf.parent, "%s", p->path);
     if (pane_du_on(p) || !p->order) return;
     // tree view rows are relative paths: items from expanded subfolders sit in other folders than the pane's
-    bool use_cursor = !p->sel_count && p->cursor >= 0, any = false;
+    bool use_cursor = !p->sel_count && pane_cur(p) >= 0, any = false;
     char parent[PATH_MAX];
     for (u32 i = 0; i < p->count; i++) {
         if (use_cursor ? (i64)i != p->cursor : !p->sel[p->order[i]]) continue;
@@ -13854,7 +13862,7 @@ static void preview_update(void) {
     i64 mtime = 0;
     int line = 0; // contents search: the matching line (a file's first one)
     if (pane_du_on(p) && du_pick_path(p, path, sizeof path)) { // disk usage: the picked item, at any depth
-    } else if (p->order && p->cursor >= 0 && p->cursor < (i64)p->count) {
+    } else if (p->order && pane_cur(p) >= 0 && p->cursor < (i64)p->count) {
         u32 ei = p->order[p->cursor];
         Entry *e = &p->L->entries[ei];
         path_join(path, sizeof path, p->path, e->name);

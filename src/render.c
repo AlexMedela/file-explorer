@@ -1972,7 +1972,7 @@ static void draw_cells(Pane *p, bool active, i64 hover, u32 sel_col, u32 sel_cur
         r.y = roundf(r.y);
         u32 ei = p->order[i];
         Entry *e = &L->entries[ei];
-        bool sel = p->sel[ei], cur = i == p->cursor, hidden = e->flags & ENT_HIDDEN;
+        bool sel = p->sel[ei], cur = i == pane_cur(p), hidden = e->flags & ENT_HIDDEN;
         Rect bg = {r.x + S(3), r.y + S(2), r.w - S(6), r.h - S(4)};
         f32 rad = p->view == VIEW_GRID ? S(8) : S(5);
         if (sel) draw_rrect(bg.x, bg.y, bg.w, bg.h, rad, C(cur ? sel_cur : sel_col));
@@ -3003,7 +3003,7 @@ static void draw_list(Pane *p, bool active) {
         if (i >= (i64)p->count) break;
         u32 ei = p->order[i];
         Entry *e = &L->entries[ei];
-        bool sel = p->sel[ei], cur = i == p->cursor;
+        bool sel = p->sel[ei], cur = i == pane_cur(p);
         ly->drawn++;
         if (A.alt_rows && (i & 1) && !sel) draw_rect(lr.x, y, ly->track.x - lr.x, rh, C(COL_ALT_ROW));
         if (sel) draw_rrect(rx, y + 1, rw, rh - 2, S(5), C(cur ? sel_cur : sel_col));
@@ -4517,7 +4517,7 @@ static void draw_preview(void) {
         return;
     }
 
-    Entry *e = (L && p->order && p->cursor >= 0 && p->cursor < (i64)p->count) ? &L->entries[p->order[p->cursor]] : NULL;
+    Entry *e = (L && p->order && pane_cur(p) >= 0 && p->cursor < (i64)p->count) ? &L->entries[p->order[p->cursor]] : NULL;
     if (e && (e->flags & ENT_MATCH)) e = &L->entries[content_file_of(L, p->order[p->cursor])]; // a line: its file's details
     bool ready = A.pv && !strcmp(A.pv->path, A.pv_want);
     PreviewResult *pv = ready ? A.pv : NULL;
@@ -4736,7 +4736,7 @@ static void draw_quicklook(void) {
     Pane *p = active_pane();
     Font *f = &A.font_brand, *fs = &A.font_small;
     Listing *L = p->L;
-    Entry *e = (L && p->order && p->cursor >= 0 && p->cursor < (i64)p->count) ? &L->entries[p->order[p->cursor]] : NULL;
+    Entry *e = (L && p->order && pane_cur(p) >= 0 && p->cursor < (i64)p->count) ? &L->entries[p->order[p->cursor]] : NULL;
     if (e && (e->flags & ENT_MATCH)) e = &L->entries[content_file_of(L, p->order[p->cursor])];
     const char *name = e ? (strrchr(e->name, '/') ? strrchr(e->name, '/') + 1 : e->name) : (p->path[1] ? path_basename(p->path) : "/");
     bool is_dir = e ? (e->flags & ENT_DIR) : true;
