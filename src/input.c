@@ -183,6 +183,11 @@ static void on_key(SDL_KeyboardEvent *k) {
     // navigation and selection (not rebindable)
     int pr = MAX(1, p->ly.per_row);
     i64 page = MAX(1, (i64)(p->ly.list.h / p->ly.cell_h) - 1) * pr;
+    // a hidden cursor: Left/Right on a tree or contents row would fold one unseen, so they only show it
+    if (p->cur_hidden && (k->key == SDLK_LEFT || k->key == SDLK_RIGHT) && p->L && (p->L->tree || p->L->is_content)) {
+        p->cur_hidden = false;
+        return;
+    }
     switch (k->key) {
     case SDLK_DOWN: move_cursor(p, p->cursor < 0 ? 0 : MIN(p->cursor + pr, (i64)p->count - 1), shift, ctrl); break;
     case SDLK_UP: move_cursor(p, p->cursor < 0 ? 0 : (p->cursor >= pr ? p->cursor - pr : p->cursor), shift, ctrl); break;
@@ -190,7 +195,7 @@ static void on_key(SDL_KeyboardEvent *k) {
     case SDLK_PAGEUP: move_cursor(p, p->cursor - page, shift, ctrl); break;
     case SDLK_HOME: move_cursor(p, 0, shift, ctrl); break;
     case SDLK_END: move_cursor(p, (i64)p->count - 1, shift, ctrl); break;
-    case SDLK_RETURN: case SDLK_KP_ENTER: open_entry(p, p->cursor, ctrl); break;
+    case SDLK_RETURN: case SDLK_KP_ENTER: open_entry(p, pane_cur(p), ctrl); break;
     case SDLK_BACKSPACE:
         if (p->search_q[0]) search_exit(p);
         else pane_up(p);
@@ -241,7 +246,7 @@ static void on_key(SDL_KeyboardEvent *k) {
         }
         break;
     case SDLK_SPACE:
-        if (ctrl && p->cursor >= 0) sel_set(p, p->cursor, !p->sel[p->order[p->cursor]]);
+        if (ctrl && p->cursor >= 0) { sel_set(p, p->cursor, !p->sel[p->order[p->cursor]]); p->cur_hidden = false; }
         break;
     default: break;
     }
@@ -451,7 +456,7 @@ static void on_mouse_down_pane(Pane *p, SDL_MouseButtonEvent *b, f32 x, f32 y) {
             i64 r = item_at(p, x, y);
             if (r >= 0) {
                 if (!p->sel[p->order[r]]) move_cursor(p, r, false, false);
-                else p->cursor = r;
+                else { p->cursor = r; p->cur_hidden = false; }
                 menu_open(p, x, y, true);
             } else {
                 sel_clear(p);
@@ -598,9 +603,9 @@ static void on_mouse_down_pane(Pane *p, SDL_MouseButtonEvent *b, f32 x, f32 y) {
             }
         }
         if (r < 0) {
-            if (!ctrl && !shift) { // clicking off: nothing selected and no cursor outline left behind, as in a fresh folder
+            if (!ctrl && !shift) { // clicking off: nothing selected and no outline left behind; the arrow keys go on from it
                 sel_clear(p);
-                p->cursor = p->anchor = -1;
+                p->cur_hidden = true;
             }
             if (b->clicks == 2 && A.dblclick_up && !ctrl && !shift) { // double-click on empty space: parent folder
                 drag_cancel();
@@ -609,6 +614,7 @@ static void on_mouse_down_pane(Pane *p, SDL_MouseButtonEvent *b, f32 x, f32 y) {
             }
             return;
         }
+        p->cur_hidden = false;
         if (A.single_click && b->clicks >= 2) return; // the first click already opened it
         bool was_selected = p->sel[p->order[r]];
         if (ctrl) {

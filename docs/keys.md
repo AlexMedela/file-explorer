@@ -18,6 +18,7 @@ Every shortcut can be changed in Options → Keyboard (Ctrl+,).
 | F5, Ctrl+R | Refresh (also measures folder sizes again from scratch) |
 | Click column header | Sort (click again to reverse) |
 | Drag on empty space / outside a name | Rubber-band select (Ctrl = add), auto-scrolls at edges |
+| Click empty space | Clears the selection and hides the outline of the last item; the arrow keys go on from that item and show it again (Enter, Delete... act on nothing until then) |
 | Ctrl+T / Ctrl+W / Ctrl+Shift+T | New tab / close tab / reopen closed tab (in the active panel; when its tab bar is full the new tab goes to the panel with the most room, and when every bar is full + dims and nothing opens) |
 | Ctrl+Tab, Ctrl+PgUp/PgDn, Ctrl+1…9 | Switch tabs within the active panel (Ctrl+9 = last) |
 | (tab icons) | A tab's icon says what it shows: a pie for **Disk usage**, the snapshots clock (accent colour) for **Snapshots**, else the icon of the network share, cloud remote, phone or backup it is in (at any depth), else the folder's own. At the top of one of those places the tab is named like the sidebar ("OCI VM", not the mount folder's name) |
