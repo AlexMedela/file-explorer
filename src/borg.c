@@ -5,8 +5,9 @@
 
 enum { BORG_NONE, BORG_V1, BORG_V2 };
 
-// A folder's kind: Borg 1 keeps a README and a config file at its top, Borg 2 (borgstore) a config folder with a
-// readme in it. Both start "This is a Borg Backup repository." A few stats, a read only for likely ones (workers).
+// A folder's kind: Borg 1 keeps a README and a config file at its top, Borg 2 a config folder with a readme in it.
+// Both say "This is a Borg Backup repository."; Borg 2 before b18 in config/readme, from b18 in config/config where
+// the readme is a comment. A few stats, a read only for likely ones (workers).
 static int borg_repo_kind(const char *dir) {
     char p[PATH_MAX + 16], line[64];
     struct stat st;
@@ -22,6 +23,7 @@ static int borg_repo_kind(const char *dir) {
         snprintf(p, sizeof p, "%s/archives", dir);
         if (lstat(p, &st) || !S_ISDIR(st.st_mode)) return BORG_NONE;
         snprintf(p, sizeof p, "%s/config/readme", dir);
+        if (lstat(p, &st)) snprintf(p, sizeof p, "%s/config/config", dir); // b18+ keeps the readme as comments here
         kind = BORG_V2;
     } else return BORG_NONE;
     int fd = open(p, O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
@@ -29,7 +31,7 @@ static int borg_repo_kind(const char *dir) {
     ssize_t n = read(fd, line, sizeof line - 1);
     close(fd);
     line[n > 0 ? n : 0] = 0;
-    return !strncmp(line, "This is a Borg Backup repository", 32) ? kind : BORG_NONE;
+    return strstr(line, "This is a Borg Backup repository") ? kind : BORG_NONE;
 }
 
 // Where our mounts live: <runtime>/fe-borg/<repo name>-<hash of where it is>.
