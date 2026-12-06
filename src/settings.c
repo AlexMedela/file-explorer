@@ -99,6 +99,8 @@ static void settings_defaults(void) {
     g_folders_first = true;
     g_separators = true;
     g_scroll_custom = 0;
+    A.badge_border = true;
+    A.badge_border_color = 0;
     g_transparent_pathbar = false;
     A.path_text = false;
     A.ribbon = false;

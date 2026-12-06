@@ -744,6 +744,8 @@ static struct {
     int repo_tag;        // REPO_TAG_*: the repository tag's style (setting)
     int repo_icon;       // REPO_ICON_*: a repository folder wears the icon that matches it (setting)
     u32 badge_color[BADGE_COUNT]; // per BADGE_*: 0 = the default grey, else 0x01000000 | RGB (setting)
+    bool badge_border;           // a border around the app's own badges (setting; on by default)
+    u32 badge_border_color;      // 0 = Auto (each badge's colour, darkened), else 0x01000000 | RGB (setting)
     int brand_name;      // BRAND_*: which name is shown there (setting; hidden: the sidebar starts at the top)
     char brand_text[96]; // the name for BRAND_CUSTOM (setting)
     int tab_style;       // TABS_*: the open tab as a card joining the toolbar, or rounded pills centred in a box (setting)

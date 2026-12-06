@@ -140,6 +140,12 @@ static bool draw_icon_id(f32 x, f32 y, f32 s, int id, bool hidden) {
 // The colour a badge is drawn in (Options > Badges): the one picked, else the default grey.
 static u32 badge_color(int badge) { return A.badge_color[badge] ? A.badge_color[badge] & 0xFFFFFF : COL_TEXT_DIM; }
 
+// The colour of a badge border: a picked border colour, else the badge's own colour, very darkened.
+static u32 badge_border_rgb(int badge) {
+    if (A.badge_border_color) return A.badge_border_color & 0xFFFFFF;
+    return rgb_mix(badge_color(badge), 0x000000, 0.6f);
+}
+
 // Whether a badge is drawn as a one-colour mark. A custom emblem or a picked badge colour normally tints it; a
 // desktop link emblem is the exception: it is full-colour artwork, so even a picked colour must not flatten it.
 static bool badge_use_ink(int badge, int px) {
@@ -163,7 +169,9 @@ static bool draw_badge(f32 x, f32 y, f32 size, int badge, int slot, bool hidden)
     int id = badge_art_id(badge);
     f32 b = roundf(MAX(S(7), size * 0.32f));
     int px = MAX(8, (int)b);
-    bool ring = !badge_is_bundled(badge, px);
+    bool bundled = badge_is_bundled(badge, px);
+    bool ring = !bundled || A.badge_border;
+    u32 ring_rgb = bundled && A.badge_border ? badge_border_rgb(badge) : (g_icon_surface_bg ? g_icon_surface_bg : COL_BG);
     f32 right = x + size, bottom = y + size * BADGE_BOTTOM;
     if (g_icon_shown.id >= 0 && g_icon_shown.px == (int)roundf(size)) { // a little past the artwork's corner, in the box
         right = MIN(x + size, x + size * g_icon_shown.ink.r + b * BADGE_OVER);
@@ -176,7 +184,7 @@ static bool draw_badge(f32 x, f32 y, f32 size, int badge, int slot, bool hidden)
         Glyph *g = icon_glyph_mask(id, gp);
         if (g) {
             f32 a = hidden ? 0.55f : 1.f, sc = b / (f32)gp;
-            Color r = C(g_icon_surface_bg ? g_icon_surface_bg : COL_BG), c = C(badge_color(badge));
+            Color r = C(ring_rgb), c = C(badge_color(badge));
             r.a *= a;
             c.a *= a;
             // a thin ring of the background round the shape (its four sides: a full one swallows a small mark), so the
@@ -199,7 +207,7 @@ static bool draw_badge(f32 x, f32 y, f32 size, int badge, int slot, bool hidden)
     if (ink) {
         // a thin ring of the background round the shape (its four sides: a full one swallows a small mark), so the
         // mark reads on any folder colour
-        Color r = C(g_icon_surface_bg ? g_icon_surface_bg : COL_BG), c = C(badge_color(badge));
+        Color r = C(ring_rgb), c = C(badge_color(badge));
         SDL_SetTextureColorMod(t, (u8)(255 * r.r), (u8)(255 * r.g), (u8)(255 * r.b));
         if (ring) {
             f32 o = MAX(1.f, roundf(S(1)));

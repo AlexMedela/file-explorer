@@ -398,6 +398,23 @@ static int st_count_rgb(SDL_Surface *s, int x0, int y0, int x1, int y1, u8 r, u8
     return n;
 }
 
+// Pixels within tol of an RGB colour: a 1 px ring is antialiased, so exact matching misses its edge.
+static int st_count_near(SDL_Surface *s, int x0, int y0, int x1, int y1, u8 r, u8 g, u8 b, int tol) {
+    SDL_Surface *c = s ? SDL_ConvertSurface(s, SDL_PIXELFORMAT_RGBA8888) : NULL;
+    if (!c) return 0;
+    int n = 0;
+    x0 = MAX(x0, 0), y0 = MAX(y0, 0), x1 = MIN(x1, c->w), y1 = MIN(y1, c->h);
+    for (int y = y0; y < y1; y++)
+        for (int x = x0; x < x1; x++) {
+            const u8 *p = (const u8 *)c->pixels + (size_t)y * c->pitch + (size_t)x * 4;
+            u8 rr, gg, bb, aa;
+            SDL_GetRGBA(*(const u32 *)p, SDL_GetPixelFormatDetails(c->format), SDL_GetSurfacePalette(c), &rr, &gg, &bb, &aa);
+            if (abs(rr - r) <= tol && abs(gg - g) <= tol && abs(bb - b) <= tol) n++;
+        }
+    SDL_DestroySurface(c);
+    return n;
+}
+
 // The ring marker is drawn antialiased around a small emblem, so count visibly green pixels rather than exact green.
 static int st_count_green(SDL_Surface *s, int x0, int y0, int x1, int y1) {
     SDL_Surface *c = s ? SDL_ConvertSurface(s, SDL_PIXELFORMAT_RGBA8888) : NULL;
@@ -2249,7 +2266,7 @@ static int run_selftest_m7(void) {
         ST_CHECK(trash_icon(true) == icon_find("trash-full") && trash_icon(false) == icon_find("trash")); // built in: both bins
         for (int b = 0; b < BADGE_COUNT; b++) ST_CHECK(badge_is_bundled(b, 16));
     }
-    { // built-in marks have no background ring; a tinted custom emblem keeps it
+    { // built-in marks take the configured border; a tinted custom emblem keeps the background halo
         u32 saved = A.badge_color[BADGE_LINK], saved_bg = g_icon_surface_bg;
         A.badge_color[BADGE_LINK] = 0xFF4020u;
         g_icon_surface_bg = 0x00FF00u;
@@ -2291,6 +2308,67 @@ static int run_selftest_m7(void) {
         if (system(path)) {}
         icon_themes_reload();
         A.badge_color[BADGE_LINK] = saved;
+        g_icon_surface_bg = saved_bg;
+    }
+    { // app-drawn badges carry a configurable border: derived, custom, and off
+        u32 saved_col = A.badge_color[BADGE_GIT], saved_bc = A.badge_border_color, saved_bg = g_icon_surface_bg;
+        bool saved_b = A.badge_border;
+        A.badge_color[BADGE_GIT] = 0xFF4020u;
+        A.badge_border = true;
+        A.badge_border_color = 0;
+        g_icon_surface_bg = 0x00FF00u; // the old background halo colour: not used for the app's own mark
+        u32 want = rgb_mix(0xFF4020u, 0x000000u, 0.6f);
+        ST_CHECK(badge_border_rgb(BADGE_GIT) == want);
+        ST_CHECK(rgb_luma(want) < rgb_luma(0xFF4020u));
+        A.badge_color[BADGE_GIT] = 0; // unset: the derived border follows the default grey
+        ST_CHECK(badge_border_rgb(BADGE_GIT) == rgb_mix(COL_TEXT_DIM, 0x000000u, 0.6f));
+        A.badge_color[BADGE_GIT] = 0xFF4020u;
+        SDL_SetRenderDrawColor(A.ren, 0x20, 0x10, 0x30, 0xFF);
+        SDL_RenderClear(A.ren);
+        icon_shown_reset();
+        ST_CHECK(draw_badge(100, 100, 48, BADGE_GIT, 0, false));
+        draw_flush();
+        SDL_Surface *shot = SDL_RenderReadPixels(A.ren, NULL);
+        ST_CHECK(shot && st_count_near(shot, 96, 96, 152, 148, (u8)(want >> 16), (u8)(want >> 8), (u8)want, 40) > 0);
+        ST_CHECK(shot && st_count_green(shot, 96, 96, 152, 148) == 0);
+        if (shot) SDL_DestroySurface(shot);
+        // a custom colour overrides the derived one for every badge
+        A.badge_border_color = 0x01FF00FFu;
+        ST_CHECK(badge_border_rgb(BADGE_GIT) == 0xFF00FFu);
+        ST_CHECK(badge_border_rgb(BADGE_LINK) == 0xFF00FFu);
+        SDL_SetRenderDrawColor(A.ren, 0x20, 0x10, 0x30, 0xFF);
+        SDL_RenderClear(A.ren);
+        icon_shown_reset();
+        ST_CHECK(draw_badge(100, 100, 48, BADGE_GIT, 0, false));
+        draw_flush();
+        shot = SDL_RenderReadPixels(A.ren, NULL);
+        ST_CHECK(shot && st_count_near(shot, 96, 96, 152, 148, 0xFF, 0x00, 0xFF, 40) > 0);
+        if (shot) SDL_DestroySurface(shot);
+        // off: no border, the mark itself still drawn
+        A.badge_border = false;
+        SDL_SetRenderDrawColor(A.ren, 0x20, 0x10, 0x30, 0xFF);
+        SDL_RenderClear(A.ren);
+        icon_shown_reset();
+        ST_CHECK(draw_badge(100, 100, 48, BADGE_GIT, 0, false));
+        draw_flush();
+        shot = SDL_RenderReadPixels(A.ren, NULL);
+        ST_CHECK(shot && st_count_rgb(shot, 96, 96, 152, 148, 0xFF, 0x00, 0xFF) == 0);
+        ST_CHECK(shot && st_count_rgb(shot, 96, 96, 152, 148, 0xFF, 0x40, 0x20) > 0);
+        if (shot) SDL_DestroySurface(shot);
+        // a very small badge keeps its mark with the 1 px border on
+        A.badge_border = true;
+        A.badge_border_color = 0;
+        SDL_SetRenderDrawColor(A.ren, 0x20, 0x10, 0x30, 0xFF);
+        SDL_RenderClear(A.ren);
+        icon_shown_reset();
+        ST_CHECK(draw_badge(100, 100, 24, BADGE_GIT, 0, false));
+        draw_flush();
+        shot = SDL_RenderReadPixels(A.ren, NULL);
+        ST_CHECK(shot && st_count_rgb(shot, 96, 96, 130, 130, 0xFF, 0x40, 0x20) > 0);
+        if (shot) SDL_DestroySurface(shot);
+        A.badge_color[BADGE_GIT] = saved_col;
+        A.badge_border = saved_b;
+        A.badge_border_color = saved_bc;
         g_icon_surface_bg = saved_bg;
     }
     { // File icons "System": the desktop's icon theme, looked up and drawn on a worker, over the bundled icon meanwhile
