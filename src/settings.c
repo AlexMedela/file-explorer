@@ -344,6 +344,8 @@ static void settings_load(void) {
             for (int b = 0; b < BADGE_COUNT; b++)
                 if (!strcmp(k + 12, g_badge_keys[b]) && !scroll_color_parse(v, &A.badge_color[b])) A.badge_color[b] = 0;
         }
+        else if (!strcmp(k, "badge_border")) A.badge_border = atoi(v) != 0;
+        else if (!strcmp(k, "badge_border_color")) { u32 c = 0; if (!scroll_color_parse(v, &c)) c = 0; A.badge_border_color = c; }
         else if (!strcmp(k, "brand_name")) A.brand_name = !strcmp(v, "host") ? BRAND_HOST : !strcmp(v, "custom") ? BRAND_CUSTOM : !strcmp(v, "hidden") ? BRAND_HIDDEN : BRAND_APP;
         else if (!strcmp(k, "brand_text")) snprintf(A.brand_text, sizeof A.brand_text, "%s", v);
         else if (!strcmp(k, "tab_style")) A.tab_style = !strcmp(v, "pills") ? TABS_PILLS : TABS_CARDS;
@@ -651,6 +653,9 @@ static void settings_write(FILE *f) {
         if (A.badge_color[b]) fprintf(f, "badge_color_%s=#%06X\n", g_badge_keys[b], A.badge_color[b] & 0xFFFFFF);
         else fprintf(f, "badge_color_%s=\n", g_badge_keys[b]);
     }
+    fprintf(f, "badge_border=%d\n", A.badge_border);
+    if (A.badge_border_color) fprintf(f, "badge_border_color=#%06X\n", A.badge_border_color & 0xFFFFFF);
+    else fprintf(f, "badge_border_color=auto\n");
     static const char *brand_names[] = {"app", "host", "custom", "hidden"}; // BRAND_*
     fprintf(f, "brand_name=%s\nbrand_text=%s\n", brand_names[CLAMP(A.brand_name, 0, BRAND_HIDDEN)], A.brand_text);
     fprintf(f, "tab_style=%s\n", A.tab_style == TABS_PILLS ? "pills" : "cards");

@@ -1765,12 +1765,15 @@ static int run_selftest_m5(void) {
     A.tab_style = TABS_PILLS;
     A.compress_fmt = ARC_TXZ, A.compress_level = ARC_LVL_CUSTOM, A.compress_num = 4;
     A.badge_color[BADGE_SHARE] = 0x01C0FFEEu;
+    A.badge_border = false;
+    A.badge_border_color = 0x01123456u;
     settings_save();
     int ntabs0 = A.ntabs;
     settings_load(); // resets to defaults first, then reads the file
     ST_CHECK(A.show_hidden && !A.folder_sizes && A.search_recursive && A.preview_on);
     ST_CHECK(!A.window_buttons && !A.brand_logo && A.brand_name == BRAND_CUSTOM && !strcmp(A.brand_text, "My files"));
     ST_CHECK(A.badge_color[BADGE_SHARE] == 0x01C0FFEEu && !A.badge_color[BADGE_GIT]); // badge_color_share=#C0FFEE
+    ST_CHECK(!A.badge_border && A.badge_border_color == 0x01123456u); // badge_border=0, badge_border_color=#123456
     A.badge_color[BADGE_SHARE] = 0;
     A.window_buttons = A.brand_logo = true;
     ST_CHECK(A.tab_style == TABS_PILLS);
@@ -1781,6 +1784,16 @@ static int run_selftest_m5(void) {
     FolderView *fv5 = folder_view_find(M5_BASE, true); // sort order is remembered per folder
     ST_CHECK(fabsf(A.zoom - 1.3f) < 0.01f && fv5 && fv5->sort == SORT_SIZE && fv5->desc);
     ST_CHECK(pin_index(M5_BASE "/sub") >= 0 && A.nsess_tabs == ntabs0 && !strncmp(A.sess_layout, "H0.400(P0,P1)", 13));
+    { // an older settings file without the keys loads the defaults: border on, Auto
+        char sp[PATH_MAX], cmd[PATH_MAX + 64];
+        snprintf(sp, sizeof sp, "%s/file-explorer/settings.conf", getenv("XDG_CONFIG_HOME"));
+        snprintf(cmd, sizeof cmd, "sed -i '/^badge_border/d' '%s'", sp);
+        if (system(cmd)) {}
+        settings_load();
+        ST_CHECK(A.badge_border && !A.badge_border_color);
+    }
+    A.badge_border = true;
+    A.badge_border_color = 0;
     layout_reset();
     ST_CHECK(session_restore());
     ST_CHECK(A.ntabs == ntabs0 && A.npanels == 2 && A.root->kind == NODE_HSPLIT && fabsf(A.root->ratio - 0.4f) < 0.01f);
