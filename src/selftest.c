@@ -5571,6 +5571,40 @@ static int run_selftest_m9(void) {
         g_theme_cur = saved;
         theme_apply();
     }
+    { // badge border: on by default, toggle, Apply/Auto, malformed input
+        A.badge_border = true;
+        A.badge_border_color = 0;
+        options_open();
+        g_opt.cat = OC_BADGES;
+        st_frames(1);
+        ST_CHECK(opt_bool_get(OPT_BADGE_BORDER));
+        st_opt_click(st_opt_hit(HP_TOGGLE, OPT_BADGE_BORDER, 0));
+        ST_CHECK(!A.badge_border);
+        st_opt_click(st_opt_hit(HP_TOGGLE, OPT_BADGE_BORDER, 0));
+        ST_CHECK(A.badge_border);
+        st_opt_click(st_opt_hit(HP_TEXT, OPT_BADGE_BORDER_COLOR, 1));
+        ST_CHECK(g_opt.badge_border_focus);
+        A.toast[0] = 0;
+        st_type("#12345"); // malformed: nothing changes, focus stays
+        st_key(SDLK_RETURN, SDL_KMOD_NONE);
+        ST_CHECK(!A.badge_border_color && g_opt.badge_border_focus && options_is_open());
+        ST_CHECK(A.toast[0]);
+        te_set(&g_opt.badge_border_color, "", 0, 0);
+        st_type("#f80");
+        st_frames(1);
+        ST_CHECK(st_opt_hit(HP_EDIT_APPLY, OPT_BADGE_BORDER_COLOR, 0) && st_opt_hit(HP_EDIT_RESET, OPT_BADGE_BORDER_COLOR, 0));
+        A.toast[0] = 0;
+        st_opt_click(st_opt_hit(HP_EDIT_APPLY, OPT_BADGE_BORDER_COLOR, 0));
+        ST_CHECK(A.badge_border_color == (0x01000000u | 0xFF8800) && !strcmp(g_opt.badge_border_color.buf, "#FF8800"));
+        ST_CHECK(strstr(A.toast, "Badge border colour applied"));
+        A.toast[0] = 0;
+        st_opt_click(st_opt_hit(HP_EDIT_RESET, OPT_BADGE_BORDER_COLOR, 0));
+        ST_CHECK(!A.badge_border_color && !g_opt.badge_border_color.buf[0]);
+        ST_CHECK(strstr(A.toast, "Badge border colour set to Auto"));
+        sheet_close();
+        A.badge_border = true;
+        A.badge_border_color = 0;
+    }
 
     // font family switch (if a second family is installed)
     char *dv = font_family_file("DejaVu Sans");
