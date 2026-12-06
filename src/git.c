@@ -467,6 +467,7 @@ typedef struct GitSubsJob {
     GitSub *subs; // the repositories among them, sorted by name
     int nsubs;
     bool git;     // look for git repositories (else only Borg ones)
+    u64 gen;      // mount invalidation generation captured when the job starts
     int self_borg; // the folder itself is a Borg repository
     bool self_borg_mounted; // the folder itself is an already-mounted borgfs
     bool self_git; // the folder itself is a Git repository's top (its tab wears the repository's look)
@@ -510,6 +511,7 @@ static int git_sub_cmp(const void *a, const void *b) { return strcmp(((const Git
 // Folders changed in the last two seconds aren't remembered (times are in seconds: git clone makes the folder and its
 // .git within one). Hashes of path + time; cleared when three quarters full. Any thread.
 static struct { pthread_mutex_t mtx; u64 *k; u32 cap, n; } g_norepo = {PTHREAD_MUTEX_INITIALIZER, NULL, 0, 0};
+static _Atomic u64 g_mounts_gen = 1; // a mount change invalidates every answer measured under the old generation
 
 static u64 norepo_key(const char *dir, i64 mtime) {
     u64 h = 1469598103934665603ull;
@@ -526,8 +528,9 @@ static bool norepo_has(u64 key) {
     return hit;
 }
 
-static void norepo_add(u64 key) {
+static void norepo_add(u64 key, u64 gen) {
     pthread_mutex_lock(&g_norepo.mtx);
+    if (gen != atomic_load(&g_mounts_gen)) { pthread_mutex_unlock(&g_norepo.mtx); return; }
     if (!g_norepo.cap) { g_norepo.cap = 1u << 17; g_norepo.k = xcalloc(g_norepo.cap, sizeof *g_norepo.k); }
     if (g_norepo.n >= g_norepo.cap / 4 * 3) { memset(g_norepo.k, 0, g_norepo.cap * sizeof *g_norepo.k); g_norepo.n = 0; }
     u32 i = (u32)key & (g_norepo.cap - 1);
@@ -540,6 +543,7 @@ static void norepo_add(u64 key) {
 // longer say anything about it. Any thread may be probing while this runs, hence the lock.
 static void git_norepo_clear(void) {
     pthread_mutex_lock(&g_norepo.mtx);
+    atomic_fetch_add(&g_mounts_gen, 1); // before the wipe: a probe holding the old generation is now too late
     if (g_norepo.cap) memset(g_norepo.k, 0, (size_t)g_norepo.cap * sizeof *g_norepo.k);
     g_norepo.n = 0;
     pthread_mutex_unlock(&g_norepo.mtx);
@@ -559,7 +563,7 @@ static bool git_sub_probe(GitSubsJob *j, int i, char **bfs, int nbfs, time_t now
         int bk = known_none ? 0 : borg_repo_kind(dir);
         // a repository mounted at that folder (inside a mounted one, the archives are not repositories)
         if (!bk && borgfs_in(bfs, nbfs, dir, true)) { g->borg = BORG_V1; g->mounted = true; return true; }
-        if (!bk && !known_none && key && j->git && now - mt > 2) norepo_add(key);
+        if (!bk && !known_none && key && j->git && now - mt > 2) norepo_add(key, j->gen);
         if (!bk) return false;
         g->borg = bk;
         return true;
@@ -602,6 +606,7 @@ static void *git_subs_part(void *arg) {
 
 static void git_subs_job(void *arg) {
     GitSubsJob *j = arg;
+    j->gen = atomic_load(&g_mounts_gen);
     j->self_borg = borg_repo_kind(j->path);
     char **bfs; // the Borg filesystems, read once for the whole folder
     int nbfs = borgfs_mounts_read(&bfs);
