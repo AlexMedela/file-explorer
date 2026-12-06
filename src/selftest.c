@@ -2326,26 +2326,51 @@ static int run_selftest_m7(void) {
     { // app-drawn badges carry a configurable border: derived, custom, and off
         u32 saved_col = A.badge_color[BADGE_GIT], saved_bc = A.badge_border_color, saved_bg = g_icon_surface_bg;
         bool saved_b = A.badge_border;
-        A.badge_color[BADGE_GIT] = 0xFF4020u;
+        A.badge_color[BADGE_GIT] = 0xFF0000u; // a pure body colour, far from the derived one
         A.badge_border = true;
         A.badge_border_color = 0;
-        g_icon_surface_bg = 0x00FF00u; // the old background halo colour: not used for the app's own mark
-        u32 want = rgb_mix(0xFF4020u, 0x000000u, 0.6f);
+        g_icon_surface_bg = 0x000040u; // the old halo colour: a badge's own mark never uses it
+        u32 want = rgb_mix(0xFF0000u, 0x000000u, 0.6f); // (102, 0, 0)
         ST_CHECK(badge_border_rgb(BADGE_GIT) == want);
-        ST_CHECK(rgb_luma(want) < rgb_luma(0xFF4020u));
+        ST_CHECK(rgb_luma(want) < rgb_luma(0xFF0000u));
         A.badge_color[BADGE_GIT] = 0; // unset: the derived border follows the default grey
         ST_CHECK(badge_border_rgb(BADGE_GIT) == rgb_mix(COL_TEXT_DIM, 0x000000u, 0.6f));
-        A.badge_color[BADGE_GIT] = 0xFF4020u;
-        SDL_SetRenderDrawColor(A.ren, 0x20, 0x10, 0x30, 0xFF);
+        A.badge_color[BADGE_GIT] = 0xFF0000u;
+        // With red over blue, a body edge needs coverage >= 0.69 to lose enough blue, but its red then
+        // sits far from 102: within tol 20 only the border itself can match the derived colour.
+        SDL_SetRenderDrawColor(A.ren, 0x00, 0x00, 0x40, 0xFF);
         SDL_RenderClear(A.ren);
         icon_shown_reset();
-        ST_CHECK(draw_badge(100, 100, 48, BADGE_GIT, 0, false));
+        ST_CHECK(draw_badge(100, 100, 96, BADGE_GIT, 0, false));
         draw_flush();
         SDL_Surface *shot = SDL_RenderReadPixels(A.ren, NULL);
-        ST_CHECK(shot && st_count_near(shot, 96, 96, 152, 148, (u8)(want >> 16), (u8)(want >> 8), (u8)want, 40) > 0);
-        ST_CHECK(shot && st_count_green(shot, 96, 96, 152, 148) == 0);
+        ST_CHECK(shot && st_count_near(shot, 0, 0, 100000, 100000, (u8)(want >> 16), (u8)(want >> 8), (u8)want, 20) > 0);
+        if (shot) SDL_DestroySurface(shot);
+        // off: no border, and no body/background blend can stand in for it
+        A.badge_border = false;
+        SDL_SetRenderDrawColor(A.ren, 0x00, 0x00, 0x40, 0xFF);
+        SDL_RenderClear(A.ren);
+        icon_shown_reset();
+        ST_CHECK(draw_badge(100, 100, 96, BADGE_GIT, 0, false));
+        draw_flush();
+        shot = SDL_RenderReadPixels(A.ren, NULL);
+        ST_CHECK(shot && st_count_near(shot, 0, 0, 100000, 100000, (u8)(want >> 16), (u8)(want >> 8), (u8)want, 20) == 0);
+        ST_CHECK(shot && st_count_rgb(shot, 0, 0, 100000, 100000, 0xFF, 0x00, 0x00) > 0);
+        if (shot) SDL_DestroySurface(shot);
+        // the default grey badge colour still gets its own derived border
+        A.badge_border = true;
+        A.badge_color[BADGE_GIT] = 0;
+        u32 grey = rgb_mix(COL_TEXT_DIM, 0x000000u, 0.6f);
+        SDL_SetRenderDrawColor(A.ren, 0x40, 0x00, 0x00, 0xFF);
+        SDL_RenderClear(A.ren);
+        icon_shown_reset();
+        ST_CHECK(draw_badge(100, 100, 96, BADGE_GIT, 0, false));
+        draw_flush();
+        shot = SDL_RenderReadPixels(A.ren, NULL);
+        ST_CHECK(shot && st_count_near(shot, 0, 0, 100000, 100000, (u8)(grey >> 16), (u8)(grey >> 8), (u8)grey, 20) > 0);
         if (shot) SDL_DestroySurface(shot);
         // a custom colour overrides the derived one for every badge
+        A.badge_color[BADGE_GIT] = 0xFF0000u;
         A.badge_border_color = 0x01FF00FFu;
         ST_CHECK(badge_border_rgb(BADGE_GIT) == 0xFF00FFu);
         ST_CHECK(badge_border_rgb(BADGE_LINK) == 0xFF00FFu);
@@ -2366,7 +2391,7 @@ static int run_selftest_m7(void) {
         draw_flush();
         shot = SDL_RenderReadPixels(A.ren, NULL);
         ST_CHECK(shot && st_count_rgb(shot, 96, 96, 152, 148, 0xFF, 0x00, 0xFF) == 0);
-        ST_CHECK(shot && st_count_rgb(shot, 96, 96, 152, 148, 0xFF, 0x40, 0x20) > 0);
+        ST_CHECK(shot && st_count_rgb(shot, 96, 96, 152, 148, 0xFF, 0x00, 0x00) > 0);
         if (shot) SDL_DestroySurface(shot);
         // a very small badge keeps its mark with the 1 px border on
         A.badge_border = true;
@@ -2377,7 +2402,7 @@ static int run_selftest_m7(void) {
         ST_CHECK(draw_badge(100, 100, 24, BADGE_GIT, 0, false));
         draw_flush();
         shot = SDL_RenderReadPixels(A.ren, NULL);
-        ST_CHECK(shot && st_count_rgb(shot, 96, 96, 130, 130, 0xFF, 0x40, 0x20) > 0);
+        ST_CHECK(shot && st_count_rgb(shot, 96, 96, 130, 130, 0xFF, 0x00, 0x00) > 0);
         if (shot) SDL_DestroySurface(shot);
         A.badge_color[BADGE_GIT] = saved_col;
         A.badge_border = saved_b;
