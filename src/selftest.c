@@ -5605,6 +5605,13 @@ static int run_selftest_m9(void) {
         te_set(&g_opt.scroll_color, "", 0, 0);
         opt_button(OPT_SCROLL_COLOR); // empty: Auto again
         ST_CHECK(!g_scroll_custom);
+        // Apply with malformed text keeps the field focused for a correction
+        st_opt_click(st_opt_hit(HP_TEXT, OPT_SCROLL_COLOR, 1));
+        te_set(&g_opt.scroll_color, "#12345", 6, 6);
+        st_frames(1);
+        A.toast[0] = 0;
+        st_opt_click(st_opt_hit(HP_EDIT_APPLY, OPT_SCROLL_COLOR, 0));
+        ST_CHECK(g_opt.scroll_focus && A.toast[0] && !g_scroll_custom);
         sheet_close();
         g_theme_cur = saved;
         theme_apply();

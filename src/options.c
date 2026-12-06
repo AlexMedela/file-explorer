@@ -681,7 +681,11 @@ static bool opt_scroll_color_auto(void) { return g_scroll_custom == 0; }
 // Scrollbar colour: Enter or Apply takes what's typed (empty: Auto); the field then shows it as saved.
 static void opt_scroll_color_apply(void) {
     u32 c;
-    if (!scroll_color_parse(g_opt.scroll_color.buf, &c)) { toast("Scrollbar colour: #RRGGBB or #RGB (empty: Auto)"); return; }
+    if (!scroll_color_parse(g_opt.scroll_color.buf, &c)) {
+        g_opt.scroll_focus = true; // a click on Apply drops the keyboard first: keep it in the field to correct it
+        toast("Scrollbar colour: #RRGGBB or #RGB (empty: Auto)");
+        return;
+    }
     g_scroll_custom = c;
     theme_apply();
     A.settings_dirty = true;
