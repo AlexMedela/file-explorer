@@ -955,6 +955,7 @@ static int grp_first_hdr(const Pane *p, i64 row) {
 
 static bool pane_is_trash(const Pane *p);
 static void git_refresh_all(void);
+static void git_norepo_clear(void);
 static void content_rows(Pane *p);
 static void search_focus_contents(Pane *p);
 static void search_set_contents(Pane *p, bool on);
@@ -2206,6 +2207,14 @@ static int g_nremote;
 static char **g_automount;
 static int g_nautomount;
 
+// Any mount can reveal or hide a repository (a BorgFS mount is one itself), so a change has to make panes ask again:
+// their gitsub answers are cached per listing and would otherwise keep the old tag until a reload.
+static u64 mounts_sig_add(u64 h, const char *s) {
+    for (; *s; s++) h = (h ^ (u8)*s) * 1099511628211ull;
+    return (h ^ '\n') * 1099511628211ull;
+}
+static u64 g_mounts_sig;
+
 static void remote_mounts_load(void) {
     strv_free(g_remote, g_nremote);
     g_remote = NULL;
@@ -2216,35 +2225,43 @@ static void remote_mounts_load(void) {
     strv_free(g_borgfs, g_nborgfs);
     g_borgfs = NULL;
     g_nborgfs = 0;
+    u64 sig = 1469598103934665603ull;
     FILE *f = fopen(mounts_file(), "r"); // (and the Borg filesystems among them, for borgfs_mount_at)
-    if (!f) return;
-    char line[PATH_MAX * 2], src[PATH_MAX], mp[PATH_MAX], type[64];
-    static const char *types[] = {"nfs", "nfs4", "cifs", "smb3", "smbfs", "fuse.sshfs", "fuse.rclone", "fuse.gvfsd-fuse", "fuse.fe-device", "fuse.adbfs",
-                                  "9p", "davfs", "fuse.s3fs", "afs", "ceph", "glusterfs", "fuse.glusterfs"};
-    while (fgets(line, sizeof line, f)) {
-        if (sscanf(line, "%4095s %4095s %63s", src, mp, type) != 3) continue;
-        char clean[PATH_MAX];
-        mount_unescape(mp, clean, sizeof clean);
-        if (!strcmp(type, "autofs")) {
-            g_automount = xrealloc(g_automount, (size_t)(g_nautomount + 1) * sizeof(char *));
-            g_automount[g_nautomount++] = strdup(clean);
-            continue;
+    if (f) {
+        char line[PATH_MAX * 2], src[PATH_MAX], mp[PATH_MAX], type[64];
+        static const char *types[] = {"nfs", "nfs4", "cifs", "smb3", "smbfs", "fuse.sshfs", "fuse.rclone", "fuse.gvfsd-fuse", "fuse.fe-device", "fuse.adbfs",
+                                      "9p", "davfs", "fuse.s3fs", "afs", "ceph", "glusterfs", "fuse.glusterfs"};
+        while (fgets(line, sizeof line, f)) {
+            if (sscanf(line, "%4095s %4095s %63s", src, mp, type) != 3) continue;
+            char clean[PATH_MAX];
+            mount_unescape(mp, clean, sizeof clean);
+            sig = mounts_sig_add(mounts_sig_add(mounts_sig_add(sig, src), clean), type); // any mount can reveal a repo
+            if (!strcmp(type, "autofs")) {
+                g_automount = xrealloc(g_automount, (size_t)(g_nautomount + 1) * sizeof(char *));
+                g_automount[g_nautomount++] = strdup(clean);
+                continue;
+            }
+            for (int i = 0; i < g_nautomount; i++) // something mounted over it: triggered already
+                if (!strcmp(g_automount[i], clean)) { free(g_automount[i]); g_automount[i--] = g_automount[--g_nautomount]; }
+            bool remote = false;
+            for (size_t i = 0; i < ARRAY_COUNT(types) && !remote; i++) remote = !strcmp(type, types[i]);
+            bool borgfs = borgfs_line(src, type);
+            remote |= borgfs; // Borg backups: every read goes through borg
+            if (!remote) continue;
+            if (borgfs) {
+                g_borgfs = xrealloc(g_borgfs, (size_t)(g_nborgfs + 1) * sizeof(char *));
+                g_borgfs[g_nborgfs++] = strdup(clean);
+            }
+            g_remote = xrealloc(g_remote, (size_t)(g_nremote + 1) * sizeof(char *));
+            g_remote[g_nremote++] = strdup(clean);
         }
-        for (int i = 0; i < g_nautomount; i++) // something mounted over it: triggered already
-            if (!strcmp(g_automount[i], clean)) { free(g_automount[i]); g_automount[i--] = g_automount[--g_nautomount]; }
-        bool remote = false;
-        for (size_t i = 0; i < ARRAY_COUNT(types) && !remote; i++) remote = !strcmp(type, types[i]);
-        bool borgfs = borgfs_line(src, type);
-        remote |= borgfs; // Borg backups: every read goes through borg
-        if (!remote) continue;
-        if (borgfs) {
-            g_borgfs = xrealloc(g_borgfs, (size_t)(g_nborgfs + 1) * sizeof(char *));
-            g_borgfs[g_nborgfs++] = strdup(clean);
-        }
-        g_remote = xrealloc(g_remote, (size_t)(g_nremote + 1) * sizeof(char *));
-        g_remote[g_nremote++] = strdup(clean);
+        fclose(f);
     }
-    fclose(f);
+    if (sig != g_mounts_sig) {
+        g_mounts_sig = sig;
+        git_norepo_clear();
+        git_refresh_all();
+    }
 }
 
 // A subfolder of a local folder that the folder sizes don't walk: a network filesystem mounted there (each folder
