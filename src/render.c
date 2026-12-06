@@ -161,10 +161,11 @@ static bool badge_use_ink(int badge, int px) {
 
 // A badge (BADGE_*) on the icon at (x, y), size px: at the lower right corner of the artwork just drawn there (icon
 // sets fill their square box differently: wide or squarer folders, padding below), so it sits on the folder's corner
-// with every set; slot 1 sits left of slot 0, slot 2 left of that, at least 7 px. Drawn in one colour (badge_color),
-// with a thin ring of the background unless the artwork is the app's own mark. The artwork is the custom icon theme's
-// emblem, the desktop theme's link emblem (File icons = System), or the app's own. A picked colour tints custom emblems
-// and app marks; the desktop link emblem keeps its own colours.
+// with every set; slot 1 sits left of slot 0, slot 2 left of that, at least 7 px. Drawn in one colour (badge_color).
+// The app's own mark takes a thin border in badge_border_rgb when A.badge_border is on; other artwork keeps a ring
+// of the background. The artwork is the custom icon theme's emblem, the desktop theme's link emblem (File icons =
+// System), or the app's own. A picked colour tints custom emblems and app marks; the desktop link emblem keeps its
+// own colours.
 static bool draw_badge(f32 x, f32 y, f32 size, int badge, int slot, bool hidden) {
     int id = badge_art_id(badge);
     f32 b = roundf(MAX(S(7), size * 0.32f));
@@ -187,8 +188,8 @@ static bool draw_badge(f32 x, f32 y, f32 size, int badge, int slot, bool hidden)
             Color r = C(ring_rgb), c = C(badge_color(badge));
             r.a *= a;
             c.a *= a;
-            // a thin ring of the background round the shape (its four sides: a full one swallows a small mark), so the
-            // mark reads on any folder colour
+            // a thin border round the shape (its four sides: a full one swallows a small mark): the configured
+            // badge border for the app's own mark, the background for other artwork, so the mark reads anywhere
             if (ring) {
                 f32 o = MAX(1.f, roundf(S(1)));
                 static const int ring_off[4][2] = {{-1, 0}, {1, 0}, {0, -1}, {0, 1}};
@@ -205,8 +206,8 @@ static bool draw_badge(f32 x, f32 y, f32 size, int badge, int slot, bool hidden)
     draw_flush();
     SDL_SetTextureAlphaMod(t, (u8)(255.f * g_alpha * (hidden ? 0.55f : 1.f)));
     if (ink) {
-        // a thin ring of the background round the shape (its four sides: a full one swallows a small mark), so the
-        // mark reads on any folder colour
+        // a thin border round the shape (its four sides: a full one swallows a small mark): the configured badge
+        // border for the app's own mark, the background for other artwork, so the mark reads anywhere
         Color r = C(ring_rgb), c = C(badge_color(badge));
         SDL_SetTextureColorMod(t, (u8)(255 * r.r), (u8)(255 * r.g), (u8)(255 * r.b));
         if (ring) {

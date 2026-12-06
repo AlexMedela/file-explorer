@@ -1072,6 +1072,19 @@ static f32 opt_icon_row_ctlw(f32 row_w, int n) {
 }
 
 // Control area of one row (right-aligned inside [x, x + w]).
+// A colour option's row: the field, Apply and Auto, shared by the scrollbar and badge border colours.
+static void opt_color_row(int id, f32 x, f32 y, f32 w, f32 ch, Font *f, TextEdit *edit, bool focus, bool is_auto) {
+    f32 gap = roundf(S(6)), bw = MAX(roundf(S(80)), text_width(f, "Apply", 5) + S(28)), fw = roundf(S(140));
+    Rect reset = {x + w - bw, y, bw, ch}, apply = {reset.x - gap - bw, y, bw, ch};
+    Rect r = {apply.x - gap - fw, y, fw, ch};
+    sheet_field(r, edit, focus, "Auto");
+    opt_hit(r, HP_TEXT, id, 1);
+    opt_action_button(apply, "Apply", true, !is_auto);
+    opt_action_button(reset, "Auto", true, is_auto);
+    opt_hit(apply, HP_EDIT_APPLY, id, 0);
+    opt_hit(reset, HP_EDIT_RESET, id, 0);
+}
+
 static void opt_draw_control(const OptDef *o, f32 x, f32 cy, f32 w) {
     Font *f = &A.font, *fs = &A.font_small;
     f32 ch = roundf(S(30));
@@ -1244,29 +1257,11 @@ static void opt_draw_control(const OptDef *o, f32 x, f32 cy, f32 w) {
             break;
         }
         if (o->id == OPT_BADGE_BORDER_COLOR) {
-            f32 gap = roundf(S(6)), bw = MAX(roundf(S(80)), text_width(f, "Apply", 5) + S(28)), fw = roundf(S(140));
-            Rect reset = {x + w - bw, y, bw, ch}, apply = {reset.x - gap - bw, y, bw, ch};
-            Rect r = {apply.x - gap - fw, y, fw, ch};
-            bool is_auto = opt_badge_border_auto();
-            sheet_field(r, &g_opt.badge_border_color, g_opt.badge_border_focus, "Auto");
-            opt_hit(r, HP_TEXT, o->id, 1);
-            opt_action_button(apply, "Apply", true, !is_auto);
-            opt_action_button(reset, "Auto", true, is_auto);
-            opt_hit(apply, HP_EDIT_APPLY, o->id, 0);
-            opt_hit(reset, HP_EDIT_RESET, o->id, 0);
+            opt_color_row(o->id, x, y, w, ch, f, &g_opt.badge_border_color, g_opt.badge_border_focus, opt_badge_border_auto());
             break;
         }
         if (o->id == OPT_SCROLL_COLOR) {
-            f32 gap = roundf(S(6)), bw = MAX(roundf(S(80)), text_width(f, "Apply", 5) + S(28)), fw = roundf(S(140));
-            Rect reset = {x + w - bw, y, bw, ch}, apply = {reset.x - gap - bw, y, bw, ch};
-            Rect r = {apply.x - gap - fw, y, fw, ch};
-            bool is_auto = opt_scroll_color_auto();
-            sheet_field(r, &g_opt.scroll_color, g_opt.scroll_focus, "Auto");
-            opt_hit(r, HP_TEXT, o->id, 1);
-            opt_action_button(apply, "Apply", true, !is_auto);
-            opt_action_button(reset, "Auto", true, is_auto);
-            opt_hit(apply, HP_EDIT_APPLY, o->id, 0);
-            opt_hit(reset, HP_EDIT_RESET, o->id, 0);
+            opt_color_row(o->id, x, y, w, ch, f, &g_opt.scroll_color, g_opt.scroll_focus, opt_scroll_color_auto());
             break;
         }
         if (o->id == OPT_TERMINAL_PATH) {
