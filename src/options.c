@@ -698,7 +698,11 @@ static bool opt_badge_border_auto(void) { return A.badge_border_color == 0; }
 // Badge border colour: Enter or Apply takes what's typed (empty: Auto); the field then shows it as saved.
 static void opt_badge_border_apply(void) {
     u32 c;
-    if (!scroll_color_parse(g_opt.badge_border_color.buf, &c)) { toast("Badge border colour: #RRGGBB or #RGB (empty: Auto)"); return; }
+    if (!scroll_color_parse(g_opt.badge_border_color.buf, &c)) {
+        g_opt.badge_border_focus = true; // a click on Apply drops the keyboard first: keep it in the field to correct it
+        toast("Badge border colour: #RRGGBB or #RGB (empty: Auto)");
+        return;
+    }
     A.badge_border_color = c;
     A.settings_dirty = true;
     A.redraw = true;

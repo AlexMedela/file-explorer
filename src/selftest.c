@@ -5627,6 +5627,12 @@ static int run_selftest_m9(void) {
         st_key(SDLK_RETURN, SDL_KMOD_NONE);
         ST_CHECK(!A.badge_border_color && g_opt.badge_border_focus && options_is_open());
         ST_CHECK(A.toast[0]);
+        // clicking Apply with the same malformed text keeps the field focused for a correction
+        st_frames(1);
+        A.toast[0] = 0;
+        st_opt_click(st_opt_hit(HP_EDIT_APPLY, OPT_BADGE_BORDER_COLOR, 0));
+        ST_CHECK(!A.badge_border_color && g_opt.badge_border_focus && options_is_open());
+        ST_CHECK(A.toast[0]);
         te_set(&g_opt.badge_border_color, "", 0, 0);
         st_type("#f80");
         st_frames(1);
