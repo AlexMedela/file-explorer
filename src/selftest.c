@@ -2229,9 +2229,10 @@ static int run_selftest_m7(void) {
         snprintf(path, sizeof path, "%s/TestIcons", dir);
         mkdir_p(path, 0700);
         const char *svg = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 16 16\"><rect width=\"16\" height=\"16\" fill=\"#ff00ff\"/></svg>";
-        const char *files[9] = {"python.svg", "ext-xyz.svg", "theme.conf", "trash.svg", "Emblem-Git.svg",
-                                "emblem-symbolic-share.svg", "folder-remote-smb.svg", "folder-remote-ssh.svg", "folder-remote-ftp.svg"};
-        for (int k = 0; k < 9; k++) {
+        const char *files[11] = {"python.svg", "ext-xyz.svg", "theme.conf", "trash.svg", "Emblem-Git.svg",
+                                 "emblem-symbolic-share.svg", "folder-remote-smb.svg", "folder-remote-ssh.svg",
+                                 "folder-remote-ftp.svg", "folder-cloud.svg", "network-server.svg"};
+        for (int k = 0; k < 11; k++) {
             snprintf(path, sizeof path, "%s/TestIcons/%s", dir, files[k]);
             FILE *f = fopen(path, "w");
             if (f) { fputs(k == 2 ? "base=Symbols\n" : svg, f); fclose(f); }
@@ -2267,6 +2268,57 @@ static int run_selftest_m7(void) {
         // Samba, SSH and FTP artwork is present; no NFS artwork: an NFS share takes the generic cascade
         ST_CHECK(icon_has_art(extra_icon(EXTRA_FOLDER_REMOTE_SMB)) && !icon_has_art(extra_icon(EXTRA_FOLDER_REMOTE_NFS)));
         ST_CHECK(icon_has_art(extra_icon(EXTRA_FOLDER_REMOTE_SSH)) && icon_has_art(extra_icon(EXTRA_FOLDER_REMOTE_FTP)));
+        ST_CHECK(icon_has_art(extra_icon(EXTRA_FOLDER_CLOUD)) && icon_has_art(extra_icon(EXTRA_NETWORK_SERVER)));
+        { // sidebar and tabs must select the same cloud/network themed icon
+            Place saved_place = A.places[0];
+            Cloud saved_cloud = g_cloud[0];
+            NetMount saved_net = A.nets[0];
+            int saved_places = A.nplaces, saved_clouds = g_ncloud, saved_nets = A.nnets;
+            A.nplaces = g_ncloud = A.nnets = 1;
+            g_cloud[0] = (Cloud){.name = "drive", .type = "drive", .listed = true, .mount = "/tmp/fe-m7-cloud"};
+            A.places[0] = (Place){.kind = PK_CLOUD, .item = 0, .server = -1, .path = "/tmp/fe-m7-cloud", .h = 36};
+            Pane tab = {0};
+            snprintf(tab.path, sizeof tab.path, "%s", "/tmp/fe-m7-cloud");
+            draw_sidebar();
+            int sidebar_cloud = g_icon_shown.id;
+            draw_tab_icon(16, 16, 16, &tab);
+            ST_CHECK(sidebar_cloud == g_icon_shown.id);
+
+            A.nets[0] = (NetMount){"/tmp/fe-m7-network", "nas:", false, false};
+            A.places[0] = (Place){.kind = PK_NETWORK, .server = -1, .path = "/tmp/fe-m7-network", .h = 36};
+            snprintf(tab.path, sizeof tab.path, "%s", "/tmp/fe-m7-network");
+            draw_sidebar();
+            int sidebar_network = g_icon_shown.id;
+            draw_tab_icon(16, 16, 16, &tab);
+            ST_CHECK(sidebar_network == g_icon_shown.id);
+
+            snprintf(path, sizeof path, "%s/TestIcons/folder-cloud.svg", dir);
+            unlink(path);
+            snprintf(path, sizeof path, "%s/TestIcons/network-server.svg", dir);
+            unlink(path);
+            icon_themes_reload();
+            t = icon_theme_find("TestIcons");
+            opt_choice_set(OPT_ICON_THEME, t);
+            A.places[0] = (Place){.kind = PK_CLOUD, .item = 0, .server = -1, .path = "/tmp/fe-m7-cloud", .h = 36};
+            snprintf(tab.path, sizeof tab.path, "%s", "/tmp/fe-m7-cloud");
+            draw_sidebar();
+            sidebar_cloud = g_icon_shown.id;
+            draw_tab_icon(16, 16, 16, &tab);
+            ST_CHECK(sidebar_cloud == g_icon_shown.id);
+
+            A.places[0] = (Place){.kind = PK_NETWORK, .server = -1, .path = "/tmp/fe-m7-network", .h = 36};
+            snprintf(tab.path, sizeof tab.path, "%s", "/tmp/fe-m7-network");
+            draw_sidebar();
+            sidebar_network = g_icon_shown.id;
+            draw_tab_icon(16, 16, 16, &tab);
+            ST_CHECK(sidebar_network == g_icon_shown.id);
+            A.places[0] = saved_place;
+            g_cloud[0] = saved_cloud;
+            A.nplaces = saved_places;
+            g_ncloud = saved_clouds;
+            A.nets[0] = saved_net;
+            A.nnets = saved_nets;
+        }
         ST_CHECK(icon_glyph(extra_icon(EXTRA_FOLDER_REMOTE_SMB), 16) && extra_icon(EXTRA_FOLDER_REMOTE_NFS) < ICON_EXT_BASE);
         // the share badge, and the app's own artwork for every badge when no theme has one
         ST_CHECK(BADGE_COUNT == 4 && !strcmp(g_badge_names[BADGE_SHARE], "emblem-shared")
