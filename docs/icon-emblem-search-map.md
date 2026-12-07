@@ -1,9 +1,10 @@
 # Icon and emblem search map
 
-This table records the complete name-by-name cascade for the badges and for
-share folder icons. The first match wins. **Custom** means a selected custom file
-icon theme; **Desktop** means File icons > System; **Built-in** is the app's own
-artwork.
+This table records the complete name-by-name cascade for badges, shared folders,
+and network/cloud locations. A folder candidate is used only if it can actually
+draw; a missing or unavailable candidate does not stop the cascade. **Custom**
+means a selected custom file icon theme; **Desktop** means File icons > System;
+**Built-in** is the app's own artwork.
 
 Custom themes are read from `$XDG_CONFIG_HOME/file-explorer/icons/<Theme>/` (or
 `~/.config/file-explorer/icons/<Theme>/`) as flat `.svg` files. Filenames are
@@ -17,9 +18,11 @@ following theme inheritance and closest size, then `hicolor`, then
 picked badge colour; the share badge is tinted by its picked colour. Desktop
 folder icons use the theme's colours.
 
-Custom filenames are alternatives, not a priority list: the theme loader takes
-the first matching `.svg` found in the theme directory. A theme should provide
-only one filename per badge to avoid depending on directory order.
+For badges, custom filenames are alternatives rather than a priority list: the
+theme loader takes the first matching `.svg` found in the theme directory. A
+theme should provide only one filename per badge to avoid depending on directory
+order. Folder icon rows below are ordered candidates; the next candidate is
+tried if the previous one is unavailable or cannot draw.
 
 | Thing | Custom filenames (alternatives; first match wins) | Desktop names, in order (System only) | Built-in fallback | Folder / search method |
 | --- | --- | --- | --- | --- |
@@ -27,22 +30,37 @@ only one filename per badge to avoid depending on directory order.
 | Share badge | `emblem-shared.svg` or `emblem-symbolic-share.svg` | `emblem-shared` -> `emblem-shared-symbolic` | Built-in share icon | Custom theme folder direct load -> desktop badge lookup -> built-in. The badge follows its picked colour. `emblem-shared.svg` is claimed by share before the Borg alternatives. |
 | Git badge | `emblem-git.svg` | none (no desktop name is consulted) | Bundled orange Git logo | Custom theme folder direct load -> built-in. An installed desktop `emblem-git.svg` is not used. |
 | Borg badge | `emblem-borg.svg`, `backup.svg`, `emblem-mounted.svg`, `emblem-synchronizing.svg`, `emblem-shared.svg`, `emblem-backup.svg`, or `emblem-history.svg` | none (no desktop name is consulted) | Lucide rotate-ccw-clock mark | Custom theme folder direct load -> built-in. `emblem-shared.svg` is consumed by the share badge first, so it cannot become a Borg emblem. |
-| SMB share folder icon | `folder-remote-smb.svg` -> `folder-remote.svg` -> `folder-publicshare.svg` -> `folder-network.svg` -> `folder-shared.svg` | `folder-remote-smb`, then the generic cascade below | Ordinary `folder.svg` plus the share badge | Custom theme folder direct load -> desktop theme lookup -> ordinary folder icon. A themed share icon suppresses the share badge. |
-| NFS share folder icon | `folder-remote-nfs.svg` -> `folder-remote.svg` -> `folder-publicshare.svg` -> `folder-network.svg` -> `folder-shared.svg` | `folder-remote-nfs`, then the generic cascade below | Ordinary `folder.svg` plus the share badge | Custom theme folder direct load -> desktop theme lookup -> ordinary folder icon. A themed share icon suppresses the share badge. |
-| WebDAV/public share folder icon | `folder-remote.svg` -> `folder-publicshare.svg` -> `folder-network.svg` -> `folder-shared.svg` | generic cascade below | Ordinary `folder.svg` plus the share badge | Custom theme folder direct load -> desktop theme lookup -> ordinary folder icon. A themed share icon suppresses the share badge. |
+| SMB/Samba share root (local or mounted) | `folder-remote-smb.svg` -> generic cascade below | `folder-remote-smb`, then generic desktop cascade below | Ordinary folder plus the share badge | Samba config and SMB/CIFS mount types; local SMB wins if a path is also configured as NFS. |
+| SSH/SFTP share root (mounted) | `folder-remote-ssh.svg` -> generic cascade below | `folder-remote-ssh`, then generic desktop cascade below | Ordinary folder plus the share badge | SSHFS mount type. |
+| FTP share root (mounted) | `folder-remote-ftp.svg` -> generic cascade below | `folder-remote-ftp`, then generic desktop cascade below | Ordinary folder plus the share badge | FTP filesystem mount types, including curlftpfs. |
+| NFS share root (local export or mounted) | `folder-remote-nfs.svg` -> generic cascade below | `folder-remote-nfs`, then generic desktop cascade below | Ordinary folder plus the share badge | Local exports/etab and NFS mount types. A path below the export root is not itself a share root. |
+| rclone/cloud root | `folder-cloud.svg` -> generic cascade below | `folder-cloud` and its desktop aliases, then generic desktop cascade below | Ordinary folder plus the share badge | Cloud remote roots and rclone mounts; folders inside a cloud root are ordinary folders. |
+| WebDAV or other detected share | generic cascade below | generic desktop cascade below | Ordinary folder plus the share badge | No protocol-specific candidate. |
+| Generic network location in tab and sidebar | `network-server.svg` -> selected network icon | `network-server` aliases, then selected network icon | Built-in network icon | Both surfaces use the same helper and candidate order. |
+| Cloud location in tab and sidebar | `folder-cloud.svg` -> generic shared-folder cascade -> provider icon if none draw | `folder-cloud` aliases -> generic desktop cascade -> provider icon if none draw | Built-in shared folder / provider icon | Both surfaces share selection; sidebar-only dimming and status dots remain. |
 
-The **generic desktop cascade** used by the last three rows comes from asking
-the folder-icon ids in order, each with its own freedesktop names:
+The **generic shared-folder cascade** is attempted in this order until one
+candidate draws:
+
+1. `folder-remote`
+2. `folder-publicshare`
+3. `folder-network`
+4. `folder-shared`
+
+In System mode, each folder-icon id has its own freedesktop name cascade:
 
 1. `folder-remote`: `folder-remote` -> `folder-publicshare` -> `network-server`
 2. `folder-publicshare`: `folder-publicshare` -> `folder-remote` -> `network-server`
 3. `folder-network`: `folder-network` -> `network-workgroup` -> `folder-remote`
-4. `folder-shared`: `folder-remote`
+4. `folder-shared`: `folder-remote` -> `folder`
 
-The generic **custom** cascade has the same id order, with `folder-shared.svg`
-last. A custom theme may therefore override `folder-remote.svg`,
-`folder-publicshare.svg`, `folder-network.svg`, or `folder-shared.svg` directly;
-they are loaded as ordinary icon overrides and win in that order.
+Type-specific SMB, SSH, FTP, and NFS desktop names are exact candidates with no
+generic alias; if one is missing or cannot draw, the shared-folder cascade is
+tried. `folder-cloud` keeps its existing desktop aliases before that cascade.
+
+The generic **custom** cascade uses the same order. A custom theme may provide
+`folder-remote.svg`, `folder-publicshare.svg`, or `folder-network.svg` as extra
+icons, and `folder-shared.svg` as a regular icon override.
 
 Badge lookup order is independent of stacking order: share sits at the bottom,
 then symbolic link, then Git or Borg.
