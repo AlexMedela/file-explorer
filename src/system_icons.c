@@ -294,6 +294,8 @@ static int sysi_names(int id, const char **out) {
             {"network-server", "network-workgroup", "folder-remote", "network-server-symbolic", NULL, NULL},
             {"folder-remote-smb", NULL, NULL, NULL, NULL, NULL}, // (no generic stand-in: the share's other icons follow)
             {"folder-remote-nfs", NULL, NULL, NULL, NULL, NULL},
+            {"folder-remote-ssh", NULL, NULL, NULL, NULL, NULL},
+            {"folder-remote-ftp", NULL, NULL, NULL, NULL, NULL},
         };
         int e = id - ICON_EXTRA_BASE, n = 0;
         for (int i = 0; i < 6 && extra_names[e][i]; i++) out[n++] = extra_names[e][i];

@@ -238,24 +238,8 @@ static bool folder_is_share(const char *path) {
     return false;
 }
 
-// A shared folder's own icon from the icon theme (folder-remote / folder-publicshare / folder-network): when the
-// theme has one, the folder wears it instead of the plain folder plus a share badge.
-static int share_folder_icon(void) {
-    for (int i = 0; i < FOLDER_EXTRA_COUNT; i++) {
-        int id = folder_extra_icon(i);
-        if (id >= 0 && icon_has_art(id)) return id;
-    }
-    static const char *const names[] = {"folder-remote", "folder-publicshare", "folder-network", "folder-shared"};
-    for (size_t i = 0; i < ARRAY_COUNT(names); i++) {
-        int id = icon_find(names[i]);
-        if (id >= 0 && icon_has_art(id)) return id;
-    }
-    return -1;
-}
-
-// A shared folder's icon: for a Samba / NFS share configured here, the theme's folder-remote-smb / folder-remote-nfs
-// first (Samba when it's both), then the generic share_folder_icon(). False when the theme has none (the caller
-// draws the plain folder, and the share badge goes on it).
+// The preferred themed icon for a shared folder: protocol-specific first (Samba when a local path is both SMB and
+// NFS), then the generic cascade in draw_share_folder_icon().
 static int share_kind_extra(const char *path) {
     unsigned kind = local_share_kind(g_local_shares, path);
     if (kind & LOCAL_SHARE_SMB) return EXTRA_FOLDER_REMOTE_SMB;
@@ -263,13 +247,17 @@ static int share_kind_extra(const char *path) {
     int protocol = remote_mount_protocol(path);
     if (protocol == SHARE_PROTOCOL_SMB) return EXTRA_FOLDER_REMOTE_SMB;
     if (protocol == SHARE_PROTOCOL_NFS) return EXTRA_FOLDER_REMOTE_NFS;
+    if (protocol == SHARE_PROTOCOL_SSH) return EXTRA_FOLDER_REMOTE_SSH;
+    if (protocol == SHARE_PROTOCOL_FTP) return EXTRA_FOLDER_REMOTE_FTP;
     if (protocol == SHARE_PROTOCOL_RCLONE || path_is_cloud_root(path)) return EXTRA_FOLDER_CLOUD;
     return -1;
 }
 static bool draw_share_folder_icon(f32 x, f32 y, f32 s, const char *path, bool hidden) {
     int id = extra_icon(share_kind_extra(path));
-    if (id >= 0 && icon_has_art(id) && draw_icon_id(x, y, s, id, hidden)) return true; // (System: none drawn until the desktop's arrive)
-    id = share_folder_icon();
+    if (id >= 0 && draw_icon_id(x, y, s, id, hidden)) return true;
+    for (int i = 0; i < FOLDER_EXTRA_COUNT; i++)
+        if (draw_icon_id(x, y, s, folder_extra_icon(i), hidden)) return true;
+    id = icon_find("folder-shared");
     return id >= 0 && draw_icon_id(x, y, s, id, hidden);
 }
 
