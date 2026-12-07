@@ -238,14 +238,43 @@ static bool folder_is_share(const char *path) {
     return false;
 }
 
+// The folder a theme draws when none of the protocol-specific extras has artwork. Built-in themes have no extra
+// artwork of their own, so they take the bundled folder that names the protocol; custom and System themes keep the
+// generic shared folder (their extras were tried first, and System consults the desktop theme there).
+static int builtin_folder_fallback(const char *name) {
+    int shared = icon_find("folder-shared");
+    if (icon_custom() || icon_system_selected() || !name) return shared;
+    int id = icon_find(name);
+    return id >= 0 ? id : shared;
+}
+
+// SMB/NFS/SSH/FTP take the server folder, WebDAV and clouds the public one, the rest stay generic. Symbols and
+// Monokai draw folder-server as the ordinary folder, so server shares keep the shared folder there.
+static int share_fallback_icon(const char *path) {
+    unsigned kind = local_share_kind(g_local_shares, path);
+    int protocol = remote_mount_protocol(path);
+    bool server = (kind & (LOCAL_SHARE_SMB | LOCAL_SHARE_NFS)) || protocol == SHARE_PROTOCOL_SMB ||
+                  protocol == SHARE_PROTOCOL_NFS || protocol == SHARE_PROTOCOL_SSH || protocol == SHARE_PROTOCOL_FTP;
+    if (server) {
+        int id = builtin_folder_fallback("folder-server"), folder = icon_find("folder");
+        const char *art = icon_src(id), *plain = folder >= 0 ? icon_src(folder) : NULL;
+        if (id == icon_find("folder-shared") || (art && plain && !strcmp(art, plain))) return icon_find("folder-shared");
+        return id;
+    }
+    bool public_share = (kind & LOCAL_SHARE_OTHER) || protocol == SHARE_PROTOCOL_WEBDAV ||
+                        protocol == SHARE_PROTOCOL_RCLONE || path_is_cloud_root(path);
+    return builtin_folder_fallback(public_share ? "folder-public" : NULL);
+}
+
 // A preferred themed folder icon, then the shared-folder fallback cascade. Used by shares and cloud locations.
-static bool draw_folder_icon_cascade(f32 x, f32 y, f32 s, int preferred, bool hidden) {
+static bool draw_folder_icon_cascade(f32 x, f32 y, f32 s, int preferred, int fallback, bool hidden) {
     int id = extra_icon(preferred);
     if (id >= 0 && draw_icon_id(x, y, s, id, hidden)) return true;
     for (int i = 0; i < FOLDER_EXTRA_COUNT; i++)
         if (draw_icon_id(x, y, s, folder_extra_icon(i), hidden)) return true;
-    id = icon_find("folder-shared");
-    return id >= 0 && draw_icon_id(x, y, s, id, hidden);
+    int shared = icon_find("folder-shared");
+    if (fallback >= 0 && fallback != shared && draw_icon_id(x, y, s, fallback, hidden)) return true;
+    return shared >= 0 && draw_icon_id(x, y, s, shared, hidden);
 }
 
 // Protocol-specific candidate for a share: Samba wins if a local root is both SMB and NFS.
@@ -262,7 +291,7 @@ static int share_kind_extra(const char *path) {
     return -1;
 }
 static bool draw_share_folder_icon(f32 x, f32 y, f32 s, const char *path, bool hidden) {
-    return draw_folder_icon_cascade(x, y, s, share_kind_extra(path), hidden);
+    return draw_folder_icon_cascade(x, y, s, share_kind_extra(path), share_fallback_icon(path), hidden);
 }
 
 static int repo_folder_icon(const GitSub *g); // below
@@ -421,7 +450,7 @@ static bool draw_extra_themed_icon(f32 x, f32 y, f32 s, int extra, bool dim) {
 }
 
 static bool draw_cloud_place_icon(f32 x, f32 y, f32 s, const char *fallback, f32 alpha) {
-    if (draw_folder_icon_cascade(x, y, s, EXTRA_FOLDER_CLOUD, alpha < 1.f)) return true;
+    if (draw_folder_icon_cascade(x, y, s, EXTRA_FOLDER_CLOUD, builtin_folder_fallback("folder-public"), alpha < 1.f)) return true;
     return draw_net_icon(x, y, s, fallback, alpha);
 }
 

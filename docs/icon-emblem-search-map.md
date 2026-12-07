@@ -30,14 +30,15 @@ tried if the previous one is unavailable or cannot draw.
 | Share badge | `emblem-shared.svg` or `emblem-symbolic-share.svg` | `emblem-shared` -> `emblem-shared-symbolic` | Built-in share icon | Custom theme folder direct load -> desktop badge lookup -> built-in. The badge follows its picked colour. `emblem-shared.svg` is claimed by share before the Borg alternatives. |
 | Git badge | `emblem-git.svg` | none (no desktop name is consulted) | Bundled orange Git logo | Custom theme folder direct load -> built-in. An installed desktop `emblem-git.svg` is not used. |
 | Borg badge | `emblem-borg.svg`, `backup.svg`, `emblem-mounted.svg`, `emblem-synchronizing.svg`, `emblem-shared.svg`, `emblem-backup.svg`, or `emblem-history.svg` | none (no desktop name is consulted) | Lucide rotate-ccw-clock mark | Custom theme folder direct load -> built-in. `emblem-shared.svg` is consumed by the share badge first, so it cannot become a Borg emblem. |
-| SMB/Samba share root (local or mounted) | `folder-remote-smb.svg` -> generic cascade below | `folder-remote-smb`, then generic desktop cascade below | Ordinary folder plus the share badge | Samba config and SMB/CIFS mount types; local SMB wins if a path is also configured as NFS. |
-| SSH/SFTP share root (mounted) | `folder-remote-ssh.svg` -> generic cascade below | `folder-remote-ssh`, then generic desktop cascade below | Ordinary folder plus the share badge | SSHFS mount type. |
-| FTP share root (mounted) | `folder-remote-ftp.svg` -> generic cascade below | `folder-remote-ftp`, then generic desktop cascade below | Ordinary folder plus the share badge | FTP filesystem mount types, including curlftpfs. |
-| NFS share root (local export or mounted) | `folder-remote-nfs.svg` -> generic cascade below | `folder-remote-nfs`, then generic desktop cascade below | Ordinary folder plus the share badge | Local exports/etab and NFS mount types. A path below the export root is not itself a share root. |
-| rclone/cloud root | `folder-cloud.svg` -> generic cascade below | `folder-cloud` and its desktop aliases, then generic desktop cascade below | Ordinary folder plus the share badge | Cloud remote roots and rclone mounts; folders inside a cloud root are ordinary folders. |
-| WebDAV or other detected share | generic cascade below | generic desktop cascade below | Ordinary folder plus the share badge | No protocol-specific candidate. |
+| SMB/Samba share root (local or mounted) | `folder-remote-smb.svg` -> generic cascade below | `folder-remote-smb`, then generic desktop cascade below | `folder-server`, or `folder-shared` when the built-in theme draws the server folder as the ordinary folder | Samba config and SMB/CIFS mount types; local SMB wins if a path is also configured as NFS. |
+| SSH/SFTP share root (mounted) | `folder-remote-ssh.svg` -> generic cascade below | `folder-remote-ssh`, then generic desktop cascade below | `folder-server`, or `folder-shared` when the built-in theme draws the server folder as the ordinary folder | SSHFS mount type. |
+| FTP share root (mounted) | `folder-remote-ftp.svg` -> generic cascade below | `folder-remote-ftp`, then generic desktop cascade below | `folder-server`, or `folder-shared` when the built-in theme draws the server folder as the ordinary folder | FTP filesystem mount types, including curlftpfs. |
+| NFS share root (local export or mounted) | `folder-remote-nfs.svg` -> generic cascade below | `folder-remote-nfs`, then generic desktop cascade below | `folder-server`, or `folder-shared` when the built-in theme draws the server folder as the ordinary folder | Local exports/etab and NFS mount types. A path below the export root is not itself a share root. |
+| rclone/cloud root | `folder-cloud.svg` -> generic cascade below | `folder-cloud` and its desktop aliases, then generic desktop cascade below | `folder-public` | Cloud remote roots and rclone mounts; folders inside a cloud root are ordinary folders. |
+| WebDAV share root | generic cascade below | generic desktop cascade below | `folder-public` | Apache DAV directories and `davfs` mount types; no protocol-specific candidate. |
+| Other detected share | generic cascade below | generic desktop cascade below | `folder-shared` | A mounted remote with no recognised protocol-specific candidate (for example 9p, AFS, Ceph, Gluster, S3, GVfs). |
 | Generic network location in tab and sidebar | `network-server.svg` -> selected network icon | `network-server` aliases, then selected network icon | Built-in network icon | Both surfaces use the same helper and candidate order. |
-| Cloud location in tab and sidebar | `folder-cloud.svg` -> generic shared-folder cascade -> provider icon if none draw | `folder-cloud` aliases -> generic desktop cascade -> provider icon if none draw | Built-in shared folder / provider icon | Both surfaces share selection; sidebar-only dimming and status dots remain. |
+| Cloud location in tab and sidebar | `folder-cloud.svg` -> generic shared-folder cascade -> provider icon if none draw | `folder-cloud` aliases -> generic desktop cascade -> provider icon if none draw | `folder-public` -> provider icon if none draw | Both surfaces share selection; sidebar-only dimming and status dots remain. |
 
 The **generic shared-folder cascade** is attempted in this order until one
 candidate draws:
@@ -61,6 +62,20 @@ tried. `folder-cloud` keeps its existing desktop aliases before that cascade.
 The generic **custom** cascade uses the same order. A custom theme may provide
 `folder-remote.svg`, `folder-publicshare.svg`, or `folder-network.svg` as extra
 icons, and `folder-shared.svg` as a regular icon override.
+
+Built-in themes add a final protocol name after the generic cascade instead of
+stopping at `folder-shared`:
+
+1. SMB, NFS, SSH, and FTP: `folder-server`. When the selected built-in theme
+   draws `folder-server` as the ordinary folder (Symbols and Monokai),
+   `folder-shared` is used instead so the row still reads as a share.
+2. WebDAV and rclone/cloud: `folder-public`.
+3. Any other detected share: `folder-shared`.
+
+Protocol-specific extras are still tried before this final name, so custom
+themes and System keep their existing behavior. Built-in and custom icon names
+use dashes (`folder-server.svg`, `folder-remote-smb.svg`); underscores are not
+aliases.
 
 Badge lookup order is independent of stacking order: share sits at the bottom,
 then symbolic link, then Git or Borg.

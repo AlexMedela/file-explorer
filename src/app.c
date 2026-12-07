@@ -2236,7 +2236,7 @@ static void remote_mounts_load(void) {
         char line[PATH_MAX * 2], src[PATH_MAX], mp[PATH_MAX], type[64];
         static const char *types[] = {"nfs", "nfs4", "cifs", "smb3", "smbfs", "fuse.sshfs", "fuse.rclone", "fuse.curlftpfs", "curlftpfs", "ftpfs",
                                       "fuse.gvfsd-fuse", "fuse.fe-device", "fuse.adbfs",
-                                      "9p", "davfs", "fuse.s3fs", "afs", "ceph", "glusterfs", "fuse.glusterfs"};
+                                      "9p", "davfs", "fuse.davfs", "fuse.s3fs", "afs", "ceph", "glusterfs", "fuse.glusterfs"};
         while (fgets(line, sizeof line, f)) {
             if (sscanf(line, "%4095s %4095s %63s", src, mp, type) != 3) continue;
             char clean[PATH_MAX];
@@ -2264,6 +2264,7 @@ static void remote_mounts_load(void) {
             else if (!strcmp(type, "fuse.sshfs")) protocol = SHARE_PROTOCOL_SSH;
             else if (!strcmp(type, "fuse.curlftpfs") || !strcmp(type, "curlftpfs") || !strcmp(type, "ftpfs")) protocol = SHARE_PROTOCOL_FTP;
             else if (!strcmp(type, "fuse.rclone")) protocol = SHARE_PROTOCOL_RCLONE;
+            else if (!strcmp(type, "davfs") || !strcmp(type, "fuse.davfs")) protocol = SHARE_PROTOCOL_WEBDAV;
             g_remote = xrealloc(g_remote, (size_t)(g_nremote + 1) * sizeof(char *));
             g_remote_protocol = xrealloc(g_remote_protocol, (size_t)(g_nremote + 1) * sizeof(int));
             g_remote[g_nremote++] = strdup(clean);
