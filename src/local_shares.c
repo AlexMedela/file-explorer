@@ -2,6 +2,7 @@
 // so a lookup is string compares only. Configuration indicates a configured share; it does not prove the server
 // is running.
 enum { LOCAL_SHARE_SMB = 1, LOCAL_SHARE_NFS = 2, LOCAL_SHARE_OTHER = 4 };
+enum { SHARE_PROTOCOL_OTHER, SHARE_PROTOCOL_SMB, SHARE_PROTOCOL_SSH, SHARE_PROTOCOL_FTP, SHARE_PROTOCOL_NFS, SHARE_PROTOCOL_RCLONE };
 typedef struct { char paths[512][PATH_MAX]; unsigned kinds[512]; int count; } LocalShares;
 static LocalShares *g_local_shares; // (main thread) the last scan; NULL until the first one is in
 static u64 g_local_shares_checked;

@@ -6317,6 +6317,24 @@ static int run_selftest_m9(void) {
     { // the badges on a folder row: the share one, the symlink and the repository, stacked in that order
         char sp[PATH_MAX];
         snprintf(sp, sizeof sp, "/tmp/fe-m9-badges");
+        { // local exports are recognized at their root, including a trailing slash, but not below it
+            char root[PATH_MAX], etc[PATH_MAX], exports[PATH_MAX], smb[PATH_MAX];
+            LocalShares shares = {0};
+            snprintf(root, sizeof root, "%s/share-root", M9_BASE);
+            snprintf(etc, sizeof etc, "%s/etc", root);
+            mkdir(root, 0755);
+            mkdir(etc, 0755);
+            snprintf(exports, sizeof exports, "%s/exports", etc);
+            snprintf(smb, sizeof smb, "%s/samba", etc);
+            st_write_text(exports, "/tmp/fe-m9-export (rw)\n/tmp/fe-m9-export-slash/ (rw)\n/tmp/fe-m9-overlap (rw)\n");
+            st_write_text(smb, "[overlap]\npath = /tmp/fe-m9-overlap\n");
+            shares_read_at(&shares, exports, SHARE_NFS, 0, root);
+            shares_read_at(&shares, smb, SHARE_SAMBA, 0, root);
+            ST_CHECK(local_share_kind(&shares, "/tmp/fe-m9-export") == LOCAL_SHARE_NFS);
+            ST_CHECK(local_share_kind(&shares, "/tmp/fe-m9-export-slash/") == LOCAL_SHARE_NFS);
+            ST_CHECK(local_share_kind(&shares, "/tmp/fe-m9-export/child") == 0);
+            ST_CHECK(local_share_kind(&shares, "/tmp/fe-m9-overlap") == (LOCAL_SHARE_NFS | LOCAL_SHARE_SMB));
+        }
         if (!g_local_shares) g_local_shares = xcalloc(1, sizeof *g_local_shares);
         share_add(g_local_shares, sp, LOCAL_SHARE_SMB);
         int b[3];
@@ -6345,12 +6363,19 @@ static int run_selftest_m9(void) {
             FILE *f = fopen(mf, "w");
             ST_CHECK(f != NULL);
             if (f) {
-                fprintf(f, "server:/export /mnt/fe-nfs nfs4 rw 0 0\nlocal /mnt/fe-rclone fuse.rclone rw 0 0\ntmpfs /run tmpfs rw 0 0\n");
+                fprintf(f, "server:/export /mnt/fe-nfs nfs4 rw 0 0\n//server/share /mnt/fe-smb cifs rw 0 0\n"
+                           "me@box:/home /mnt/fe-ssh fuse.sshfs rw 0 0\nftpfs /mnt/fe-ftp fuse.curlftpfs rw 0 0\n"
+                           "local /mnt/fe-rclone fuse.rclone rw 0 0\ntmpfs /run tmpfs rw 0 0\n");
                 fclose(f);
             }
             setenv("FE_MOUNTS", mf, 1);
             remote_mounts_load();
-            ST_CHECK(folder_is_share("/mnt/fe-nfs") && folder_is_share("/mnt/fe-rclone"));
+            ST_CHECK(folder_is_share("/mnt/fe-nfs") && folder_is_share("/mnt/fe-smb") &&
+                     folder_is_share("/mnt/fe-ssh") && folder_is_share("/mnt/fe-ftp") &&
+                     folder_is_share("/mnt/fe-rclone"));
+            ST_CHECK(share_kind_extra("/mnt/fe-nfs") == EXTRA_FOLDER_REMOTE_NFS);
+            ST_CHECK(share_kind_extra("/mnt/fe-smb") == EXTRA_FOLDER_REMOTE_SMB);
+            ST_CHECK(share_kind_extra("/mnt/fe-rclone") == EXTRA_FOLDER_CLOUD);
             { // a Borg repository is not a share: it wears its own mark
                 FILE *bf = fopen(mf, "a");
                 ST_CHECK(bf != NULL);

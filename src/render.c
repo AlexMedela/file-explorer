@@ -258,7 +258,13 @@ static int share_folder_icon(void) {
 // draws the plain folder, and the share badge goes on it).
 static int share_kind_extra(const char *path) {
     unsigned kind = local_share_kind(g_local_shares, path);
-    return kind & LOCAL_SHARE_SMB ? EXTRA_FOLDER_REMOTE_SMB : kind & LOCAL_SHARE_NFS ? EXTRA_FOLDER_REMOTE_NFS : -1;
+    if (kind & LOCAL_SHARE_SMB) return EXTRA_FOLDER_REMOTE_SMB;
+    if (kind & LOCAL_SHARE_NFS) return EXTRA_FOLDER_REMOTE_NFS;
+    int protocol = remote_mount_protocol(path);
+    if (protocol == SHARE_PROTOCOL_SMB) return EXTRA_FOLDER_REMOTE_SMB;
+    if (protocol == SHARE_PROTOCOL_NFS) return EXTRA_FOLDER_REMOTE_NFS;
+    if (protocol == SHARE_PROTOCOL_RCLONE || path_is_cloud_root(path)) return EXTRA_FOLDER_CLOUD;
+    return -1;
 }
 static bool draw_share_folder_icon(f32 x, f32 y, f32 s, const char *path, bool hidden) {
     int id = extra_icon(share_kind_extra(path));

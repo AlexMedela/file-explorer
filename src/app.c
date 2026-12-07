@@ -2204,6 +2204,7 @@ static void toast(const char *fmt, ...);
 // never touches paths under these mount points (the list is read from /proc/self/mounts, no syscalls on them).
 static char **g_remote;
 static int g_nremote;
+static int *g_remote_protocol;
 // Automount points (autofs) nothing is mounted on yet: opening one mounts it (an NFS share, a disk, maybe a server
 // that's down), so the folder sizes leave them alone.
 static char **g_automount;
@@ -2220,6 +2221,8 @@ static u64 g_mounts_sig;
 static void remote_mounts_load(void) {
     strv_free(g_remote, g_nremote);
     g_remote = NULL;
+    free(g_remote_protocol);
+    g_remote_protocol = NULL;
     g_nremote = 0;
     strv_free(g_automount, g_nautomount);
     g_automount = NULL;
@@ -2231,7 +2234,8 @@ static void remote_mounts_load(void) {
     FILE *f = fopen(mounts_file(), "r"); // (and the Borg filesystems among them, for borgfs_mount_at)
     if (f) {
         char line[PATH_MAX * 2], src[PATH_MAX], mp[PATH_MAX], type[64];
-        static const char *types[] = {"nfs", "nfs4", "cifs", "smb3", "smbfs", "fuse.sshfs", "fuse.rclone", "fuse.gvfsd-fuse", "fuse.fe-device", "fuse.adbfs",
+        static const char *types[] = {"nfs", "nfs4", "cifs", "smb3", "smbfs", "fuse.sshfs", "fuse.rclone", "fuse.curlftpfs", "curlftpfs", "ftpfs",
+                                      "fuse.gvfsd-fuse", "fuse.fe-device", "fuse.adbfs",
                                       "9p", "davfs", "fuse.s3fs", "afs", "ceph", "glusterfs", "fuse.glusterfs"};
         while (fgets(line, sizeof line, f)) {
             if (sscanf(line, "%4095s %4095s %63s", src, mp, type) != 3) continue;
@@ -2254,8 +2258,16 @@ static void remote_mounts_load(void) {
                 g_borgfs = xrealloc(g_borgfs, (size_t)(g_nborgfs + 1) * sizeof(char *));
                 g_borgfs[g_nborgfs++] = strdup(clean);
             }
+            int protocol = SHARE_PROTOCOL_OTHER;
+            if (!strcmp(type, "nfs") || !strcmp(type, "nfs4")) protocol = SHARE_PROTOCOL_NFS;
+            else if (!strcmp(type, "cifs") || !strcmp(type, "smb3") || !strcmp(type, "smbfs")) protocol = SHARE_PROTOCOL_SMB;
+            else if (!strcmp(type, "fuse.sshfs")) protocol = SHARE_PROTOCOL_SSH;
+            else if (!strcmp(type, "fuse.curlftpfs") || !strcmp(type, "curlftpfs") || !strcmp(type, "ftpfs")) protocol = SHARE_PROTOCOL_FTP;
+            else if (!strcmp(type, "fuse.rclone")) protocol = SHARE_PROTOCOL_RCLONE;
             g_remote = xrealloc(g_remote, (size_t)(g_nremote + 1) * sizeof(char *));
+            g_remote_protocol = xrealloc(g_remote_protocol, (size_t)(g_nremote + 1) * sizeof(int));
             g_remote[g_nremote++] = strdup(clean);
+            g_remote_protocol[g_nremote - 1] = protocol;
         }
         fclose(f);
     }
@@ -2264,6 +2276,13 @@ static void remote_mounts_load(void) {
         git_norepo_clear();
         git_refresh_all();
     }
+}
+
+static int remote_mount_protocol(const char *path) {
+    if (!path) return SHARE_PROTOCOL_OTHER;
+    for (int i = 0; i < g_nremote; i++)
+        if (!strcmp(path, g_remote[i])) return g_remote_protocol[i];
+    return SHARE_PROTOCOL_OTHER;
 }
 
 // A subfolder of a local folder that the folder sizes don't walk: a network filesystem mounted there (each folder
