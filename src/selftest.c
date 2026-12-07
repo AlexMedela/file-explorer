@@ -2506,6 +2506,8 @@ static int run_selftest_m7(void) {
         mkdir_p(path, 0755);
         snprintf(path, sizeof path, "%s/data/icons/FETheme/scalable/places/user-home.svg", base);
         st_write_text(path, svg16);
+        snprintf(path, sizeof path, "%s/data/icons/FETheme/scalable/places/folder-cloud.svg", base);
+        st_write_text(path, svg16);
         // emblems: the share badge takes the desktop theme's full-colour emblem before its symbolic one; the link
         // badge takes the desktop theme's own artwork, but no longer tries the stale legacy name
         snprintf(path, sizeof path, "%s/data/icons/FETheme/scalable/places/emblem-shared-symbolic.svg", base);
@@ -2552,6 +2554,30 @@ static int run_selftest_m7(void) {
         snprintf(path, sizeof path, "%s/data/icons/FEBad/16/folder.svg", base);
         ST_CHECK(!sysi_raster(path, 16, 0xFFFFFF));
         // through the UI
+        { // a built-in file icon theme never borrows the desktop theme's extra place icons
+            int material = icon_theme_find("Material");
+            opt_choice_set(OPT_ICON_THEME, material);
+            DesktopLook *dm = xcalloc(1, sizeof *dm);
+            *dm = (DesktopLook){.icons = "FETheme"};
+            dlook_apply(dm);
+            sysi_reset();
+            ST_CHECK(!icon_system_selected() && g_icon_theme == material);
+            int cloud = extra_icon(EXTRA_FOLDER_CLOUD);
+            ST_CHECK(!icon_glyph(cloud, 16));
+            ST_CHECK(st_wait_cond(c_sysi_settled, 5000));
+            ST_CHECK(g_nsysicons == 0 && !icon_glyph(cloud, 16)); // (the desktop theme is not asked)
+            Cloud saved_cloud = g_cloud[0];
+            int saved_clouds = g_ncloud;
+            g_cloud[0] = (Cloud){.name = "teams", .type = "drive", .listed = true, .mount = "/tmp/fe-m7-cloud-builtin"};
+            g_ncloud = 1;
+            Pane tab = {0};
+            snprintf(tab.path, sizeof tab.path, "%s", g_cloud[0].mount);
+            icon_shown_reset();
+            draw_tab_icon(16, 16, 16, &tab);
+            ST_CHECK(g_icon_shown.id == icon_find("folder-shared"));
+            g_cloud[0] = saved_cloud;
+            g_ncloud = saved_clouds;
+        }
         int sys = icon_theme_find("System");
         ST_CHECK(sys == icon_theme_count() - 1 && !strcmp(icon_theme_name(sys), "System"));
         opt_choice_set(OPT_ICON_THEME, sys);
@@ -2572,6 +2598,12 @@ static int run_selftest_m7(void) {
         ST_CHECK(g && g_nsysicons == 1 && g_sysicons[0].state == SYSI_PENDING);
         ST_CHECK(icon_glyph(doc, 16) && big_icon_tex(doc, 96) && icon_glyph(bin, 16));
         ST_CHECK(st_wait_cond(c_sysi_settled, 5000));
+        { // System icons do take the desktop theme's extra place artwork
+            int cloud = extra_icon(EXTRA_FOLDER_CLOUD);
+            ST_CHECK(!icon_glyph(cloud, 16)); // starts the lookup
+            ST_CHECK(st_wait_cond(c_sysi_settled, 5000));
+            ST_CHECK(icon_glyph(cloud, 16));
+        }
         { // a missing NFS-specific desktop icon falls through until a generic folder icon actually draws
             LocalShares shares = {0};
             LocalShares *saved_shares = g_local_shares;

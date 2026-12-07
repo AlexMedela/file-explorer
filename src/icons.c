@@ -570,10 +570,7 @@ static f32 icon_raster_lightness(int id, int px, const u8 *buf) {
 
 // RGBA pixels of icon id fitted (centred) into a w x h box; caller frees.
 static u8 *icon_raster(int id, int w, int h) {
-    bool extra = id >= ICON_EXTRA_BASE && id < ICON_EXTRA_BASE + EXTRA_COUNT;
-    CustomIconTheme *ct = icon_custom();
-    bool extra_custom = extra && ct && ct->extra[id - ICON_EXTRA_BASE];
-    const u8 *sys = (icon_system_selected() || (extra && !extra_custom)) && w == h ? sysi_pixels(id, w) : NULL;
+    const u8 *sys = icon_system_selected() && w == h ? sysi_pixels(id, w) : NULL;
     if (sys) {
         u8 *buf = xmalloc((size_t)w * h * 4);
         memcpy(buf, sys, (size_t)w * h * 4);
