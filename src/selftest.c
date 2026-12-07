@@ -6441,6 +6441,22 @@ static int run_selftest_m9(void) {
             ST_CHECK(local_share_kind(&shares, "/tmp/fe-m9-export-slash/") == LOCAL_SHARE_NFS);
             ST_CHECK(local_share_kind(&shares, "/tmp/fe-m9-export/child") == 0);
             ST_CHECK(local_share_kind(&shares, "/tmp/fe-m9-overlap") == (LOCAL_SHARE_NFS | LOCAL_SHARE_SMB));
+            { // a root configured by its real path is found through a symlinked parent too
+                char actual[PATH_MAX], alias[PATH_MAX], shared[PATH_MAX], via[PATH_MAX];
+                snprintf(actual, sizeof actual, "%s/share-actual", M9_BASE);
+                snprintf(shared, sizeof shared, "%s/backups", actual);
+                snprintf(alias, sizeof alias, "%s/share-alias", M9_BASE);
+                mkdir(actual, 0755);
+                mkdir(shared, 0755);
+                unlink(alias);
+                ST_CHECK(symlink("share-actual", alias) == 0);
+                share_add(&shares, shared, LOCAL_SHARE_NFS);
+                snprintf(via, sizeof via, "%s/backups", alias);
+                ST_CHECK(local_share_kind(&shares, via) == LOCAL_SHARE_NFS);
+                unlink(alias);
+                rmdir(shared);
+                rmdir(actual);
+            }
         }
         if (!g_local_shares) g_local_shares = xcalloc(1, sizeof *g_local_shares);
         share_add(g_local_shares, sp, LOCAL_SHARE_SMB);
