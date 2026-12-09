@@ -12,7 +12,7 @@ enum {
     OPT_DEF_VIEW, OPT_VIEW_PER_FOLDER, OPT_DEF_SORT, OPT_SORT_DESC, OPT_FOLDERS_FIRST, OPT_DEF_GROUP,
     OPT_RENDERER, OPT_SETTINGS_FILE, OPT_REINDEX, OPT_TAB_STYLE, OPT_TITLE_BAR, OPT_WINDOW_BUTTONS, OPT_WB_STYLE, OPT_ROUND_CORNERS, OPT_REPO_TAG, OPT_REPO_ICON, OPT_IG_DEFAULT_FM, OPT_IG_FM1, OPT_IG_PICKER, OPT_IG_UPDATES, OPT_TERMINAL_PATH,
     OPT_UPD_NOW, OPT_UPD_HOW, OPT_UPD_NOTES, OPT_UPD_AUTO, OPT_BADGE_GIT, OPT_BADGE_BORG, OPT_BADGE_SHARE, OPT_BADGE_LINK,
-    OPT_BADGE_BORDER, OPT_BADGE_BORDER_COLOR,
+    OPT_BADGE_BORDER, OPT_BADGE_BORDER_COLOR, OPT_BADGE_BORDER_WIDTH,
 };
 
 typedef struct {
@@ -48,8 +48,9 @@ static const OptDef g_opts[] = {
     {OC_BADGES, OK_BADGE, OPT_BADGE_BORG, "Borg", "Borg backup repositories, and their tag (a swatch, or #RRGGBB / #RGB then Enter; empty: grey)"},
     {OC_BADGES, OK_BADGE, OPT_BADGE_SHARE, "Shared folder", "Folders shared over the network, mounted from a server, or a cloud's (Samba, NFS, WebDAV, rclone)"},
     {OC_BADGES, OK_BADGE, OPT_BADGE_LINK, "Symbolic link", "Links to files and folders"},
-    {OC_BADGES, OK_BOOL, OPT_BADGE_BORDER, "Badge border", "A thin border around the app's own Git, Borg, share and link marks; its colour follows each badge's colour, very darkened, unless one is set below"},
-    {OC_BADGES, OK_TEXT, OPT_BADGE_BORDER_COLOR, "Border colour", "Empty: Auto, each badge's colour darkened; or #RRGGBB / #RGB, then Apply"},
+    {OC_BADGES, OK_CHOICE, OPT_BADGE_BORDER, "Badge border", "Round each badge so it reads on any folder: the background's colour, the badge's own colour darkened, a colour of your own; or the mark's outline alone, in the badge's colour; or none"},
+    {OC_BADGES, OK_TEXT, OPT_BADGE_BORDER_COLOR, "Border colour", "#RRGGBB / #RGB, then Apply (empty: the background's colour)"},
+    {OC_BADGES, OK_CHOICE, OPT_BADGE_BORDER_WIDTH, "Border thickness", "Thin (1 px), medium or thick (with Outline only: the outline's)"},
     {OC_BADGES, OK_CHOICE, OPT_REPO_TAG, "Repository tag", "The tag on a repository folder: its branch, its icon alone, or none"},
     {OC_BADGES, OK_CHOICE, OPT_REPO_ICON, "Repository folder icon", "Emblem: the badge at the folder's corner. Folder: the folder in the badge's colour, the Git or Borg mark on it"},
     {OC_APPEARANCE, OK_CHOICE, OPT_BRAND_NAME, "Name above the sidebar", "Explorer, this computer's name, your own text, or none (the sidebar then starts at the top)"},
@@ -159,6 +160,8 @@ static const char *g_exec_labels[] = {"Ask", "Run", "Run in terminal", "Open as 
 static const char *g_tab_style_labels[] = {"Classic", "Pills"}; // TABS_*
 static const char *g_repo_tag_labels[] = {"Name and branch", "Icon only", "Hidden"}; // REPO_TAG_*
 static const char *g_repo_icon_labels[] = {"Emblem", "Folder"}; // REPO_ICON_*
+static const char *g_badge_border_labels[] = {"Background", "Darker badge colour", "Custom colour", "Outline only", "None"}; // BADGE_BORDER_*
+static const char *g_border_width_labels[] = {"Thin", "Medium", "Thick"}; // BORDER_W_*
 static const char *g_ribbon_pos_labels[] = {"Below the path bar", "Above the path bar", "Bottom", "Left", "Right"}; // RP_*
 static const char *g_ribbon_overflow_labels[] = {"More menu", "Wrap onto more rows", "Scroll"}; // RO_*
 static const char *g_brand_labels[] = {APP_LABEL, "Computer name", "Your own", "None"}; // BRAND_*
@@ -307,6 +310,8 @@ static int opt_choice_count(int id) {
     case OPT_TAB_STYLE: return (int)ARRAY_COUNT(g_tab_style_labels);
     case OPT_REPO_TAG: return (int)ARRAY_COUNT(g_repo_tag_labels);
     case OPT_REPO_ICON: return (int)ARRAY_COUNT(g_repo_icon_labels);
+    case OPT_BADGE_BORDER: return (int)ARRAY_COUNT(g_badge_border_labels);
+    case OPT_BADGE_BORDER_WIDTH: return (int)ARRAY_COUNT(g_border_width_labels);
     case OPT_RIBBON_POS: return (int)ARRAY_COUNT(g_ribbon_pos_labels);
     case OPT_RIBBON_OVERFLOW: return (int)ARRAY_COUNT(g_ribbon_overflow_labels);
     case OPT_FONT: opt_load_families(); return 1 + g_opt.nfamilies;
@@ -352,6 +357,8 @@ static const char *opt_choice_label(int id, int i) {
     case OPT_TAB_STYLE: return g_tab_style_labels[i];
     case OPT_REPO_TAG: return g_repo_tag_labels[i];
     case OPT_REPO_ICON: return g_repo_icon_labels[i];
+    case OPT_BADGE_BORDER: return g_badge_border_labels[i];
+    case OPT_BADGE_BORDER_WIDTH: return g_border_width_labels[i];
     case OPT_RIBBON_POS: return g_ribbon_pos_labels[i];
     case OPT_RIBBON_OVERFLOW: return g_ribbon_overflow_labels[i];
     case OPT_TRANSFERS: return g_transfer_labels[i];
@@ -378,6 +385,8 @@ static int opt_choice_get(int id) {
     case OPT_TAB_STYLE: return A.tab_style;
     case OPT_REPO_TAG: return A.repo_tag;
     case OPT_REPO_ICON: return A.repo_icon;
+    case OPT_BADGE_BORDER: return A.badge_border;
+    case OPT_BADGE_BORDER_WIDTH: return A.badge_border_width;
     case OPT_RIBBON_POS: return A.ribbon_pos;
     case OPT_RIBBON_OVERFLOW: return A.ribbon_overflow;
     case OPT_FONT:
@@ -454,6 +463,8 @@ static void opt_choice_set(int id, int i) {
     case OPT_TAB_STYLE: A.tab_style = i; layout(); break;
     case OPT_REPO_TAG: A.repo_tag = i; layout(); break;
     case OPT_REPO_ICON: A.repo_icon = i; layout(); break;
+    case OPT_BADGE_BORDER: A.badge_border = i; A.redraw = true; break;
+    case OPT_BADGE_BORDER_WIDTH: A.badge_border_width = i; A.redraw = true; break;
     case OPT_RIBBON_POS: A.ribbon_pos = i; layout(); break;
     case OPT_RIBBON_OVERFLOW: A.ribbon_overflow = i; layout(); break;
     case OPT_BRAND_NAME:
@@ -521,7 +532,6 @@ static bool opt_bool_get(int id) {
     case OPT_IG_PICKER: return ig_picker_on();
     case OPT_IG_UPDATES: return A.ig_check_updates;
     case OPT_UPD_AUTO: return A.upd_auto;
-    case OPT_BADGE_BORDER: return A.badge_border;
     case OPT_ACT_TERM: return g_opt.act_term;
     }
     return false;
@@ -546,7 +556,6 @@ static void opt_bool_toggle(int id) {
     case OPT_PATH_TEXT: A.path_text = !A.path_text; break;
     case OPT_RIBBON: A.ribbon = !A.ribbon; break;
     case OPT_NAV_SELECTOR_MARK: g_nav_selector_mark = !g_nav_selector_mark; break;
-    case OPT_BADGE_BORDER: A.badge_border = !A.badge_border; A.redraw = true; break;
     case OPT_ACCENT_DESKTOP:
         g_accent_desktop = !g_accent_desktop;
         theme_apply();
@@ -699,12 +708,13 @@ static void opt_scroll_color_apply(void) {
 
 static bool opt_badge_border_auto(void) { return A.badge_border_color == 0; }
 
-// Badge border colour: Enter or Apply takes what's typed (empty: Auto); the field then shows it as saved.
+// Badge border colour (Custom colour): Enter or Apply takes what's typed (empty: the background's); the field then
+// shows it as saved.
 static void opt_badge_border_apply(void) {
     u32 c;
     if (!scroll_color_parse(g_opt.badge_border_color.buf, &c)) {
         g_opt.badge_border_focus = true; // a click on Apply drops the keyboard first: keep it in the field to correct it
-        toast("Badge border colour: #RRGGBB or #RGB (empty: Auto)");
+        toast("Badge border colour: #RRGGBB or #RGB (empty: the background's)");
         return;
     }
     A.badge_border_color = c;
@@ -715,7 +725,7 @@ static void opt_badge_border_apply(void) {
     te_set(&g_opt.badge_border_color, buf, (int)strlen(buf), (int)strlen(buf));
     g_opt.badge_border_focus = false;
     if (c) toast_success("Badge border colour applied");
-    else toast_success("Badge border colour set to Auto");
+    else toast_success("Badge border colour cleared: the background's colour");
 }
 
 // App icon: an absolute .svg/.png keeps its own colours; empty leaves the built-in logo in effect.
@@ -904,6 +914,8 @@ static void opt_brand_sync(void) {
 static bool opt_hidden(int id) {
     if (id == OPT_RIBBON_POS || id == OPT_RIBBON_OVERFLOW) return !A.ribbon;
     if (id == OPT_BRAND_TEXT) return A.brand_name != BRAND_CUSTOM;
+    if (id == OPT_BADGE_BORDER_COLOR) return A.badge_border != BADGE_BORDER_CUSTOM;
+    if (id == OPT_BADGE_BORDER_WIDTH) return A.badge_border == BADGE_BORDER_NONE;
     if (id == OPT_THEME_LIGHT || id == OPT_THEME_DARK) return !theme_is_system();
     if (id == OPT_UPD_HOW) return !upd_how_cmd(); // (only a command to copy; the version row says how it updates)
     return (id == OPT_IG_UPDATES || id == OPT_UPD_AUTO) && !upd_can_install();
@@ -1080,15 +1092,17 @@ static f32 opt_icon_row_ctlw(f32 row_w, int n) {
 }
 
 // Control area of one row (right-aligned inside [x, x + w]).
-// A colour option's row: the field, Apply and Auto, shared by the scrollbar and badge border colours.
-static void opt_color_row(int id, f32 x, f32 y, f32 w, f32 ch, Font *f, TextEdit *edit, bool focus, bool is_auto) {
-    f32 gap = roundf(S(6)), bw = MAX(roundf(S(80)), text_width(f, "Apply", 5) + S(28)), fw = roundf(S(140));
+// A colour option's row: the field, Apply and the default (dflt: what an empty field means, also its button), shared
+// by the scrollbar and badge border colours.
+static void opt_color_row(int id, f32 x, f32 y, f32 w, f32 ch, Font *f, TextEdit *edit, bool focus, bool is_auto, const char *dflt) {
+    f32 gap = roundf(S(6)), fw = roundf(S(140));
+    f32 bw = MAX(roundf(S(80)), MAX(text_width(f, "Apply", 5), text_width(f, dflt, (int)strlen(dflt))) + S(28));
     Rect reset = {x + w - bw, y, bw, ch}, apply = {reset.x - gap - bw, y, bw, ch};
     Rect r = {apply.x - gap - fw, y, fw, ch};
-    sheet_field(r, edit, focus, "Auto");
+    sheet_field(r, edit, focus, dflt);
     opt_hit(r, HP_TEXT, id, 1);
     opt_action_button(apply, "Apply", true, !is_auto);
-    opt_action_button(reset, "Auto", true, is_auto);
+    opt_action_button(reset, dflt, true, is_auto);
     opt_hit(apply, HP_EDIT_APPLY, id, 0);
     opt_hit(reset, HP_EDIT_RESET, id, 0);
 }
@@ -1265,11 +1279,11 @@ static void opt_draw_control(const OptDef *o, f32 x, f32 cy, f32 w) {
             break;
         }
         if (o->id == OPT_BADGE_BORDER_COLOR) {
-            opt_color_row(o->id, x, y, w, ch, f, &g_opt.badge_border_color, g_opt.badge_border_focus, opt_badge_border_auto());
+            opt_color_row(o->id, x, y, w, ch, f, &g_opt.badge_border_color, g_opt.badge_border_focus, opt_badge_border_auto(), "Background");
             break;
         }
         if (o->id == OPT_SCROLL_COLOR) {
-            opt_color_row(o->id, x, y, w, ch, f, &g_opt.scroll_color, g_opt.scroll_focus, opt_scroll_color_auto());
+            opt_color_row(o->id, x, y, w, ch, f, &g_opt.scroll_color, g_opt.scroll_focus, opt_scroll_color_auto(), "Auto");
             break;
         }
         if (o->id == OPT_TERMINAL_PATH) {
@@ -2243,7 +2257,7 @@ static void options_click(f32 x, f32 y, int clicks) {
                 te_set(&g_opt.terminal_path, "", 0, 0); // Default: $TERMINAL / the desktop's own
                 opt_terminal_path_apply();
             } else if (hp->opt == OPT_BADGE_BORDER_COLOR) {
-                te_set(&g_opt.badge_border_color, "", 0, 0); // empty is Auto: each badge's colour, darkened
+                te_set(&g_opt.badge_border_color, "", 0, 0); // empty: the background's colour
                 opt_badge_border_apply();
             } else {
                 te_set(&g_opt.scroll_color, "", 0, 0); // empty is Auto: the theme's own colour

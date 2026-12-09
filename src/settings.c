@@ -99,8 +99,9 @@ static void settings_defaults(void) {
     g_folders_first = true;
     g_separators = true;
     g_scroll_custom = 0;
-    A.badge_border = true;
+    A.badge_border = BADGE_BORDER_BACKGROUND;
     A.badge_border_color = 0;
+    A.badge_border_width = BORDER_W_THIN;
     g_transparent_pathbar = false;
     A.path_text = false;
     A.ribbon = false;
@@ -344,7 +345,11 @@ static void settings_load(void) {
             for (int b = 0; b < BADGE_COUNT; b++)
                 if (!strcmp(k + 12, g_badge_keys[b]) && !scroll_color_parse(v, &A.badge_color[b])) A.badge_color[b] = 0;
         }
-        else if (!strcmp(k, "badge_border")) A.badge_border = atoi(v) != 0;
+        else if (!strcmp(k, "badge_border")) // background|darker|custom|outline|none (0 / 1: an older on/off)
+            A.badge_border = !strcmp(v, "darker") ? BADGE_BORDER_DARKER : !strcmp(v, "custom") ? BADGE_BORDER_CUSTOM :
+                             !strcmp(v, "outline") ? BADGE_BORDER_OUTLINE :
+                             !strcmp(v, "none") || !strcmp(v, "0") ? BADGE_BORDER_NONE : BADGE_BORDER_BACKGROUND;
+        else if (!strcmp(k, "badge_border_width")) A.badge_border_width = !strcmp(v, "thick") ? BORDER_W_THICK : !strcmp(v, "medium") ? BORDER_W_MEDIUM : BORDER_W_THIN;
         else if (!strcmp(k, "badge_border_color")) { u32 c = 0; if (!scroll_color_parse(v, &c)) c = 0; A.badge_border_color = c; }
         else if (!strcmp(k, "brand_name")) A.brand_name = !strcmp(v, "host") ? BRAND_HOST : !strcmp(v, "custom") ? BRAND_CUSTOM : !strcmp(v, "hidden") ? BRAND_HIDDEN : BRAND_APP;
         else if (!strcmp(k, "brand_text")) snprintf(A.brand_text, sizeof A.brand_text, "%s", v);
@@ -653,9 +658,11 @@ static void settings_write(FILE *f) {
         if (A.badge_color[b]) fprintf(f, "badge_color_%s=#%06X\n", g_badge_keys[b], A.badge_color[b] & 0xFFFFFF);
         else fprintf(f, "badge_color_%s=\n", g_badge_keys[b]);
     }
-    fprintf(f, "badge_border=%d\n", A.badge_border);
+    static const char *border_names[] = {"background", "darker", "custom", "outline", "none"}, *width_names[] = {"thin", "medium", "thick"};
+    fprintf(f, "badge_border=%s\nbadge_border_width=%s\n", border_names[CLAMP(A.badge_border, 0, BADGE_BORDER_NONE)],
+            width_names[CLAMP(A.badge_border_width, 0, BORDER_W_THICK)]);
     if (A.badge_border_color) fprintf(f, "badge_border_color=#%06X\n", A.badge_border_color & 0xFFFFFF);
-    else fprintf(f, "badge_border_color=auto\n");
+    else fprintf(f, "badge_border_color=\n");
     static const char *brand_names[] = {"app", "host", "custom", "hidden"}; // BRAND_*
     fprintf(f, "brand_name=%s\nbrand_text=%s\n", brand_names[CLAMP(A.brand_name, 0, BRAND_HIDDEN)], A.brand_text);
     fprintf(f, "tab_style=%s\n", A.tab_style == TABS_PILLS ? "pills" : "cards");

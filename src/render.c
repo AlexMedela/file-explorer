@@ -140,10 +140,30 @@ static bool draw_icon_id(f32 x, f32 y, f32 s, int id, bool hidden) {
 // The colour a badge is drawn in (Options > Badges): the one picked, else the default grey.
 static u32 badge_color(int badge) { return A.badge_color[badge] ? A.badge_color[badge] & 0xFFFFFF : COL_TEXT_DIM; }
 
-// The colour of a badge border: a picked border colour, else the badge's own colour, very darkened.
+// The badge border (Options > Badges > Border): the background round the mark (the default: it reads on any folder
+// colour), the badge's own colour darkened, a picked colour (none typed yet: the background), or none.
 static u32 badge_border_rgb(int badge) {
-    if (A.badge_border_color) return A.badge_border_color & 0xFFFFFF;
-    return rgb_mix(badge_color(badge), 0x000000, 0.6f);
+    if (A.badge_border == BADGE_BORDER_DARKER) return rgb_mix(badge_color(badge), 0x000000, 0.6f);
+    if (A.badge_border == BADGE_BORDER_CUSTOM && A.badge_border_color) return A.badge_border_color & 0xFFFFFF;
+    return g_icon_surface_bg ? g_icon_surface_bg : COL_BG;
+}
+
+// Where the border's copies of the mark go, in pixels (n of them). Thin: its four sides at 1 px (a full ring swallows
+// a small mark). Medium / thick: 1.5 / 2 px all round (the diagonals too), with a half step filling the inside so a
+// thin stroke's border has no gaps.
+static int badge_border_offsets(f32 off[12][2]) {
+    if (A.badge_border == BADGE_BORDER_NONE) return 0;
+    static const f32 dirs[8][2] = {{-1, 0}, {1, 0}, {0, -1}, {0, 1}, {-0.7071f, -0.7071f}, {0.7071f, -0.7071f}, {-0.7071f, 0.7071f}, {0.7071f, 0.7071f}};
+    if (A.badge_border_width == BORDER_W_THIN) {
+        f32 o = MAX(1.f, roundf(S(1)));
+        for (int k = 0; k < 4; k++) off[k][0] = dirs[k][0] * o, off[k][1] = dirs[k][1] * o;
+        return 4;
+    }
+    f32 o = MAX(1.f, roundf(S(A.badge_border_width == BORDER_W_THICK ? 2.f : 1.5f) * 2.f) * 0.5f); // (to half pixels)
+    int n = 0;
+    for (int k = 0; k < 8; k++) off[n][0] = dirs[k][0] * o, off[n][1] = dirs[k][1] * o, n++;
+    for (int k = 0; k < 4; k++) off[n][0] = dirs[k][0] * o * 0.5f, off[n][1] = dirs[k][1] * o * 0.5f, n++;
+    return n;
 }
 
 // Whether a badge is drawn as a one-colour mark. A custom emblem or a picked badge colour normally tints it; a
@@ -161,18 +181,17 @@ static bool badge_use_ink(int badge, int px) {
 
 // A badge (BADGE_*) on the icon at (x, y), size px: at the lower right corner of the artwork just drawn there (icon
 // sets fill their square box differently: wide or squarer folders, padding below), so it sits on the folder's corner
-// with every set; slot 1 sits left of slot 0, slot 2 left of that, at least 7 px. Drawn in one colour (badge_color).
-// The app's own mark takes a thin border in badge_border_rgb when A.badge_border is on; other artwork keeps a ring
-// of the background. The artwork is the custom icon theme's emblem, the desktop theme's link emblem (File icons =
-// System), or the app's own. A picked colour tints custom emblems and app marks; the desktop link emblem keeps its
-// own colours.
+// with every set; slot 1 sits left of slot 0, slot 2 left of that, at least 7 px. Drawn in one colour (badge_color),
+// with the badge border round it (badge_border_rgb / badge_border_offsets), or as its outline alone (Outline only:
+// badge_outline_tex, in the badge's colour). The artwork is the custom icon theme's
+// emblem, the desktop theme's link emblem (File icons = System), or the app's own. A picked colour tints custom emblems
+// and app marks; the desktop link emblem keeps its own colours (and no border).
 static bool draw_badge(f32 x, f32 y, f32 size, int badge, int slot, bool hidden) {
     int id = badge_art_id(badge);
     f32 b = roundf(MAX(S(7), size * 0.32f));
     int px = MAX(8, (int)b);
-    bool bundled = badge_is_bundled(badge, px);
-    bool ring = !bundled || A.badge_border;
-    u32 ring_rgb = bundled && A.badge_border ? badge_border_rgb(badge) : (g_icon_surface_bg ? g_icon_surface_bg : COL_BG);
+    f32 ring[12][2];
+    int nring = badge_border_offsets(ring);
     f32 right = x + size, bottom = y + size * BADGE_BOTTOM;
     if (g_icon_shown.id >= 0 && g_icon_shown.px == (int)roundf(size)) { // a little past the artwork's corner, in the box
         right = MIN(x + size, x + size * g_icon_shown.ink.r + b * BADGE_OVER);
@@ -180,21 +199,30 @@ static bool draw_badge(f32 x, f32 y, f32 size, int badge, int slot, bool hidden)
     }
     f32 bx = roundf(right - b * (1 + slot)), by = roundf(bottom - b);
     bool ink = badge_use_ink(badge, px); // a desktop link emblem keeps its own artwork even with a picked colour
+    if (ink && A.badge_border == BADGE_BORDER_OUTLINE) { // the mark's outline alone, see-through inside
+        int gp = MAX(1, (int)b), pad = 0;
+        SDL_Texture *t = badge_outline_tex(id, gp, A.badge_border_width, (const f32 (*)[2])ring, nring, &pad);
+        if (t) {
+            f32 sc = b / (f32)gp;
+            Color c = C(badge_color(badge));
+            draw_flush();
+            SDL_SetTextureColorMod(t, (u8)(255 * c.r), (u8)(255 * c.g), (u8)(255 * c.b));
+            SDL_SetTextureAlphaMod(t, (u8)(255.f * g_alpha * (hidden ? 0.55f : 1.f)));
+            SDL_RenderTexture(A.ren, t, NULL, &(SDL_FRect){bx - pad * sc, by - pad * sc, (gp + 2 * pad) * sc, (gp + 2 * pad) * sc});
+            SDL_SetTextureColorMod(t, 255, 255, 255);
+            SDL_SetTextureAlphaMod(t, 255);
+            return true;
+        }
+    }
     if (ink) { // one colour (the usual case): a mask in the atlas, drawn in the batch like text
         int gp = MAX(1, (int)b); // (rasterized at the drawn size, drawn 1:1: a scaled small stroke looks uneven)
         Glyph *g = icon_glyph_mask(id, gp);
         if (g) {
             f32 a = hidden ? 0.55f : 1.f, sc = b / (f32)gp;
-            Color r = C(ring_rgb), c = C(badge_color(badge));
+            Color r = C(badge_border_rgb(badge)), c = C(badge_color(badge));
             r.a *= a;
             c.a *= a;
-            // a thin border round the shape (its four sides: a full one swallows a small mark): the configured
-            // badge border for the app's own mark, the background for other artwork, so the mark reads anywhere
-            if (ring) {
-                f32 o = MAX(1.f, roundf(S(1)));
-                static const int ring_off[4][2] = {{-1, 0}, {1, 0}, {0, -1}, {0, 1}};
-                for (int k = 0; k < 4; k++) draw_glyph_scale_xy(g, bx + ring_off[k][0] * o, by + ring_off[k][1] * o, sc, sc, r);
-            }
+            for (int k = 0; k < nring; k++) draw_glyph_scale_xy(g, bx + ring[k][0], by + ring[k][1], sc, sc, r);
             draw_glyph_scale_xy(g, bx, by, sc, sc, c);
             return true;
         }
@@ -206,15 +234,9 @@ static bool draw_badge(f32 x, f32 y, f32 size, int badge, int slot, bool hidden)
     draw_flush();
     SDL_SetTextureAlphaMod(t, (u8)(255.f * g_alpha * (hidden ? 0.55f : 1.f)));
     if (ink) {
-        // a thin border round the shape (its four sides: a full one swallows a small mark): the configured badge
-        // border for the app's own mark, the background for other artwork, so the mark reads anywhere
-        Color r = C(ring_rgb), c = C(badge_color(badge));
+        Color r = C(badge_border_rgb(badge)), c = C(badge_color(badge));
         SDL_SetTextureColorMod(t, (u8)(255 * r.r), (u8)(255 * r.g), (u8)(255 * r.b));
-        if (ring) {
-            f32 o = MAX(1.f, roundf(S(1)));
-            static const int ring_off[4][2] = {{-1, 0}, {1, 0}, {0, -1}, {0, 1}};
-            for (int k = 0; k < 4; k++) SDL_RenderTexture(A.ren, t, NULL, &(SDL_FRect){bx + ring_off[k][0] * o, by + ring_off[k][1] * o, b, b});
-        }
+        for (int k = 0; k < nring; k++) SDL_RenderTexture(A.ren, t, NULL, &(SDL_FRect){bx + ring[k][0], by + ring[k][1], b, b});
         SDL_SetTextureColorMod(t, (u8)(255 * c.r), (u8)(255 * c.g), (u8)(255 * c.b));
     } else {
         f32 tint = icon_texture_tint(t);
@@ -238,50 +260,42 @@ static bool folder_is_share(const char *path) {
     return false;
 }
 
-// The folder a theme draws when none of the protocol-specific extras has artwork. Built-in themes have no extra
-// artwork of their own, so they take the bundled folder that names the protocol; custom and System themes keep the
-// generic shared folder (their extras were tried first, and System consults the desktop theme there).
-static int builtin_folder_fallback(const char *name) {
-    int shared = icon_find("folder-shared");
-    if (icon_custom() || icon_system_selected() || !name) return shared;
-    int id = icon_find(name);
-    return id >= 0 ? id : shared;
-}
-
-// SMB/NFS/SSH/FTP take the server folder, WebDAV and clouds the public one, the rest stay generic. Symbols and
-// Monokai draw folder-server as the ordinary folder, so server shares keep the shared folder there.
-static int share_fallback_icon(const char *path) {
-    unsigned kind = local_share_kind(g_local_shares, path);
-    int protocol = remote_mount_protocol(path);
-    bool server = (kind & (LOCAL_SHARE_SMB | LOCAL_SHARE_NFS)) || protocol == SHARE_PROTOCOL_SMB ||
-                  protocol == SHARE_PROTOCOL_NFS || protocol == SHARE_PROTOCOL_SSH || protocol == SHARE_PROTOCOL_FTP;
-    if (server) {
-        int id = builtin_folder_fallback("folder-server"), folder = icon_find("folder");
-        const char *art = icon_src(id), *plain = folder >= 0 ? icon_src(folder) : NULL;
-        if (id == icon_find("folder-shared") || (art && plain && !strcmp(art, plain))) return icon_find("folder-shared");
-        return id;
+// A shared folder's own icon from the icon theme (folder-remote / folder-publicshare / folder-network): when the
+// theme has one, the folder wears it instead of the plain folder plus a share badge.
+static int share_folder_icon(void) {
+    for (int i = 0; i < FOLDER_EXTRA_COUNT; i++) {
+        int id = folder_extra_icon(i);
+        if (id >= 0 && icon_has_art(id)) return id;
     }
-    bool public_share = (kind & LOCAL_SHARE_OTHER) || protocol == SHARE_PROTOCOL_WEBDAV ||
-                        protocol == SHARE_PROTOCOL_RCLONE || path_is_cloud_root(path);
-    return builtin_folder_fallback(public_share ? "folder-public" : NULL);
+    static const char *const names[] = {"folder-remote", "folder-publicshare", "folder-network", "folder-shared"};
+    for (size_t i = 0; i < ARRAY_COUNT(names); i++) {
+        int id = icon_find(names[i]);
+        if (id >= 0 && icon_has_art(id)) return id;
+    }
+    return -1;
 }
 
-// A preferred themed folder icon, then the shared-folder fallback cascade. Used by shares and cloud locations.
-static bool draw_folder_icon_cascade(f32 x, f32 y, f32 s, int preferred, int fallback, bool hidden) {
+// File icons > System: the desktop theme's folder for the share's protocol (Samba, NFS, SSH, FTP, a cloud), then its
+// shared-folder cascade. The built-in and custom sets keep one shared-folder look for every share.
+static bool share_icons_per_protocol(void) { return icon_system_selected(); }
+
+// A preferred themed folder icon, then the shared-folder cascade (System: shares and cloud locations).
+static bool draw_folder_icon_cascade(f32 x, f32 y, f32 s, int preferred, bool hidden) {
     int id = extra_icon(preferred);
     if (id >= 0 && draw_icon_id(x, y, s, id, hidden)) return true;
     for (int i = 0; i < FOLDER_EXTRA_COUNT; i++)
         if (draw_icon_id(x, y, s, folder_extra_icon(i), hidden)) return true;
     int shared = icon_find("folder-shared");
-    if (fallback >= 0 && fallback != shared && draw_icon_id(x, y, s, fallback, hidden)) return true;
     return shared >= 0 && draw_icon_id(x, y, s, shared, hidden);
 }
 
-// Protocol-specific candidate for a share: Samba wins if a local root is both SMB and NFS.
+// A share's protocol-specific folder: a Samba / NFS share configured here first (Samba when it's both), then, with
+// System icons, what the mount is (SSH, FTP, a cloud).
 static int share_kind_extra(const char *path) {
     unsigned kind = local_share_kind(g_local_shares, path);
     if (kind & LOCAL_SHARE_SMB) return EXTRA_FOLDER_REMOTE_SMB;
     if (kind & LOCAL_SHARE_NFS) return EXTRA_FOLDER_REMOTE_NFS;
+    if (!share_icons_per_protocol()) return -1;
     int protocol = remote_mount_protocol(path);
     if (protocol == SHARE_PROTOCOL_SMB) return EXTRA_FOLDER_REMOTE_SMB;
     if (protocol == SHARE_PROTOCOL_NFS) return EXTRA_FOLDER_REMOTE_NFS;
@@ -290,8 +304,15 @@ static int share_kind_extra(const char *path) {
     if (protocol == SHARE_PROTOCOL_RCLONE || path_is_cloud_root(path)) return EXTRA_FOLDER_CLOUD;
     return -1;
 }
+
+// A shared folder's icon: the protocol's folder, then the generic share_folder_icon(). False when the theme has none
+// (the caller draws the plain folder, and the share badge goes on it).
 static bool draw_share_folder_icon(f32 x, f32 y, f32 s, const char *path, bool hidden) {
-    return draw_folder_icon_cascade(x, y, s, share_kind_extra(path), share_fallback_icon(path), hidden);
+    if (share_icons_per_protocol()) return draw_folder_icon_cascade(x, y, s, share_kind_extra(path), hidden);
+    int id = extra_icon(share_kind_extra(path));
+    if (id >= 0 && icon_has_art(id) && draw_icon_id(x, y, s, id, hidden)) return true;
+    id = share_folder_icon();
+    return id >= 0 && draw_icon_id(x, y, s, id, hidden);
 }
 
 static int repo_folder_icon(const GitSub *g); // below
@@ -449,8 +470,12 @@ static bool draw_extra_themed_icon(f32 x, f32 y, f32 s, int extra, bool dim) {
     return id >= 0 && icon_has_art(id) && draw_icon_id(x, y, s, id, dim);
 }
 
-static bool draw_cloud_place_icon(f32 x, f32 y, f32 s, const char *fallback, f32 alpha) {
-    if (draw_folder_icon_cascade(x, y, s, EXTRA_FOLDER_CLOUD, builtin_folder_fallback("folder-public"), alpha < 1.f)) return true;
+// A cloud's icon in the sidebar (tab: false) or a tab: with System icons the desktop theme's cloud folder, then its
+// shared-folder cascade; otherwise the service's own icon (in the sidebar, a themed folder-cloud first).
+static bool draw_cloud_place_icon(f32 x, f32 y, f32 s, const char *fallback, f32 alpha, bool tab) {
+    if (share_icons_per_protocol()) {
+        if (draw_folder_icon_cascade(x, y, s, EXTRA_FOLDER_CLOUD, alpha < 1.f)) return true;
+    } else if (!tab && draw_extra_themed_icon(x, y, s, EXTRA_FOLDER_CLOUD, alpha < 1.f)) return true;
     return draw_net_icon(x, y, s, fallback, alpha);
 }
 
@@ -458,8 +483,10 @@ static bool network_icon_is_generic(const char *icon) {
     return !icon || !icon[0] || !strcmp(icon, "network") || !strcmp(icon, "server");
 }
 
-static bool draw_network_place_icon(f32 x, f32 y, f32 s, const char *icon, f32 alpha) {
-    if (network_icon_is_generic(icon) && draw_extra_themed_icon(x, y, s, EXTRA_NETWORK_SERVER, alpha < 1.f)) return true;
+// A server's icon in the sidebar (tab: false) or a tab: the theme's network-server for the default icon (in a tab only
+// with System icons), else the one chosen for it.
+static bool draw_network_place_icon(f32 x, f32 y, f32 s, const char *icon, f32 alpha, bool tab) {
+    if ((!tab || share_icons_per_protocol()) && network_icon_is_generic(icon) && draw_extra_themed_icon(x, y, s, EXTRA_NETWORK_SERVER, alpha < 1.f)) return true;
     return draw_net_icon(x, y, s, icon, alpha);
 }
 
@@ -557,14 +584,14 @@ static void draw_tab_icon(f32 x, f32 y, f32 s, const Pane *p) {
     if (pane_snap_on(p)) { draw_ui_icon(UI_ROTATE_CCW_CLOCK, x, y, s, C(COL_ACCENT)); return; }
     const char *path = p->path;
     for (int i = 0; i < g_ncloud; i++)
-        if (g_cloud[i].listed && path_under(path, g_cloud[i].mount) && draw_cloud_place_icon(x, y, s, cloud_icon(&g_cloud[i]), 1.f)) return;
-    if (path_in_cloud(path) && draw_cloud_place_icon(x, y, s, "cloud", 1.f)) return; // a remote not listed (yet): still a cloud
+        if (g_cloud[i].listed && path_under(path, g_cloud[i].mount) && draw_cloud_place_icon(x, y, s, cloud_icon(&g_cloud[i]), 1.f, true)) return;
+    if (path_in_cloud(path) && draw_cloud_place_icon(x, y, s, "cloud", 1.f, true)) return; // a remote not listed (yet): still a cloud
     for (int i = 0; i < A.nnets; i++) {
         if (!path_under(path, A.nets[i].path)) continue;
         const char *ic = ""; // the server's chosen icon; a share not saved as a server: the default one, as in the sidebar
         for (int sv = 0; sv < A.nservers; sv++)
             if (net_server_is_mount(A.servers[sv].uri, A.nets[i].path)) { ic = A.servers[sv].icon; break; }
-        if (draw_network_place_icon(x, y, s, ic, 1.f)) return;
+        if (draw_network_place_icon(x, y, s, ic, 1.f, true)) return;
     }
     for (int i = 0; i < A.devs.nph; i++)
         if (path_under(path, A.devs.ph[i].mount)) { draw_phone_icon(x, y, s, A.devs.ph[i].kind == 'c', false); return; }
@@ -1490,14 +1517,14 @@ static void draw_sidebar(void) {
         else if (pl->kind == PK_NETWORK || pl->kind == PK_NETSAVED) { // the server's chosen icon (saved, not connected: faded)
             const char *nic = pl->server >= 0 && pl->server < A.nservers ? A.servers[pl->server].icon : "";
             bool saved = pl->kind == PK_NETSAVED;
-            draw_network_place_icon(ix, iy, is, nic, saved ? 0.5f : 1.f);
+            draw_network_place_icon(ix, iy, is, nic, saved ? 0.5f : 1.f, false);
         }
         else if (pl->kind == PK_BORG) { // a saved backup: its icon (not open: faded); one open now: the default
             const char *ic = pl->item >= 0 && pl->item < A.nborgs && A.borgs[pl->item].icon[0] ? A.borgs[pl->item].icon : BORG_ICON_DEFAULT;
             draw_net_icon(ix, iy, is, ic, pl->path[0] ? 1.f : 0.5f);
         } else if (cl) { // the service's icon (not connected: faded) + a status dot while connecting / failing
             f32 alpha = cloud_off && cl->state != CS_FAILED && cl->state != CS_RETRY ? 0.5f : 1.f;
-            draw_cloud_place_icon(ix, iy, is, cloud_icon(cl), alpha);
+            draw_cloud_place_icon(ix, iy, is, cloud_icon(cl), alpha, false);
             draw_status_dot(ix, iy, is, cloud_busy(cl) && cl->state != CS_RETRY ? 0xE8B04B : cl->state == CS_RETRY || cl->state == CS_FAILED ? 0xE5534B : 0, hover);
         } else if (pl->kind == PK_TRASH) draw_path_icon(ix, iy, is, pl->path);
         else draw_dir_icon(ix, iy, is, path_basename(pl->path), false);

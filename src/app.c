@@ -172,6 +172,8 @@ enum { TITLEBAR_SYSTEM, TITLEBAR_DEFAULT }; // A.title_bar
 enum { WBTN_AUTO, WBTN_GNOME, WBTN_WINDOWS }; // A.wb_style: the look of our window buttons
 enum { BRAND_APP, BRAND_HOST, BRAND_CUSTOM, BRAND_HIDDEN }; // A.brand_name: the name above the sidebar
 enum { REPO_TAG_FULL, REPO_TAG_ICON, REPO_TAG_HIDDEN }; // A.repo_tag: the repository tag's style
+enum { BADGE_BORDER_BACKGROUND, BADGE_BORDER_DARKER, BADGE_BORDER_CUSTOM, BADGE_BORDER_OUTLINE, BADGE_BORDER_NONE }; // A.badge_border
+enum { BORDER_W_THIN, BORDER_W_MEDIUM, BORDER_W_THICK }; // A.badge_border_width
 enum { REPO_ICON_KEEP, REPO_ICON_MATCH }; // A.repo_icon: a repository folder wears the icon that matches it
 enum { EXEC_ASK, EXEC_RUN, EXEC_TERMINAL, EXEC_OPEN }; // A.exec_open: opening an executable file asks, runs it (here / in a terminal), or opens it as a document
 enum { TABS_CARDS, TABS_PILLS }; // A.tab_style: classic tabs above the navigation bar, pills below it
@@ -744,8 +746,9 @@ static struct {
     int repo_tag;        // REPO_TAG_*: the repository tag's style (setting)
     int repo_icon;       // REPO_ICON_*: a repository folder wears the icon that matches it (setting)
     u32 badge_color[BADGE_COUNT]; // per BADGE_*: 0 = the default grey, else 0x01000000 | RGB (setting)
-    bool badge_border;           // a border around the app's own badges (setting; on by default)
-    u32 badge_border_color;      // 0 = Auto (each badge's colour, darkened), else 0x01000000 | RGB (setting)
+    int badge_border;            // BADGE_BORDER_*: what goes round a badge (setting; the background by default)
+    u32 badge_border_color;      // BADGE_BORDER_CUSTOM's colour: 0x01000000 | RGB, 0 = none typed (the background)
+    int badge_border_width;      // BORDER_W_*: thin (1 px, the default), medium or thick (setting)
     int brand_name;      // BRAND_*: which name is shown there (setting; hidden: the sidebar starts at the top)
     char brand_text[96]; // the name for BRAND_CUSTOM (setting)
     int tab_style;       // TABS_*: the open tab as a card joining the toolbar, or rounded pills centred in a box (setting)
