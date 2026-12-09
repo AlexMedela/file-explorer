@@ -487,7 +487,8 @@ static NSVGimage *icon_image(int id) {
 #include "system_icons.c"
 
 // Whether badge BADGE_* has desktop-theme pixels at px. The badges only exist under File icons = System; the link
-// takes the desktop theme's own emblem first, the share badge its symbolic emblem, and the app's marks have no names.
+// takes the desktop theme's own emblem, the share badge its full-colour emblem then its symbolic one, and the app's
+// Git/Borg marks have no desktop names.
 static bool badge_from_desktop(int badge, int px) {
     return icon_system_selected() && sysi_pixels(badge_art_id(badge), px) != NULL;
 }
@@ -1166,14 +1167,17 @@ static void icon_themes_readme(const char *dir) {
         "  emblem-git.svg              Git repository badge\n"
         "  emblem-shared.svg           Shared folder badge (SMB/NFS/WebDAV, etc.;\n"
         "                              emblem-symbolic-share.svg works too)\n"
-        "  emblem-borg.svg             Borg/BorgBase/borgfs repository badge (fallback only)\n"
-        "  backup.svg                  Borg/BorgBase/borgfs repository badge (preferred)\n"
-        "  (also tried: emblem-mounted, emblem-synchronizing, emblem-shared,\n"
-        "   emblem-backup, emblem-history)\n"
+        "  emblem-borg.svg             Borg/BorgBase/borgfs repository badge\n"
+        "  backup.svg                  Alternative Borg badge filename\n"
+        "  (other alternatives: emblem-mounted, emblem-synchronizing,\n"
+        "   emblem-shared, emblem-backup, emblem-history; provide only one)\n"
+        "  Custom badge filenames are alternatives: the first matching SVG found\n"
+        "  in the theme folder wins, so provide only one filename per badge.\n"
         "  If an emblem is not provided by the custom theme, the app uses its\n"
         "  built-in badge. (With File icons > System, the link badge comes from\n"
         "  the desktop theme's emblem when it has one, in its own colours; the\n"
-        "  share badge uses its symbolic emblem, tinted like the built-in marks.)\n\n"
+        "  share badge takes emblem-shared before emblem-shared-symbolic, tinted\n"
+        "  like the built-in marks.)\n\n"
         "Borg repository folders\n"
         "-----------------------\n"
         "  folder-backup.svg          Folder icon for Borg/BorgBase/borgfs repositories\n"
@@ -1182,10 +1186,9 @@ static void icon_themes_readme(const char *dir) {
         "    takes the badge's colour with the mark on it. \"Emblem\": the badge.\n"
         "    (folder-backup is also the icon used for folders named backup/bak/etc.)\n\n"
         "  Badge fallback chain (when no folder-backup icon is drawn):\n"
-        "    1. backup.svg from the icon theme\n"
-        "    2. emblem-borg.svg (or emblem-mounted, emblem-synchronizing,\n"
-        "       emblem-shared, emblem-backup, emblem-history)\n"
-        "    3. Built-in Lucide rotate-ccw-clock mark\n"
+        "    1. One Borg badge filename from the custom theme (alternatives above)\n"
+        "    2. Built-in Lucide rotate-ccw-clock mark\n"
+        "  No desktop icon theme name is consulted for this badge.\n"
         "  Badges are drawn in one colour (Options > Badges; grey by default); a\n"
         "  badge from this folder keeps its own colours until one is picked.\n\n"
         "Location/folder type icons\n"
