@@ -80,7 +80,7 @@ name, your own `brand_text=` (typed under it in Options), or nothing: the sideba
 (Samba, NFS, WebDAV, a mounted server, a cloud), a symbolic link, a Git or Borg repository. They're grey by default;
 `badge_color_git=`, `badge_color_borg=`, `badge_color_share=`, `badge_color_link=` take `#RRGGBB` (a swatch, or typed
 then Enter; empty is the grey). The repository's colour tints its tag too (a grey chip otherwise). A custom icon theme's
-own badge artwork keeps its colours until one is picked.
+own badge artwork keeps its colours until one is picked; a desktop link emblem's own colours win even then.
 `repo_tag=full|icon|hidden` (Options -> Badges -> Repository tag) styles the tag on a repository folder: its
 branch, its mark alone, or none (the name then takes the room). `repo_icon=keep|match` (Options -> Badges ->
 Repository folder icon: Emblem / Folder) puts the Git / Borg mark on the folder's corner as a badge, or gives the
@@ -214,9 +214,11 @@ copy and paste, Shift+PageUp/PageDown scroll back, Ctrl+Shift+W closes, Ctrl+Tab
 
 File icons > **System** (`icon_theme=System`) uses the desktop's icon theme for files, folders and the Trash: the one
 the settings portal names (else KDE's or GTK's settings), followed when it changes. The bundled icon shows until the
-desktop's is there, and wherever its theme has none. The link and share badges take the theme's symbolic emblems
-(`emblem-symbolic-link-symbolic`, `emblem-shared-symbolic`) when it has them, still drawn in the badge's colour; the
-link badge also accepts the legacy `symbolic-link` emblem. The Git and Borg badges stay the app's own. A Samba or NFS
+desktop's is there, and wherever its theme has none. The link badge takes the theme's own emblem
+(`emblem-symbolic-link`, then `emblem-symbolic-link-symbolic`, then the legacy `symbolic-link`) and draws it in the
+theme's colours, even if a badge colour is picked; the share badge takes `emblem-shared-symbolic`, still drawn in the
+badge's colour. The Git and Borg
+badges stay the app's own. A Samba or NFS
 share configured on this machine wears the theme's `folder-remote-smb` / `folder-remote-nfs` when it has one.
 
 `app_icon_mode=custom|file_icon|default` (Options -> Appearance -> App icon, directly under File icons) selects
