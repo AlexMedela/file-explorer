@@ -1765,15 +1765,16 @@ static int run_selftest_m5(void) {
     A.tab_style = TABS_PILLS;
     A.compress_fmt = ARC_TXZ, A.compress_level = ARC_LVL_CUSTOM, A.compress_num = 4;
     A.badge_color[BADGE_SHARE] = 0x01C0FFEEu;
-    A.badge_border = false;
+    A.badge_border = BADGE_BORDER_CUSTOM;
     A.badge_border_color = 0x01123456u;
+    A.badge_border_width = BORDER_W_THICK;
     settings_save();
     int ntabs0 = A.ntabs;
     settings_load(); // resets to defaults first, then reads the file
     ST_CHECK(A.show_hidden && !A.folder_sizes && A.search_recursive && A.preview_on);
     ST_CHECK(!A.window_buttons && !A.brand_logo && A.brand_name == BRAND_CUSTOM && !strcmp(A.brand_text, "My files"));
     ST_CHECK(A.badge_color[BADGE_SHARE] == 0x01C0FFEEu && !A.badge_color[BADGE_GIT]); // badge_color_share=#C0FFEE
-    ST_CHECK(!A.badge_border && A.badge_border_color == 0x01123456u); // badge_border=0, badge_border_color=#123456
+    ST_CHECK(A.badge_border == BADGE_BORDER_CUSTOM && A.badge_border_color == 0x01123456u && A.badge_border_width == BORDER_W_THICK);
     A.badge_color[BADGE_SHARE] = 0;
     A.window_buttons = A.brand_logo = true;
     ST_CHECK(A.tab_style == TABS_PILLS);
@@ -1784,16 +1785,25 @@ static int run_selftest_m5(void) {
     FolderView *fv5 = folder_view_find(M5_BASE, true); // sort order is remembered per folder
     ST_CHECK(fabsf(A.zoom - 1.3f) < 0.01f && fv5 && fv5->sort == SORT_SIZE && fv5->desc);
     ST_CHECK(pin_index(M5_BASE "/sub") >= 0 && A.nsess_tabs == ntabs0 && !strncmp(A.sess_layout, "H0.400(P0,P1)", 13));
-    { // an older settings file without the keys loads the defaults: border on, Auto
+    { // a settings file without the keys loads the defaults: the background, thin; an on/off from before: 0 is none
         char sp[PATH_MAX], cmd[PATH_MAX + 64];
         snprintf(sp, sizeof sp, "%s/file-explorer/settings.conf", getenv("XDG_CONFIG_HOME"));
         snprintf(cmd, sizeof cmd, "sed -i '/^badge_border/d' '%s'", sp);
         if (system(cmd)) {}
         settings_load();
-        ST_CHECK(A.badge_border && !A.badge_border_color);
+        ST_CHECK(A.badge_border == BADGE_BORDER_BACKGROUND && !A.badge_border_color && A.badge_border_width == BORDER_W_THIN);
+        snprintf(cmd, sizeof cmd, "echo badge_border=0 >> '%s'", sp);
+        if (system(cmd)) {}
+        settings_load();
+        ST_CHECK(A.badge_border == BADGE_BORDER_NONE);
+        A.badge_border = BADGE_BORDER_OUTLINE;
+        settings_save();
+        settings_load();
+        ST_CHECK(A.badge_border == BADGE_BORDER_OUTLINE);
     }
-    A.badge_border = true;
+    A.badge_border = BADGE_BORDER_BACKGROUND;
     A.badge_border_color = 0;
+    A.badge_border_width = BORDER_W_THIN;
     layout_reset();
     ST_CHECK(session_restore());
     ST_CHECK(A.ntabs == ntabs0 && A.npanels == 2 && A.root->kind == NODE_HSPLIT && fabsf(A.root->ratio - 0.4f) < 0.01f);
@@ -2213,26 +2223,24 @@ static void st_m7_custom_share_fallback(void) {
 }
 
 static void st_m7_builtin_share_fallbacks(void) {
-    { // built-in themes name the protocol when their extras are unavailable
+    int one = share_folder_icon(); // the built-in sets: one shared-folder look for every share, whatever its protocol
+    ST_CHECK(one >= 0);
+    { // shares configured here
         memset(&st_m7_shares, 0, sizeof st_m7_shares);
         LocalShares *saved = g_local_shares;
         share_add(&st_m7_shares, "/tmp/fe-m7-builtin-smb", LOCAL_SHARE_SMB);
         share_add(&st_m7_shares, "/tmp/fe-m7-builtin-nfs", LOCAL_SHARE_NFS);
         share_add(&st_m7_shares, "/tmp/fe-m7-builtin-dav", LOCAL_SHARE_OTHER);
         g_local_shares = &st_m7_shares;
-        const struct { const char *path; int want; } cases[] = {
-            {"/tmp/fe-m7-builtin-smb", icon_find("folder-server")},
-            {"/tmp/fe-m7-builtin-nfs", icon_find("folder-server")},
-            {"/tmp/fe-m7-builtin-dav", icon_find("folder-public")},
-        };
-        for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+        static const char *const paths[] = {"/tmp/fe-m7-builtin-smb", "/tmp/fe-m7-builtin-nfs", "/tmp/fe-m7-builtin-dav"};
+        for (size_t i = 0; i < ARRAY_COUNT(paths); i++) {
             icon_shown_reset();
-            ST_CHECK(draw_share_folder_icon(16, 16, 16, cases[i].path, false));
-            ST_CHECK(g_icon_shown.id == cases[i].want);
+            ST_CHECK(draw_share_folder_icon(16, 16, 16, paths[i], false));
+            ST_CHECK(g_icon_shown.id == one);
         }
         g_local_shares = saved;
     }
-    { // mounted protocols pick the same built-in folders; an unclassified share stays generic
+    { // mounted ones: each protocol is told apart (System icons use it), the built-in sets still draw the one folder
         char mf[PATH_MAX];
         snprintf(mf, sizeof mf, "/tmp/fe-m7-builtin-mounts");
         FILE *f = fopen(mf, "w");
@@ -2249,37 +2257,21 @@ static void st_m7_builtin_share_fallbacks(void) {
         }
         setenv("FE_MOUNTS", mf, 1);
         remote_mounts_load();
-        const struct { const char *path; int want; } cases[] = {
-            {"/mnt/fe-m7-smb", icon_find("folder-server")},
-            {"/mnt/fe-m7-nfs", icon_find("folder-server")},
-            {"/mnt/fe-m7-ssh", icon_find("folder-server")},
-            {"/mnt/fe-m7-ftp", icon_find("folder-server")},
-            {"/mnt/fe-m7-dav", icon_find("folder-public")},
-            {"/mnt/fe-m7-rclone", icon_find("folder-public")},
-            {"/mnt/fe-m7-unknown", icon_find("folder-shared")},
+        const struct { const char *path; int protocol; } cases[] = {
+            {"/mnt/fe-m7-smb", SHARE_PROTOCOL_SMB}, {"/mnt/fe-m7-nfs", SHARE_PROTOCOL_NFS}, {"/mnt/fe-m7-ssh", SHARE_PROTOCOL_SSH},
+            {"/mnt/fe-m7-ftp", SHARE_PROTOCOL_FTP}, {"/mnt/fe-m7-dav", SHARE_PROTOCOL_WEBDAV}, {"/mnt/fe-m7-rclone", SHARE_PROTOCOL_RCLONE},
+            {"/mnt/fe-m7-unknown", SHARE_PROTOCOL_OTHER},
         };
-        for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+        for (size_t i = 0; i < ARRAY_COUNT(cases); i++) {
+            ST_CHECK(remote_mount_protocol(cases[i].path) == cases[i].protocol);
+            ST_CHECK(folder_is_share(cases[i].path)); // (FTP and WebDAV mounts too)
+            ST_CHECK(share_kind_extra(cases[i].path) == -1); // (the protocol's own folder: System icons only)
             icon_shown_reset();
             ST_CHECK(draw_share_folder_icon(16, 16, 16, cases[i].path, false));
-            ST_CHECK(g_icon_shown.id == cases[i].want);
+            ST_CHECK(g_icon_shown.id == one);
         }
         unsetenv("FE_MOUNTS");
         remote_mounts_load();
-    }
-    { // Symbols draws folder-server as the ordinary folder: server shares keep the shared folder there
-        opt_choice_set(OPT_ICON_THEME, icon_theme_find("Symbols"));
-        memset(&st_m7_shares, 0, sizeof st_m7_shares);
-        LocalShares *saved = g_local_shares;
-        share_add(&st_m7_shares, "/tmp/fe-m7-symbols-smb", LOCAL_SHARE_SMB);
-        share_add(&st_m7_shares, "/tmp/fe-m7-symbols-dav", LOCAL_SHARE_OTHER);
-        g_local_shares = &st_m7_shares;
-        icon_shown_reset();
-        ST_CHECK(draw_share_folder_icon(16, 16, 16, "/tmp/fe-m7-symbols-smb", false) &&
-                 g_icon_shown.id == icon_find("folder-shared"));
-        icon_shown_reset();
-        ST_CHECK(draw_share_folder_icon(16, 16, 16, "/tmp/fe-m7-symbols-dav", false) &&
-                 g_icon_shown.id == icon_find("folder-public"));
-        g_local_shares = saved;
     }
 }
 
@@ -2355,7 +2347,7 @@ static int run_selftest_m7(void) {
         ST_CHECK(icon_has_art(extra_icon(EXTRA_FOLDER_REMOTE_SSH)) && icon_has_art(extra_icon(EXTRA_FOLDER_REMOTE_FTP)));
         st_m7_custom_share_fallback();
         ST_CHECK(icon_has_art(extra_icon(EXTRA_FOLDER_CLOUD)) && icon_has_art(extra_icon(EXTRA_NETWORK_SERVER)));
-        { // sidebar and tabs must select the same cloud/network themed icon
+        { // a custom theme's cloud / server folders: in the sidebar; tabs keep the service's own icon
             Place saved_place = A.places[0];
             Cloud saved_cloud = g_cloud[0];
             NetMount saved_net = A.nets[0];
@@ -2366,17 +2358,25 @@ static int run_selftest_m7(void) {
             Pane tab = {0};
             snprintf(tab.path, sizeof tab.path, "%s", "/tmp/fe-m7-cloud");
             draw_sidebar();
-            int sidebar_cloud = g_icon_shown.id;
+            ST_CHECK(g_icon_shown.id == extra_icon(EXTRA_FOLDER_CLOUD)); // the sidebar: the theme's cloud folder
+            icon_shown_reset();
             draw_tab_icon(16, 16, 16, &tab);
-            ST_CHECK(sidebar_cloud == g_icon_shown.id);
+            int tab_id = g_icon_shown.id;
+            icon_shown_reset();
+            draw_net_icon(16, 16, 16, cloud_icon(&g_cloud[0]), 1.f); // (the service's own icon)
+            ST_CHECK(tab_id == g_icon_shown.id);
 
             A.nets[0] = (NetMount){"/tmp/fe-m7-network", "nas:", false, false};
             A.places[0] = (Place){.kind = PK_NETWORK, .server = -1, .path = "/tmp/fe-m7-network", .h = 36};
             snprintf(tab.path, sizeof tab.path, "%s", "/tmp/fe-m7-network");
             draw_sidebar();
-            int sidebar_network = g_icon_shown.id;
+            ST_CHECK(g_icon_shown.id == extra_icon(EXTRA_NETWORK_SERVER));
+            icon_shown_reset();
             draw_tab_icon(16, 16, 16, &tab);
-            ST_CHECK(sidebar_network == g_icon_shown.id);
+            tab_id = g_icon_shown.id;
+            icon_shown_reset();
+            draw_net_icon(16, 16, 16, "", 1.f); // (the server's own icon)
+            ST_CHECK(tab_id == g_icon_shown.id);
 
             snprintf(path, sizeof path, "%s/TestIcons/folder-cloud.svg", dir);
             unlink(path);
@@ -2387,17 +2387,21 @@ static int run_selftest_m7(void) {
             opt_choice_set(OPT_ICON_THEME, t);
             A.places[0] = (Place){.kind = PK_CLOUD, .item = 0, .server = -1, .path = "/tmp/fe-m7-cloud", .h = 36};
             snprintf(tab.path, sizeof tab.path, "%s", "/tmp/fe-m7-cloud");
-            draw_sidebar();
-            sidebar_cloud = g_icon_shown.id;
+            icon_shown_reset(); // (no themed cloud / server folder left: the service's and server's own icons)
             draw_tab_icon(16, 16, 16, &tab);
-            ST_CHECK(sidebar_cloud == g_icon_shown.id);
+            tab_id = g_icon_shown.id;
+            icon_shown_reset();
+            draw_net_icon(16, 16, 16, cloud_icon(&g_cloud[0]), 1.f); // (the service's own icon)
+            ST_CHECK(tab_id == g_icon_shown.id);
 
             A.places[0] = (Place){.kind = PK_NETWORK, .server = -1, .path = "/tmp/fe-m7-network", .h = 36};
             snprintf(tab.path, sizeof tab.path, "%s", "/tmp/fe-m7-network");
-            draw_sidebar();
-            sidebar_network = g_icon_shown.id;
+            icon_shown_reset();
             draw_tab_icon(16, 16, 16, &tab);
-            ST_CHECK(sidebar_network == g_icon_shown.id);
+            tab_id = g_icon_shown.id;
+            icon_shown_reset();
+            draw_net_icon(16, 16, 16, "", 1.f); // (the server's own icon)
+            ST_CHECK(tab_id == g_icon_shown.id);
             A.places[0] = saved_place;
             g_cloud[0] = saved_cloud;
             A.nplaces = saved_places;
@@ -2432,7 +2436,7 @@ static int run_selftest_m7(void) {
         ST_CHECK(trash_icon(true) == icon_find("trash-full") && trash_icon(false) == icon_find("trash")); // built in: both bins
         for (int b = 0; b < BADGE_COUNT; b++) ST_CHECK(badge_is_bundled(b, 16));
     }
-    { // built-in marks take the configured border; a tinted custom emblem keeps the background halo
+    { // by default every badge wears a ring of the background, built-in marks and tinted custom emblems alike
         u32 saved = A.badge_color[BADGE_LINK], saved_bg = g_icon_surface_bg;
         A.badge_color[BADGE_LINK] = 0xFF4020u;
         g_icon_surface_bg = 0x00FF00u;
@@ -2444,7 +2448,7 @@ static int run_selftest_m7(void) {
         SDL_Surface *shot = SDL_RenderReadPixels(A.ren, NULL);
         ST_CHECK(shot != NULL);
         if (shot) {
-            ST_CHECK(st_count_green(shot, 96, 96, 152, 148) == 0);
+            ST_CHECK(st_count_green(shot, 96, 96, 152, 148) > 0);
             ST_CHECK(st_count_rgb(shot, 96, 96, 152, 148, 0xFF, 0x40, 0x20) > 0);
             SDL_DestroySurface(shot);
         }
@@ -2476,21 +2480,23 @@ static int run_selftest_m7(void) {
         A.badge_color[BADGE_LINK] = saved;
         g_icon_surface_bg = saved_bg;
     }
-    { // app-drawn badges carry a configurable border: derived, custom, and off
+    { // Options > Badges > Border: the background (default), the badge's colour darkened, a colour picked, or none
         u32 saved_col = A.badge_color[BADGE_GIT], saved_bc = A.badge_border_color, saved_bg = g_icon_surface_bg;
-        bool saved_b = A.badge_border;
-        A.badge_color[BADGE_GIT] = 0xFF0000u; // a pure body colour, far from the derived one
-        A.badge_border = true;
+        int saved_b = A.badge_border, saved_w = A.badge_border_width;
+        A.badge_color[BADGE_GIT] = 0xFF0000u; // a pure body colour, far from the darkened one
         A.badge_border_color = 0;
-        g_icon_surface_bg = 0x000040u; // the old halo colour: a badge's own mark never uses it
+        A.badge_border_width = BORDER_W_THIN;
+        g_icon_surface_bg = 0x000040u;
+        A.badge_border = BADGE_BORDER_BACKGROUND;
+        ST_CHECK(badge_border_rgb(BADGE_GIT) == 0x000040u && badge_border_rgb(BADGE_LINK) == 0x000040u);
+        A.badge_border = BADGE_BORDER_DARKER;
         u32 want = rgb_mix(0xFF0000u, 0x000000u, 0.6f); // (102, 0, 0)
         ST_CHECK(badge_border_rgb(BADGE_GIT) == want);
-        ST_CHECK(rgb_luma(want) < rgb_luma(0xFF0000u));
-        A.badge_color[BADGE_GIT] = 0; // unset: the derived border follows the default grey
+        A.badge_color[BADGE_GIT] = 0; // unset: the darkened border follows the default grey
         ST_CHECK(badge_border_rgb(BADGE_GIT) == rgb_mix(COL_TEXT_DIM, 0x000000u, 0.6f));
         A.badge_color[BADGE_GIT] = 0xFF0000u;
         // With red over blue, a body edge needs coverage >= 0.69 to lose enough blue, but its red then
-        // sits far from 102: within tol 20 only the border itself can match the derived colour.
+        // sits far from 102: within tol 20 only the border itself can match the darkened colour.
         SDL_SetRenderDrawColor(A.ren, 0x00, 0x00, 0x40, 0xFF);
         SDL_RenderClear(A.ren);
         icon_shown_reset();
@@ -2499,55 +2505,69 @@ static int run_selftest_m7(void) {
         SDL_Surface *shot = SDL_RenderReadPixels(A.ren, NULL);
         ST_CHECK(shot && st_count_near(shot, 0, 0, 100000, 100000, (u8)(want >> 16), (u8)(want >> 8), (u8)want, 20) > 0);
         if (shot) SDL_DestroySurface(shot);
-        // off: no border, and no body/background blend can stand in for it
-        A.badge_border = false;
-        SDL_SetRenderDrawColor(A.ren, 0x00, 0x00, 0x40, 0xFF);
-        SDL_RenderClear(A.ren);
-        icon_shown_reset();
-        ST_CHECK(draw_badge(100, 100, 96, BADGE_GIT, 0, false));
-        draw_flush();
-        shot = SDL_RenderReadPixels(A.ren, NULL);
-        ST_CHECK(shot && st_count_near(shot, 0, 0, 100000, 100000, (u8)(want >> 16), (u8)(want >> 8), (u8)want, 20) == 0);
-        ST_CHECK(shot && st_count_rgb(shot, 0, 0, 100000, 100000, 0xFF, 0x00, 0x00) > 0);
-        if (shot) SDL_DestroySurface(shot);
-        // the default grey badge colour still gets its own derived border
-        A.badge_border = true;
-        A.badge_color[BADGE_GIT] = 0;
-        u32 grey = rgb_mix(COL_TEXT_DIM, 0x000000u, 0.6f);
-        SDL_SetRenderDrawColor(A.ren, 0x40, 0x00, 0x00, 0xFF);
-        SDL_RenderClear(A.ren);
-        icon_shown_reset();
-        ST_CHECK(draw_badge(100, 100, 96, BADGE_GIT, 0, false));
-        draw_flush();
-        shot = SDL_RenderReadPixels(A.ren, NULL);
-        ST_CHECK(shot && st_count_near(shot, 0, 0, 100000, 100000, (u8)(grey >> 16), (u8)(grey >> 8), (u8)grey, 20) > 0);
-        if (shot) SDL_DestroySurface(shot);
-        // a custom colour overrides the derived one for every badge
-        A.badge_color[BADGE_GIT] = 0xFF0000u;
+        // a colour of your own, for every badge; none typed yet: the background
+        A.badge_border = BADGE_BORDER_CUSTOM;
+        ST_CHECK(badge_border_rgb(BADGE_GIT) == 0x000040u);
         A.badge_border_color = 0x01FF00FFu;
-        ST_CHECK(badge_border_rgb(BADGE_GIT) == 0xFF00FFu);
-        ST_CHECK(badge_border_rgb(BADGE_LINK) == 0xFF00FFu);
+        ST_CHECK(badge_border_rgb(BADGE_GIT) == 0xFF00FFu && badge_border_rgb(BADGE_LINK) == 0xFF00FFu);
+        int thin = 0, thick = 0;
+        for (int w = BORDER_W_THIN; w <= BORDER_W_THICK; w += BORDER_W_THICK) { // thicker: more of the border shows
+            A.badge_border_width = w;
+            SDL_SetRenderDrawColor(A.ren, 0x20, 0x10, 0x30, 0xFF);
+            SDL_RenderClear(A.ren);
+            icon_shown_reset();
+            ST_CHECK(draw_badge(100, 100, 48, BADGE_GIT, 0, false));
+            draw_flush();
+            shot = SDL_RenderReadPixels(A.ren, NULL);
+            int n = shot ? st_count_near(shot, 90, 90, 160, 160, 0xFF, 0x00, 0xFF, 40) : 0;
+            if (w == BORDER_W_THIN) thin = n; else thick = n;
+            if (shot) SDL_DestroySurface(shot);
+        }
+        ST_CHECK(thin > 0 && thick > thin);
+        f32 off[12][2];
+        A.badge_border_width = BORDER_W_THIN;
+        ST_CHECK(badge_border_offsets(off) == 4); // thin: the four sides, as the badges always had
+        A.badge_border_width = BORDER_W_MEDIUM;
+        ST_CHECK(badge_border_offsets(off) == 12);
+        A.badge_border_width = BORDER_W_THIN;
+        // none: no border, the mark itself still drawn
+        A.badge_border = BADGE_BORDER_NONE;
+        ST_CHECK(badge_border_offsets(off) == 0);
         SDL_SetRenderDrawColor(A.ren, 0x20, 0x10, 0x30, 0xFF);
         SDL_RenderClear(A.ren);
         icon_shown_reset();
         ST_CHECK(draw_badge(100, 100, 48, BADGE_GIT, 0, false));
         draw_flush();
         shot = SDL_RenderReadPixels(A.ren, NULL);
-        ST_CHECK(shot && st_count_near(shot, 96, 96, 152, 148, 0xFF, 0x00, 0xFF, 40) > 0);
-        if (shot) SDL_DestroySurface(shot);
-        // off: no border, the mark itself still drawn
-        A.badge_border = false;
-        SDL_SetRenderDrawColor(A.ren, 0x20, 0x10, 0x30, 0xFF);
-        SDL_RenderClear(A.ren);
-        icon_shown_reset();
-        ST_CHECK(draw_badge(100, 100, 48, BADGE_GIT, 0, false));
-        draw_flush();
-        shot = SDL_RenderReadPixels(A.ren, NULL);
-        ST_CHECK(shot && st_count_rgb(shot, 96, 96, 152, 148, 0xFF, 0x00, 0xFF) == 0);
         ST_CHECK(shot && st_count_rgb(shot, 96, 96, 152, 148, 0xFF, 0x00, 0x00) > 0);
+        // outline only: the ring in the badge's colour round where the mark was, the mark's own pixels see-through
+        A.badge_border = BADGE_BORDER_OUTLINE;
+        A.badge_border_width = BORDER_W_MEDIUM;
+        SDL_SetRenderDrawColor(A.ren, 0x20, 0x10, 0x30, 0xFF);
+        SDL_RenderClear(A.ren);
+        icon_shown_reset();
+        ST_CHECK(draw_badge(100, 100, 48, BADGE_GIT, 0, false));
+        draw_flush();
+        SDL_Surface *ol = SDL_RenderReadPixels(A.ren, NULL);
+        ST_CHECK(ol && st_count_near(ol, 90, 90, 160, 160, 0xFF, 0x00, 0x00, 60) > 0);
+        if (shot && ol) {
+            int inside = 0, kept = 0; // pixels fully inside the mark (exact red when drawn plainly): now the background
+            for (int yy = 96; yy < 148; yy++)
+                for (int xx = 96; xx < 152; xx++) {
+                    u8 r0, g0, b0, a0, r1, g1, b1, a1;
+                    SDL_ReadSurfacePixel(shot, xx, yy, &r0, &g0, &b0, &a0);
+                    if (r0 != 0xFF || g0 || b0) continue;
+                    inside++;
+                    SDL_ReadSurfacePixel(ol, xx, yy, &r1, &g1, &b1, &a1);
+                    kept += r1 > 0x80;
+                }
+            ST_CHECK(inside > 0 && kept * 10 < inside);
+        }
+        if (ol) SDL_DestroySurface(ol);
         if (shot) SDL_DestroySurface(shot);
-        // a very small badge keeps its mark with the 1 px border on
-        A.badge_border = true;
+        A.badge_border_width = BORDER_W_THIN;
+        // a very small badge keeps its mark with the default 1 px border
+        A.badge_border = BADGE_BORDER_BACKGROUND;
         A.badge_border_color = 0;
         SDL_SetRenderDrawColor(A.ren, 0x20, 0x10, 0x30, 0xFF);
         SDL_RenderClear(A.ren);
@@ -2559,6 +2579,7 @@ static int run_selftest_m7(void) {
         if (shot) SDL_DestroySurface(shot);
         A.badge_color[BADGE_GIT] = saved_col;
         A.badge_border = saved_b;
+        A.badge_border_width = saved_w;
         A.badge_border_color = saved_bc;
         g_icon_surface_bg = saved_bg;
     }
@@ -2640,18 +2661,10 @@ static int run_selftest_m7(void) {
         snprintf(path, sizeof path, "%s/data/icons/FEBad/16/folder.svg", base);
         ST_CHECK(!sysi_raster(path, 16, 0xFFFFFF));
         // through the UI
-        { // a built-in file icon theme never borrows the desktop theme's extra place icons
+        { // a built-in file icon theme: a cloud's tab keeps the service's own icon (no shared-folder stand-in)
             int material = icon_theme_find("Material");
             opt_choice_set(OPT_ICON_THEME, material);
-            DesktopLook *dm = xcalloc(1, sizeof *dm);
-            *dm = (DesktopLook){.icons = "FETheme"};
-            dlook_apply(dm);
-            sysi_reset();
             ST_CHECK(!icon_system_selected() && g_icon_theme == material);
-            int cloud = extra_icon(EXTRA_FOLDER_CLOUD);
-            ST_CHECK(!icon_glyph(cloud, 16));
-            ST_CHECK(st_wait_cond(c_sysi_settled, 5000));
-            ST_CHECK(g_nsysicons == 0 && !icon_glyph(cloud, 16)); // (the desktop theme is not asked)
             Cloud saved_cloud = g_cloud[0];
             int saved_clouds = g_ncloud;
             g_cloud[0] = (Cloud){.name = "teams", .type = "drive", .listed = true, .mount = "/tmp/fe-m7-cloud-builtin"};
@@ -2660,7 +2673,10 @@ static int run_selftest_m7(void) {
             snprintf(tab.path, sizeof tab.path, "%s", g_cloud[0].mount);
             icon_shown_reset();
             draw_tab_icon(16, 16, 16, &tab);
-            ST_CHECK(g_icon_shown.id == icon_find("folder-public"));
+            int tab_id = g_icon_shown.id;
+            icon_shown_reset();
+            draw_net_icon(16, 16, 16, cloud_icon(&g_cloud[0]), 1.f); // (the service's own icon)
+            ST_CHECK(tab_id == g_icon_shown.id);
             g_cloud[0] = saved_cloud;
             g_ncloud = saved_clouds;
         }
@@ -5842,17 +5858,25 @@ static int run_selftest_m9(void) {
         g_theme_cur = saved;
         theme_apply();
     }
-    { // badge border: on by default, toggle, Apply/Auto, malformed input
-        A.badge_border = true;
+    { // badge border: the background by default; its colour row only for Custom colour, its thickness not for None;
+      // Apply / Background, malformed input
+        A.badge_border = BADGE_BORDER_BACKGROUND;
         A.badge_border_color = 0;
+        A.badge_border_width = BORDER_W_THIN;
         options_open();
         g_opt.cat = OC_BADGES;
         st_frames(1);
-        ST_CHECK(opt_bool_get(OPT_BADGE_BORDER));
-        st_opt_click(st_opt_hit(HP_TOGGLE, OPT_BADGE_BORDER, 0));
-        ST_CHECK(!A.badge_border);
-        st_opt_click(st_opt_hit(HP_TOGGLE, OPT_BADGE_BORDER, 0));
-        ST_CHECK(A.badge_border);
+        ST_CHECK(opt_choice_get(OPT_BADGE_BORDER) == BADGE_BORDER_BACKGROUND && opt_choice_get(OPT_BADGE_BORDER_WIDTH) == BORDER_W_THIN);
+        ST_CHECK(opt_hidden(OPT_BADGE_BORDER_COLOR) && !opt_hidden(OPT_BADGE_BORDER_WIDTH));
+        ST_CHECK(!st_opt_hit(HP_TEXT, OPT_BADGE_BORDER_COLOR, 1));
+        opt_choice_set(OPT_BADGE_BORDER, BADGE_BORDER_NONE);
+        ST_CHECK(A.badge_border == BADGE_BORDER_NONE && opt_hidden(OPT_BADGE_BORDER_WIDTH));
+        opt_choice_set(OPT_BADGE_BORDER_WIDTH, BORDER_W_MEDIUM);
+        ST_CHECK(A.badge_border_width == BORDER_W_MEDIUM);
+        A.badge_border_width = BORDER_W_THIN;
+        opt_choice_set(OPT_BADGE_BORDER, BADGE_BORDER_CUSTOM);
+        ST_CHECK(!opt_hidden(OPT_BADGE_BORDER_COLOR));
+        st_frames(1);
         st_opt_click(st_opt_hit(HP_TEXT, OPT_BADGE_BORDER_COLOR, 1));
         ST_CHECK(g_opt.badge_border_focus);
         A.toast[0] = 0;
@@ -5877,9 +5901,9 @@ static int run_selftest_m9(void) {
         A.toast[0] = 0;
         st_opt_click(st_opt_hit(HP_EDIT_RESET, OPT_BADGE_BORDER_COLOR, 0));
         ST_CHECK(!A.badge_border_color && !g_opt.badge_border_color.buf[0]);
-        ST_CHECK(strstr(A.toast, "Badge border colour set to Auto"));
+        ST_CHECK(strstr(A.toast, "Badge border colour cleared"));
         sheet_close();
-        A.badge_border = true;
+        A.badge_border = BADGE_BORDER_BACKGROUND;
         A.badge_border_color = 0;
     }
 
@@ -6615,11 +6639,11 @@ static int run_selftest_m9(void) {
             ST_CHECK(folder_is_share("/mnt/fe-nfs") && folder_is_share("/mnt/fe-smb") &&
                      folder_is_share("/mnt/fe-ssh") && folder_is_share("/mnt/fe-ftp") &&
                      folder_is_share("/mnt/fe-rclone"));
-            ST_CHECK(share_kind_extra("/mnt/fe-nfs") == EXTRA_FOLDER_REMOTE_NFS);
-            ST_CHECK(share_kind_extra("/mnt/fe-smb") == EXTRA_FOLDER_REMOTE_SMB);
-            ST_CHECK(share_kind_extra("/mnt/fe-ssh") == EXTRA_FOLDER_REMOTE_SSH);
-            ST_CHECK(share_kind_extra("/mnt/fe-ftp") == EXTRA_FOLDER_REMOTE_FTP);
-            ST_CHECK(share_kind_extra("/mnt/fe-rclone") == EXTRA_FOLDER_CLOUD);
+            ST_CHECK(remote_mount_protocol("/mnt/fe-nfs") == SHARE_PROTOCOL_NFS && remote_mount_protocol("/mnt/fe-smb") == SHARE_PROTOCOL_SMB);
+            ST_CHECK(remote_mount_protocol("/mnt/fe-ssh") == SHARE_PROTOCOL_SSH && remote_mount_protocol("/mnt/fe-ftp") == SHARE_PROTOCOL_FTP);
+            ST_CHECK(remote_mount_protocol("/mnt/fe-rclone") == SHARE_PROTOCOL_RCLONE);
+            // a mount's own folder by protocol: System icons only (the built-in sets keep one shared-folder look)
+            ST_CHECK(!icon_system_selected() && share_kind_extra("/mnt/fe-nfs") < 0 && share_kind_extra("/mnt/fe-ftp") < 0);
             { // a Borg repository is not a share: it wears its own mark
                 FILE *bf = fopen(mf, "a");
                 ST_CHECK(bf != NULL);

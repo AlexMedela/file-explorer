@@ -81,10 +81,11 @@ name, your own `brand_text=` (typed under it in Options), or nothing: the sideba
 `badge_color_git=`, `badge_color_borg=`, `badge_color_share=`, `badge_color_link=` take `#RRGGBB` (a swatch, or typed
 then Enter; empty is the grey). The repository's colour tints its tag too (a grey chip otherwise). A custom icon theme's
 own badge artwork keeps its colours until one is picked; a desktop link emblem's own colours win even then.
-`badge_border=1` (Options -> Badges -> Border -> Badge border, on by default) draws a thin border around the
-app's own Git, Borg, share and link marks. `badge_border_color=` (empty or `auto`, or `#RRGGBB`) sets it;
-with Auto, each badge's own colour is used, darkened 60%. Custom-theme and desktop emblems keep their
-background halo unchanged.
+`badge_border=background|darker|custom|outline|none` (Options -> Badges -> Border -> Badge border) is what goes
+round each badge so it reads on any folder: the background's colour (the default), the badge's own colour darkened,
+your own `badge_border_color=#RRGGBB` (with Custom colour; empty is the background's), the mark's outline alone in the
+badge's colour (Outline only: see-through inside), or nothing. `badge_border_width=thin|medium|thick` (Border
+thickness) makes the border or outline 1 px (the default), 1.5 or 2 px.
 `repo_tag=full|icon|hidden` (Options -> Badges -> Repository tag) styles the tag on a repository folder: its
 branch, its mark alone, or none (the name then takes the room). `repo_icon=keep|match` (Options -> Badges ->
 Repository folder icon: Emblem / Folder) puts the Git / Borg mark on the folder's corner as a badge, or gives the
@@ -224,10 +225,10 @@ first; under System the link badge then takes the theme's own emblem
 theme's colours, even if a badge colour is picked; the share badge takes `emblem-shared`, then
 `emblem-shared-symbolic`, still drawn in the badge's colour. The Git and Borg
 badges stay the app's own. A Samba or NFS
-share configured on this machine wears the theme's `folder-remote-smb` / `folder-remote-nfs` when it has one. A
-built-in theme without those names uses `folder-server` for SMB/NFS/SSH/FTP shares, `folder-public` for WebDAV and
-rclone/cloud roots, and `folder-shared` for any other share. Symbols and Monokai draw `folder-server` as an ordinary
-folder, so server shares keep `folder-shared` there.
+share configured on this machine, or one mounted from a server, wears the theme's folder for its protocol when it
+has one (`folder-remote-smb`, `folder-remote-nfs`, `folder-remote-ssh`, `folder-remote-ftp`, `folder-cloud` for a
+cloud), then its shared folder; clouds and servers in tabs take the same icons as in the sidebar. The built-in and
+custom icon sets keep one shared-folder look for every share.
 
 `app_icon_mode=custom|file_icon|default` (Options -> Appearance -> App icon, directly under File icons) selects
 the window and launcher icon. `app_icon` (empty by default) remembers the absolute `.svg`/`.png` path typed in that
@@ -250,5 +251,5 @@ sets the icon for any extension, and `theme.conf` (`base=Catppuccin`) picks the 
 `trash-full.svg` is the Trash's bin when something is in it (`trash.svg` when empty; a theme with only `trash.svg`
 uses it for both). `emblem-symbolic-link.svg` and `emblem-git.svg` replace the marks on links and Git
 repositories, and `emblem-shared.svg` (or `emblem-symbolic-share.svg`) the mark on shared folders: drawn on the icon's lower right at
-about a third of its size (with more than one, the next one sits above); without them the app's own marks are used. `folder-remote-smb.svg` / `folder-remote-nfs.svg` are the folder of a Samba / NFS share configured on this machine (Samba's when it's both), before the generic `folder-remote.svg` / `folder-publicshare.svg` / `folder-network.svg`. `folder-server.svg`, `folder-public.svg`, and `folder-shared.svg` override the final built-in fallback for those shares; names use dashes, not underscores. `net-<name>.svg` adds an icon for network locations (offered whichever theme is selected). The folder's README.txt
+about a third of its size (with more than one, the next one sits above); without them the app's own marks are used. `folder-remote-smb.svg` / `folder-remote-nfs.svg` are the folder of a Samba / NFS share configured on this machine (Samba's when it's both), before the generic `folder-remote.svg` / `folder-publicshare.svg` / `folder-network.svg`. `net-<name>.svg` adds an icon for network locations (offered whichever theme is selected). The folder's README.txt
 lists every icon name.

@@ -570,7 +570,10 @@ static f32 icon_raster_lightness(int id, int px, const u8 *buf) {
 
 // RGBA pixels of icon id fitted (centred) into a w x h box; caller frees.
 static u8 *icon_raster(int id, int w, int h) {
-    const u8 *sys = icon_system_selected() && w == h ? sysi_pixels(id, w) : NULL;
+    bool extra = id >= ICON_EXTRA_BASE && id < ICON_EXTRA_BASE + EXTRA_COUNT;
+    CustomIconTheme *ct = icon_custom();
+    bool extra_custom = extra && ct && ct->extra[id - ICON_EXTRA_BASE];
+    const u8 *sys = (icon_system_selected() || (extra && !extra_custom)) && w == h ? sysi_pixels(id, w) : NULL;
     if (sys) {
         u8 *buf = xmalloc((size_t)w * h * 4);
         memcpy(buf, sys, (size_t)w * h * 4);
@@ -870,6 +873,82 @@ static SDL_Texture *big_icon_tex_ex(int id, int px, bool ink, bool track) {
 }
 static SDL_Texture *big_icon_tex(int id, int px) { return big_icon_tex_ex(id, px, false, true); }
 
+// Badge border "Outline only": the ring round a badge's mark without the mark itself (see-through inside), white to
+// be tinted when drawn: the mark's shape grown by the border's offsets (sampled between pixels), minus the shape.
+// The texture reaches *pad px past the mark's box on each side. Cached per mark, size and border width.
+typedef struct { int id, px, width, pad; SDL_Texture *tex; u64 used; } BadgeOutline;
+static BadgeOutline g_outlines[24];
+static int g_noutlines;
+static u64 g_outline_clock;
+
+static f32 outline_alpha_at(const u8 *a, int n, f32 x, f32 y) { // bilinear, 0 outside the box
+    int x0 = (int)floorf(x), y0 = (int)floorf(y);
+    f32 fx = x - (f32)x0, fy = y - (f32)y0, v = 0;
+    for (int j = 0; j < 2; j++)
+        for (int i = 0; i < 2; i++) {
+            int xi = x0 + i, yj = y0 + j;
+            if (xi >= 0 && yj >= 0 && xi < n && yj < n) v += (f32)a[yj * n + xi] * (i ? fx : 1 - fx) * (j ? fy : 1 - fy);
+        }
+    return v;
+}
+
+static SDL_Texture *badge_outline_tex(int id, int px, int width, const f32 (*off)[2], int noff, int *pad) {
+    g_outline_clock++;
+    for (int i = 0; i < g_noutlines; i++)
+        if (g_outlines[i].id == id && g_outlines[i].px == px && g_outlines[i].width == width) {
+            g_outlines[i].used = g_outline_clock;
+            *pad = g_outlines[i].pad;
+            return g_outlines[i].tex;
+        }
+    u8 *rgba = icon_raster(id, px, px);
+    if (!rgba) return NULL;
+    f32 reach = 0;
+    for (int k = 0; k < noff; k++) reach = MAX(reach, MAX(fabsf(off[k][0]), fabsf(off[k][1])));
+    int p = (int)ceilf(reach), n = px + 2 * p;
+    u8 *a = xmalloc((size_t)px * px), *out = xcalloc((size_t)n * n, 4);
+    for (int i = 0; i < px * px; i++) a[i] = rgba[i * 4 + 3];
+    free(rgba);
+    for (int y = 0; y < n; y++)
+        for (int x = 0; x < n; x++) {
+            int sx = x - p, sy = y - p;
+            f32 own = sx >= 0 && sy >= 0 && sx < px && sy < px ? (f32)a[sy * px + sx] : 0, grown = own;
+            for (int k = 0; k < noff; k++) grown = MAX(grown, outline_alpha_at(a, px, (f32)sx - off[k][0], (f32)sy - off[k][1]));
+            u8 *o = &out[((size_t)y * n + x) * 4];
+            o[0] = o[1] = o[2] = 255;
+            o[3] = (u8)CLAMP(grown - own, 0.f, 255.f);
+        }
+    free(a);
+    SDL_Texture *tex = SDL_CreateTexture(g_ren, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_STATIC, n, n);
+    if (tex) {
+        SDL_UpdateTexture(tex, NULL, out, n * 4);
+        SDL_SetTextureBlendMode(tex, SDL_BLENDMODE_BLEND);
+        SDL_SetTextureScaleMode(tex, SDL_SCALEMODE_LINEAR);
+    }
+    free(out);
+    if (!tex) return NULL;
+    int k = g_noutlines;
+    if (g_noutlines == (int)ARRAY_COUNT(g_outlines)) { // evict least recently used
+        k = 0;
+        for (int i = 1; i < g_noutlines; i++)
+            if (g_outlines[i].used < g_outlines[k].used) k = i;
+        SDL_DestroyTexture(g_outlines[k].tex);
+    } else {
+        g_noutlines++;
+    }
+    g_outlines[k] = (BadgeOutline){id, px, width, p, tex, g_outline_clock};
+    *pad = p;
+    return tex;
+}
+
+// Forget the outlines of mark id (its artwork changed), or all of them (id < 0).
+static void badge_outlines_drop(int id) {
+    int k = 0;
+    for (int i = 0; i < g_noutlines; i++)
+        if (id < 0 || g_outlines[i].id == id) SDL_DestroyTexture(g_outlines[i].tex);
+        else g_outlines[k++] = g_outlines[i];
+    g_noutlines = k;
+}
+
 static f32 icon_texture_tint(SDL_Texture *tex) {
     if (!g_icon_surface_bg) return 1.f;
     for (int i = 0; i < g_nbig; i++)
@@ -883,6 +962,7 @@ static bool g_app_icon_theme_dirty; // the launcher override is stale (app.c): t
 // The desktop's icon (system_icons.c) arrived: over the bundled one drawn meanwhile, in place in the atlas; big copies
 // are made again.
 static void icons_replace(int id, int px, const u8 *rgba) {
+    badge_outlines_drop(id); // (made from the bundled mark)
     for (int i = 0; i < g_icon_cache_n; i++) {
         Glyph *g = &g_icon_cache[i].g;
         if (g_icon_cache[i].id != id || g_icon_cache[i].px != px) continue;
@@ -955,6 +1035,7 @@ static void icons_sync_theme(void) {
     if (!any) return;
     for (int i = 0; i < g_nbig; i++) SDL_DestroyTexture(g_big_icons[i].tex);
     g_nbig = 0;
+    badge_outlines_drop(-1);
     atlas_reset();
 }
 
@@ -986,6 +1067,7 @@ static void icons_flush(void) {
     g_ext_img = g_next_img ? xcalloc((size_t)g_next_img, sizeof(NSVGimage *)) : NULL;
     for (int i = 0; i < g_nbig; i++) SDL_DestroyTexture(g_big_icons[i].tex);
     g_nbig = 0;
+    badge_outlines_drop(-1);
     atlas_reset(); // glyph-atlas icons (and text, re-rasterized on demand)
     if (g_app_icon_mode == APP_ICON_FILE_ICON) g_app_icon_theme_dirty = true; // switched/reloaded: the override is stale
 }
