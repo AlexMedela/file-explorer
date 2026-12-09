@@ -398,6 +398,23 @@ static int st_count_rgb(SDL_Surface *s, int x0, int y0, int x1, int y1, u8 r, u8
     return n;
 }
 
+// Pixels within tol of an RGB colour: a 1 px ring is antialiased, so exact matching misses its edge.
+static int st_count_near(SDL_Surface *s, int x0, int y0, int x1, int y1, u8 r, u8 g, u8 b, int tol) {
+    SDL_Surface *c = s ? SDL_ConvertSurface(s, SDL_PIXELFORMAT_RGBA8888) : NULL;
+    if (!c) return 0;
+    int n = 0;
+    x0 = MAX(x0, 0), y0 = MAX(y0, 0), x1 = MIN(x1, c->w), y1 = MIN(y1, c->h);
+    for (int y = y0; y < y1; y++)
+        for (int x = x0; x < x1; x++) {
+            const u8 *p = (const u8 *)c->pixels + (size_t)y * c->pitch + (size_t)x * 4;
+            u8 rr, gg, bb, aa;
+            SDL_GetRGBA(*(const u32 *)p, SDL_GetPixelFormatDetails(c->format), SDL_GetSurfacePalette(c), &rr, &gg, &bb, &aa);
+            if (abs(rr - r) <= tol && abs(gg - g) <= tol && abs(bb - b) <= tol) n++;
+        }
+    SDL_DestroySurface(c);
+    return n;
+}
+
 // The ring marker is drawn antialiased around a small emblem, so count visibly green pixels rather than exact green.
 static int st_count_green(SDL_Surface *s, int x0, int y0, int x1, int y1) {
     SDL_Surface *c = s ? SDL_ConvertSurface(s, SDL_PIXELFORMAT_RGBA8888) : NULL;
@@ -1748,12 +1765,15 @@ static int run_selftest_m5(void) {
     A.tab_style = TABS_PILLS;
     A.compress_fmt = ARC_TXZ, A.compress_level = ARC_LVL_CUSTOM, A.compress_num = 4;
     A.badge_color[BADGE_SHARE] = 0x01C0FFEEu;
+    A.badge_border = false;
+    A.badge_border_color = 0x01123456u;
     settings_save();
     int ntabs0 = A.ntabs;
     settings_load(); // resets to defaults first, then reads the file
     ST_CHECK(A.show_hidden && !A.folder_sizes && A.search_recursive && A.preview_on);
     ST_CHECK(!A.window_buttons && !A.brand_logo && A.brand_name == BRAND_CUSTOM && !strcmp(A.brand_text, "My files"));
     ST_CHECK(A.badge_color[BADGE_SHARE] == 0x01C0FFEEu && !A.badge_color[BADGE_GIT]); // badge_color_share=#C0FFEE
+    ST_CHECK(!A.badge_border && A.badge_border_color == 0x01123456u); // badge_border=0, badge_border_color=#123456
     A.badge_color[BADGE_SHARE] = 0;
     A.window_buttons = A.brand_logo = true;
     ST_CHECK(A.tab_style == TABS_PILLS);
@@ -1764,6 +1784,16 @@ static int run_selftest_m5(void) {
     FolderView *fv5 = folder_view_find(M5_BASE, true); // sort order is remembered per folder
     ST_CHECK(fabsf(A.zoom - 1.3f) < 0.01f && fv5 && fv5->sort == SORT_SIZE && fv5->desc);
     ST_CHECK(pin_index(M5_BASE "/sub") >= 0 && A.nsess_tabs == ntabs0 && !strncmp(A.sess_layout, "H0.400(P0,P1)", 13));
+    { // an older settings file without the keys loads the defaults: border on, Auto
+        char sp[PATH_MAX], cmd[PATH_MAX + 64];
+        snprintf(sp, sizeof sp, "%s/file-explorer/settings.conf", getenv("XDG_CONFIG_HOME"));
+        snprintf(cmd, sizeof cmd, "sed -i '/^badge_border/d' '%s'", sp);
+        if (system(cmd)) {}
+        settings_load();
+        ST_CHECK(A.badge_border && !A.badge_border_color);
+    }
+    A.badge_border = true;
+    A.badge_border_color = 0;
     layout_reset();
     ST_CHECK(session_restore());
     ST_CHECK(A.ntabs == ntabs0 && A.npanels == 2 && A.root->kind == NODE_HSPLIT && fabsf(A.root->ratio - 0.4f) < 0.01f);
@@ -2249,7 +2279,7 @@ static int run_selftest_m7(void) {
         ST_CHECK(trash_icon(true) == icon_find("trash-full") && trash_icon(false) == icon_find("trash")); // built in: both bins
         for (int b = 0; b < BADGE_COUNT; b++) ST_CHECK(badge_is_bundled(b, 16));
     }
-    { // built-in marks have no background ring; a tinted custom emblem keeps it
+    { // built-in marks take the configured border; a tinted custom emblem keeps the background halo
         u32 saved = A.badge_color[BADGE_LINK], saved_bg = g_icon_surface_bg;
         A.badge_color[BADGE_LINK] = 0xFF4020u;
         g_icon_surface_bg = 0x00FF00u;
@@ -2291,6 +2321,92 @@ static int run_selftest_m7(void) {
         if (system(path)) {}
         icon_themes_reload();
         A.badge_color[BADGE_LINK] = saved;
+        g_icon_surface_bg = saved_bg;
+    }
+    { // app-drawn badges carry a configurable border: derived, custom, and off
+        u32 saved_col = A.badge_color[BADGE_GIT], saved_bc = A.badge_border_color, saved_bg = g_icon_surface_bg;
+        bool saved_b = A.badge_border;
+        A.badge_color[BADGE_GIT] = 0xFF0000u; // a pure body colour, far from the derived one
+        A.badge_border = true;
+        A.badge_border_color = 0;
+        g_icon_surface_bg = 0x000040u; // the old halo colour: a badge's own mark never uses it
+        u32 want = rgb_mix(0xFF0000u, 0x000000u, 0.6f); // (102, 0, 0)
+        ST_CHECK(badge_border_rgb(BADGE_GIT) == want);
+        ST_CHECK(rgb_luma(want) < rgb_luma(0xFF0000u));
+        A.badge_color[BADGE_GIT] = 0; // unset: the derived border follows the default grey
+        ST_CHECK(badge_border_rgb(BADGE_GIT) == rgb_mix(COL_TEXT_DIM, 0x000000u, 0.6f));
+        A.badge_color[BADGE_GIT] = 0xFF0000u;
+        // With red over blue, a body edge needs coverage >= 0.69 to lose enough blue, but its red then
+        // sits far from 102: within tol 20 only the border itself can match the derived colour.
+        SDL_SetRenderDrawColor(A.ren, 0x00, 0x00, 0x40, 0xFF);
+        SDL_RenderClear(A.ren);
+        icon_shown_reset();
+        ST_CHECK(draw_badge(100, 100, 96, BADGE_GIT, 0, false));
+        draw_flush();
+        SDL_Surface *shot = SDL_RenderReadPixels(A.ren, NULL);
+        ST_CHECK(shot && st_count_near(shot, 0, 0, 100000, 100000, (u8)(want >> 16), (u8)(want >> 8), (u8)want, 20) > 0);
+        if (shot) SDL_DestroySurface(shot);
+        // off: no border, and no body/background blend can stand in for it
+        A.badge_border = false;
+        SDL_SetRenderDrawColor(A.ren, 0x00, 0x00, 0x40, 0xFF);
+        SDL_RenderClear(A.ren);
+        icon_shown_reset();
+        ST_CHECK(draw_badge(100, 100, 96, BADGE_GIT, 0, false));
+        draw_flush();
+        shot = SDL_RenderReadPixels(A.ren, NULL);
+        ST_CHECK(shot && st_count_near(shot, 0, 0, 100000, 100000, (u8)(want >> 16), (u8)(want >> 8), (u8)want, 20) == 0);
+        ST_CHECK(shot && st_count_rgb(shot, 0, 0, 100000, 100000, 0xFF, 0x00, 0x00) > 0);
+        if (shot) SDL_DestroySurface(shot);
+        // the default grey badge colour still gets its own derived border
+        A.badge_border = true;
+        A.badge_color[BADGE_GIT] = 0;
+        u32 grey = rgb_mix(COL_TEXT_DIM, 0x000000u, 0.6f);
+        SDL_SetRenderDrawColor(A.ren, 0x40, 0x00, 0x00, 0xFF);
+        SDL_RenderClear(A.ren);
+        icon_shown_reset();
+        ST_CHECK(draw_badge(100, 100, 96, BADGE_GIT, 0, false));
+        draw_flush();
+        shot = SDL_RenderReadPixels(A.ren, NULL);
+        ST_CHECK(shot && st_count_near(shot, 0, 0, 100000, 100000, (u8)(grey >> 16), (u8)(grey >> 8), (u8)grey, 20) > 0);
+        if (shot) SDL_DestroySurface(shot);
+        // a custom colour overrides the derived one for every badge
+        A.badge_color[BADGE_GIT] = 0xFF0000u;
+        A.badge_border_color = 0x01FF00FFu;
+        ST_CHECK(badge_border_rgb(BADGE_GIT) == 0xFF00FFu);
+        ST_CHECK(badge_border_rgb(BADGE_LINK) == 0xFF00FFu);
+        SDL_SetRenderDrawColor(A.ren, 0x20, 0x10, 0x30, 0xFF);
+        SDL_RenderClear(A.ren);
+        icon_shown_reset();
+        ST_CHECK(draw_badge(100, 100, 48, BADGE_GIT, 0, false));
+        draw_flush();
+        shot = SDL_RenderReadPixels(A.ren, NULL);
+        ST_CHECK(shot && st_count_near(shot, 96, 96, 152, 148, 0xFF, 0x00, 0xFF, 40) > 0);
+        if (shot) SDL_DestroySurface(shot);
+        // off: no border, the mark itself still drawn
+        A.badge_border = false;
+        SDL_SetRenderDrawColor(A.ren, 0x20, 0x10, 0x30, 0xFF);
+        SDL_RenderClear(A.ren);
+        icon_shown_reset();
+        ST_CHECK(draw_badge(100, 100, 48, BADGE_GIT, 0, false));
+        draw_flush();
+        shot = SDL_RenderReadPixels(A.ren, NULL);
+        ST_CHECK(shot && st_count_rgb(shot, 96, 96, 152, 148, 0xFF, 0x00, 0xFF) == 0);
+        ST_CHECK(shot && st_count_rgb(shot, 96, 96, 152, 148, 0xFF, 0x00, 0x00) > 0);
+        if (shot) SDL_DestroySurface(shot);
+        // a very small badge keeps its mark with the 1 px border on
+        A.badge_border = true;
+        A.badge_border_color = 0;
+        SDL_SetRenderDrawColor(A.ren, 0x20, 0x10, 0x30, 0xFF);
+        SDL_RenderClear(A.ren);
+        icon_shown_reset();
+        ST_CHECK(draw_badge(100, 100, 24, BADGE_GIT, 0, false));
+        draw_flush();
+        shot = SDL_RenderReadPixels(A.ren, NULL);
+        ST_CHECK(shot && st_count_rgb(shot, 96, 96, 130, 130, 0xFF, 0x00, 0x00) > 0);
+        if (shot) SDL_DestroySurface(shot);
+        A.badge_color[BADGE_GIT] = saved_col;
+        A.badge_border = saved_b;
+        A.badge_border_color = saved_bc;
         g_icon_surface_bg = saved_bg;
     }
     { // File icons "System": the desktop's icon theme, looked up and drawn on a worker, over the bundled icon meanwhile
@@ -5489,9 +5605,56 @@ static int run_selftest_m9(void) {
         te_set(&g_opt.scroll_color, "", 0, 0);
         opt_button(OPT_SCROLL_COLOR); // empty: Auto again
         ST_CHECK(!g_scroll_custom);
+        // Apply with malformed text keeps the field focused for a correction
+        st_opt_click(st_opt_hit(HP_TEXT, OPT_SCROLL_COLOR, 1));
+        te_set(&g_opt.scroll_color, "#12345", 6, 6);
+        st_frames(1);
+        A.toast[0] = 0;
+        st_opt_click(st_opt_hit(HP_EDIT_APPLY, OPT_SCROLL_COLOR, 0));
+        ST_CHECK(g_opt.scroll_focus && A.toast[0] && !g_scroll_custom);
         sheet_close();
         g_theme_cur = saved;
         theme_apply();
+    }
+    { // badge border: on by default, toggle, Apply/Auto, malformed input
+        A.badge_border = true;
+        A.badge_border_color = 0;
+        options_open();
+        g_opt.cat = OC_BADGES;
+        st_frames(1);
+        ST_CHECK(opt_bool_get(OPT_BADGE_BORDER));
+        st_opt_click(st_opt_hit(HP_TOGGLE, OPT_BADGE_BORDER, 0));
+        ST_CHECK(!A.badge_border);
+        st_opt_click(st_opt_hit(HP_TOGGLE, OPT_BADGE_BORDER, 0));
+        ST_CHECK(A.badge_border);
+        st_opt_click(st_opt_hit(HP_TEXT, OPT_BADGE_BORDER_COLOR, 1));
+        ST_CHECK(g_opt.badge_border_focus);
+        A.toast[0] = 0;
+        st_type("#12345"); // malformed: nothing changes, focus stays
+        st_key(SDLK_RETURN, SDL_KMOD_NONE);
+        ST_CHECK(!A.badge_border_color && g_opt.badge_border_focus && options_is_open());
+        ST_CHECK(A.toast[0]);
+        // clicking Apply with the same malformed text keeps the field focused for a correction
+        st_frames(1);
+        A.toast[0] = 0;
+        st_opt_click(st_opt_hit(HP_EDIT_APPLY, OPT_BADGE_BORDER_COLOR, 0));
+        ST_CHECK(!A.badge_border_color && g_opt.badge_border_focus && options_is_open());
+        ST_CHECK(A.toast[0]);
+        te_set(&g_opt.badge_border_color, "", 0, 0);
+        st_type("#f80");
+        st_frames(1);
+        ST_CHECK(st_opt_hit(HP_EDIT_APPLY, OPT_BADGE_BORDER_COLOR, 0) && st_opt_hit(HP_EDIT_RESET, OPT_BADGE_BORDER_COLOR, 0));
+        A.toast[0] = 0;
+        st_opt_click(st_opt_hit(HP_EDIT_APPLY, OPT_BADGE_BORDER_COLOR, 0));
+        ST_CHECK(A.badge_border_color == (0x01000000u | 0xFF8800) && !strcmp(g_opt.badge_border_color.buf, "#FF8800"));
+        ST_CHECK(strstr(A.toast, "Badge border colour applied"));
+        A.toast[0] = 0;
+        st_opt_click(st_opt_hit(HP_EDIT_RESET, OPT_BADGE_BORDER_COLOR, 0));
+        ST_CHECK(!A.badge_border_color && !g_opt.badge_border_color.buf[0]);
+        ST_CHECK(strstr(A.toast, "Badge border colour set to Auto"));
+        sheet_close();
+        A.badge_border = true;
+        A.badge_border_color = 0;
     }
 
     // font family switch (if a second family is installed)

@@ -81,6 +81,10 @@ name, your own `brand_text=` (typed under it in Options), or nothing: the sideba
 `badge_color_git=`, `badge_color_borg=`, `badge_color_share=`, `badge_color_link=` take `#RRGGBB` (a swatch, or typed
 then Enter; empty is the grey). The repository's colour tints its tag too (a grey chip otherwise). A custom icon theme's
 own badge artwork keeps its colours until one is picked; a desktop link emblem's own colours win even then.
+`badge_border=1` (Options -> Badges -> Border -> Badge border, on by default) draws a thin border around the
+app's own Git, Borg, share and link marks. `badge_border_color=` (empty or `auto`, or `#RRGGBB`) sets it;
+with Auto, each badge's own colour is used, darkened 60%. Custom-theme and desktop emblems keep their
+background halo unchanged.
 `repo_tag=full|icon|hidden` (Options -> Badges -> Repository tag) styles the tag on a repository folder: its
 branch, its mark alone, or none (the name then takes the room). `repo_icon=keep|match` (Options -> Badges ->
 Repository folder icon: Emblem / Folder) puts the Git / Borg mark on the folder's corner as a badge, or gives the
