@@ -238,33 +238,60 @@ static bool folder_is_share(const char *path) {
     return false;
 }
 
-// A shared folder's own icon from the icon theme (folder-remote / folder-publicshare / folder-network): when the
-// theme has one, the folder wears it instead of the plain folder plus a share badge.
-static int share_folder_icon(void) {
-    for (int i = 0; i < FOLDER_EXTRA_COUNT; i++) {
-        int id = folder_extra_icon(i);
-        if (id >= 0 && icon_has_art(id)) return id;
-    }
-    static const char *const names[] = {"folder-remote", "folder-publicshare", "folder-network", "folder-shared"};
-    for (size_t i = 0; i < ARRAY_COUNT(names); i++) {
-        int id = icon_find(names[i]);
-        if (id >= 0 && icon_has_art(id)) return id;
-    }
-    return -1;
+// The folder a theme draws when none of the protocol-specific extras has artwork. Built-in themes have no extra
+// artwork of their own, so they take the bundled folder that names the protocol; custom and System themes keep the
+// generic shared folder (their extras were tried first, and System consults the desktop theme there).
+static int builtin_folder_fallback(const char *name) {
+    int shared = icon_find("folder-shared");
+    if (icon_custom() || icon_system_selected() || !name) return shared;
+    int id = icon_find(name);
+    return id >= 0 ? id : shared;
 }
 
-// A shared folder's icon: for a Samba / NFS share configured here, the theme's folder-remote-smb / folder-remote-nfs
-// first (Samba when it's both), then the generic share_folder_icon(). False when the theme has none (the caller
-// draws the plain folder, and the share badge goes on it).
+// SMB/NFS/SSH/FTP take the server folder, WebDAV and clouds the public one, the rest stay generic. Symbols and
+// Monokai draw folder-server as the ordinary folder, so server shares keep the shared folder there.
+static int share_fallback_icon(const char *path) {
+    unsigned kind = local_share_kind(g_local_shares, path);
+    int protocol = remote_mount_protocol(path);
+    bool server = (kind & (LOCAL_SHARE_SMB | LOCAL_SHARE_NFS)) || protocol == SHARE_PROTOCOL_SMB ||
+                  protocol == SHARE_PROTOCOL_NFS || protocol == SHARE_PROTOCOL_SSH || protocol == SHARE_PROTOCOL_FTP;
+    if (server) {
+        int id = builtin_folder_fallback("folder-server"), folder = icon_find("folder");
+        const char *art = icon_src(id), *plain = folder >= 0 ? icon_src(folder) : NULL;
+        if (id == icon_find("folder-shared") || (art && plain && !strcmp(art, plain))) return icon_find("folder-shared");
+        return id;
+    }
+    bool public_share = (kind & LOCAL_SHARE_OTHER) || protocol == SHARE_PROTOCOL_WEBDAV ||
+                        protocol == SHARE_PROTOCOL_RCLONE || path_is_cloud_root(path);
+    return builtin_folder_fallback(public_share ? "folder-public" : NULL);
+}
+
+// A preferred themed folder icon, then the shared-folder fallback cascade. Used by shares and cloud locations.
+static bool draw_folder_icon_cascade(f32 x, f32 y, f32 s, int preferred, int fallback, bool hidden) {
+    int id = extra_icon(preferred);
+    if (id >= 0 && draw_icon_id(x, y, s, id, hidden)) return true;
+    for (int i = 0; i < FOLDER_EXTRA_COUNT; i++)
+        if (draw_icon_id(x, y, s, folder_extra_icon(i), hidden)) return true;
+    int shared = icon_find("folder-shared");
+    if (fallback >= 0 && fallback != shared && draw_icon_id(x, y, s, fallback, hidden)) return true;
+    return shared >= 0 && draw_icon_id(x, y, s, shared, hidden);
+}
+
+// Protocol-specific candidate for a share: Samba wins if a local root is both SMB and NFS.
 static int share_kind_extra(const char *path) {
     unsigned kind = local_share_kind(g_local_shares, path);
-    return kind & LOCAL_SHARE_SMB ? EXTRA_FOLDER_REMOTE_SMB : kind & LOCAL_SHARE_NFS ? EXTRA_FOLDER_REMOTE_NFS : -1;
+    if (kind & LOCAL_SHARE_SMB) return EXTRA_FOLDER_REMOTE_SMB;
+    if (kind & LOCAL_SHARE_NFS) return EXTRA_FOLDER_REMOTE_NFS;
+    int protocol = remote_mount_protocol(path);
+    if (protocol == SHARE_PROTOCOL_SMB) return EXTRA_FOLDER_REMOTE_SMB;
+    if (protocol == SHARE_PROTOCOL_NFS) return EXTRA_FOLDER_REMOTE_NFS;
+    if (protocol == SHARE_PROTOCOL_SSH) return EXTRA_FOLDER_REMOTE_SSH;
+    if (protocol == SHARE_PROTOCOL_FTP) return EXTRA_FOLDER_REMOTE_FTP;
+    if (protocol == SHARE_PROTOCOL_RCLONE || path_is_cloud_root(path)) return EXTRA_FOLDER_CLOUD;
+    return -1;
 }
 static bool draw_share_folder_icon(f32 x, f32 y, f32 s, const char *path, bool hidden) {
-    int id = extra_icon(share_kind_extra(path));
-    if (id >= 0 && icon_has_art(id) && draw_icon_id(x, y, s, id, hidden)) return true; // (System: none drawn until the desktop's arrive)
-    id = share_folder_icon();
-    return id >= 0 && draw_icon_id(x, y, s, id, hidden);
+    return draw_folder_icon_cascade(x, y, s, share_kind_extra(path), share_fallback_icon(path), hidden);
 }
 
 static int repo_folder_icon(const GitSub *g); // below
@@ -422,6 +449,20 @@ static bool draw_extra_themed_icon(f32 x, f32 y, f32 s, int extra, bool dim) {
     return id >= 0 && icon_has_art(id) && draw_icon_id(x, y, s, id, dim);
 }
 
+static bool draw_cloud_place_icon(f32 x, f32 y, f32 s, const char *fallback, f32 alpha) {
+    if (draw_folder_icon_cascade(x, y, s, EXTRA_FOLDER_CLOUD, builtin_folder_fallback("folder-public"), alpha < 1.f)) return true;
+    return draw_net_icon(x, y, s, fallback, alpha);
+}
+
+static bool network_icon_is_generic(const char *icon) {
+    return !icon || !icon[0] || !strcmp(icon, "network") || !strcmp(icon, "server");
+}
+
+static bool draw_network_place_icon(f32 x, f32 y, f32 s, const char *icon, f32 alpha) {
+    if (network_icon_is_generic(icon) && draw_extra_themed_icon(x, y, s, EXTRA_NETWORK_SERVER, alpha < 1.f)) return true;
+    return draw_net_icon(x, y, s, icon, alpha);
+}
+
 // Drive: themed icon when the selected icon theme (or desktop theme) provides one, else the built-in drawing.
 // dim (not mounted): faded towards the sidebar.
 static void draw_drive_icon_ex(f32 x, f32 y, f32 s, bool dim, int extra) {
@@ -516,14 +557,14 @@ static void draw_tab_icon(f32 x, f32 y, f32 s, const Pane *p) {
     if (pane_snap_on(p)) { draw_ui_icon(UI_ROTATE_CCW_CLOCK, x, y, s, C(COL_ACCENT)); return; }
     const char *path = p->path;
     for (int i = 0; i < g_ncloud; i++)
-        if (g_cloud[i].listed && path_under(path, g_cloud[i].mount) && draw_net_icon(x, y, s, cloud_icon(&g_cloud[i]), 1.f)) return;
-    if (path_in_cloud(path) && draw_net_icon(x, y, s, "cloud", 1.f)) return; // a remote not listed (yet): still a cloud
+        if (g_cloud[i].listed && path_under(path, g_cloud[i].mount) && draw_cloud_place_icon(x, y, s, cloud_icon(&g_cloud[i]), 1.f)) return;
+    if (path_in_cloud(path) && draw_cloud_place_icon(x, y, s, "cloud", 1.f)) return; // a remote not listed (yet): still a cloud
     for (int i = 0; i < A.nnets; i++) {
         if (!path_under(path, A.nets[i].path)) continue;
         const char *ic = ""; // the server's chosen icon; a share not saved as a server: the default one, as in the sidebar
         for (int sv = 0; sv < A.nservers; sv++)
             if (net_server_is_mount(A.servers[sv].uri, A.nets[i].path)) { ic = A.servers[sv].icon; break; }
-        if (draw_net_icon(x, y, s, ic, 1.f)) return;
+        if (draw_network_place_icon(x, y, s, ic, 1.f)) return;
     }
     for (int i = 0; i < A.devs.nph; i++)
         if (path_under(path, A.devs.ph[i].mount)) { draw_phone_icon(x, y, s, A.devs.ph[i].kind == 'c', false); return; }
@@ -1448,18 +1489,15 @@ static void draw_sidebar(void) {
             draw_phone_icon(ix, iy, is, pl->phone >= 0 && pl->phone < A.devs.nph && A.devs.ph[pl->phone].kind == 'c', phone_off);
         else if (pl->kind == PK_NETWORK || pl->kind == PK_NETSAVED) { // the server's chosen icon (saved, not connected: faded)
             const char *nic = pl->server >= 0 && pl->server < A.nservers ? A.servers[pl->server].icon : "";
-            bool generic = !nic || !nic[0] || !strcmp(nic, "network") || !strcmp(nic, "server");
             bool saved = pl->kind == PK_NETSAVED;
-            if (!(generic && draw_extra_themed_icon(ix, iy, is, EXTRA_NETWORK_SERVER, saved)))
-                draw_net_icon(ix, iy, is, nic, saved ? 0.5f : 1.f);
+            draw_network_place_icon(ix, iy, is, nic, saved ? 0.5f : 1.f);
         }
         else if (pl->kind == PK_BORG) { // a saved backup: its icon (not open: faded); one open now: the default
             const char *ic = pl->item >= 0 && pl->item < A.nborgs && A.borgs[pl->item].icon[0] ? A.borgs[pl->item].icon : BORG_ICON_DEFAULT;
             draw_net_icon(ix, iy, is, ic, pl->path[0] ? 1.f : 0.5f);
         } else if (cl) { // the service's icon (not connected: faded) + a status dot while connecting / failing
             f32 alpha = cloud_off && cl->state != CS_FAILED && cl->state != CS_RETRY ? 0.5f : 1.f;
-            if (!draw_extra_themed_icon(ix, iy, is, EXTRA_FOLDER_CLOUD, alpha < 1.f))
-                draw_net_icon(ix, iy, is, cloud_icon(cl), alpha);
+            draw_cloud_place_icon(ix, iy, is, cloud_icon(cl), alpha);
             draw_status_dot(ix, iy, is, cloud_busy(cl) && cl->state != CS_RETRY ? 0xE8B04B : cl->state == CS_RETRY || cl->state == CS_FAILED ? 0xE5534B : 0, hover);
         } else if (pl->kind == PK_TRASH) draw_path_icon(ix, iy, is, pl->path);
         else draw_dir_icon(ix, iy, is, path_basename(pl->path), false);

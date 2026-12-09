@@ -2,6 +2,7 @@
 // so a lookup is string compares only. Configuration indicates a configured share; it does not prove the server
 // is running.
 enum { LOCAL_SHARE_SMB = 1, LOCAL_SHARE_NFS = 2, LOCAL_SHARE_OTHER = 4 };
+enum { SHARE_PROTOCOL_OTHER, SHARE_PROTOCOL_SMB, SHARE_PROTOCOL_SSH, SHARE_PROTOCOL_FTP, SHARE_PROTOCOL_NFS, SHARE_PROTOCOL_RCLONE, SHARE_PROTOCOL_WEBDAV };
 typedef struct { char paths[512][PATH_MAX]; unsigned kinds[512]; int count; } LocalShares;
 static LocalShares *g_local_shares; // (main thread) the last scan; NULL until the first one is in
 static u64 g_local_shares_checked;
@@ -12,6 +13,77 @@ static char *share_trim(char *s) {
     size_t n = strlen(s);
     while (n && isspace((unsigned char)s[n - 1])) s[--n] = 0;
     return s;
+}
+
+static void share_store(LocalShares *s, const char *path, unsigned kind) {
+    for (int i = 0; i < s->count; i++)
+        if (!strcmp(s->paths[i], path)) { s->kinds[i] |= kind; return; }
+    if (s->count < (int)ARRAY_COUNT(s->paths)) {
+        strcpy(s->paths[s->count], path); s->kinds[s->count++] = kind;
+    }
+}
+
+// The target of a symlink as an absolute path, lexically: relative targets are joined to the link's folder.
+static bool share_link_target(const char *link, char *out, size_t cap) {
+    char target[PATH_MAX];
+    ssize_t n = readlink(link, target, sizeof target - 1);
+    if (n < 0) return false;
+    target[n] = 0;
+    if (target[0] == '/') snprintf(out, cap, "%s", target);
+    else {
+        char dir[PATH_MAX];
+        snprintf(dir, sizeof dir, "%s", link);
+        char *slash = strrchr(dir, '/');
+        if (slash) *slash = 0; else snprintf(dir, sizeof dir, ".");
+        snprintf(out, cap, "%s/%s", dir, target);
+    }
+    path_normalize(out);
+    return true;
+}
+
+// A root reached through a symlink whose target is the root's prefix: /mnt -> /var/mnt makes /var/mnt/ha-backups
+// visible as /mnt/ha-backups too. Scans the system symlinks and the root's last two parent folders.
+static void share_add_links_in(LocalShares *s, const char *dir, const char *root, unsigned kind) {
+    DIR *d = opendir(dir);
+    if (!d) return;
+    struct dirent *e;
+    while ((e = readdir(d))) {
+        if (e->d_name[0] == '.' && (!e->d_name[1] || (e->d_name[1] == '.' && !e->d_name[2]))) continue;
+        if (e->d_type != DT_LNK && e->d_type != DT_UNKNOWN) continue;
+        char link[PATH_MAX], target[PATH_MAX];
+        path_join(link, sizeof link, dir, e->d_name);
+        struct stat st;
+        if (lstat(link, &st) || !S_ISLNK(st.st_mode) || !share_link_target(link, target, sizeof target)) continue;
+        size_t n = strlen(target);
+        const char *suffix;
+        if (n == 1 && target[0] == '/') suffix = root;
+        else if (!strncmp(root, target, n) && (root[n] == 0 || root[n] == '/')) suffix = root + n;
+        else continue;
+        char alias[PATH_MAX];
+        int len = snprintf(alias, sizeof alias, "%s%s", link, suffix);
+        if (len > 0 && len < (int)sizeof alias) share_store(s, alias, kind);
+    }
+    closedir(d);
+}
+
+// All filesystem work stays on the scanner worker: the configured root, its real path, and aliases through
+// symlinked parent folders are stored, so local_share_kind() only compares strings while drawing.
+static void share_add_aliases(LocalShares *s, const char *root, unsigned kind) {
+    char resolved[PATH_MAX];
+    const char *real = root;
+    if (realpath(root, resolved)) {
+        real = resolved;
+        if (strcmp(resolved, root)) share_store(s, resolved, kind);
+    }
+    share_add_links_in(s, "/", real, kind); // the system-wide links cover the usual roots (/mnt -> var/mnt)
+    char parent[PATH_MAX];
+    snprintf(parent, sizeof parent, "%s", real);
+    for (int i = 0; i < 2; i++) {
+        char *slash = strrchr(parent, '/');
+        if (!slash || slash == parent) break;
+        *slash = 0;
+        share_add_links_in(s, parent, real, kind);
+    }
 }
 
 // Quoted paths and the octal escapes used by exports/etab are supported.
@@ -29,10 +101,11 @@ static void share_add(LocalShares *s, const char *value, unsigned kind) {
     while (n > 1 && path[n - 1] == '/') path[--n] = 0;
     // Dynamic Samba substitutions cannot identify one fixed local directory.
     if (path[0] != '/' || strchr(path, '%') || strchr(path, '$') || !n) return;
-    for (int i = 0; i < s->count; i++) if (!strcmp(s->paths[i], path)) { s->kinds[i] |= kind; return; }
-    if (s->count < (int)ARRAY_COUNT(s->paths)) {
-        strcpy(s->paths[s->count], path); s->kinds[s->count++] = kind;
-    }
+    bool knows_kind = false;
+    for (int i = 0; i < s->count; i++)
+        if (!strcmp(s->paths[i], path)) { knows_kind = (s->kinds[i] & kind) != 0; break; }
+    share_store(s, path, kind);
+    if (!knows_kind) share_add_aliases(s, path, kind);
 }
 
 enum { SHARE_SAMBA, SHARE_USER, SHARE_NFS, SHARE_APACHE };
@@ -134,16 +207,11 @@ static void shares_scan_root(LocalShares *s, const char *root) {
     }
 }
 
-// (worker) Every configured share root, and where it really is: a root written through a symlinked folder
-// (/mnt -> /var/mnt) matches its real path too, with no realpath() while drawing.
+// (worker) Every configured share root and its symlinked aliases; drawing only compares strings.
 static void local_shares_scan(LocalShares *s) {
     s->count = 0;
     shares_scan_root(s, "");
     // Distrobox exposes host configuration here. Share paths themselves
     // remain host paths (the user's home is shared with the container).
     if (!access("/run/host/etc", F_OK)) shares_scan_root(s, "/run/host");
-    for (int i = 0, n = s->count; i < n; i++) {
-        char resolved[PATH_MAX];
-        if (realpath(s->paths[i], resolved) && strcmp(resolved, s->paths[i])) share_add(s, resolved, s->kinds[i]);
-    }
 }

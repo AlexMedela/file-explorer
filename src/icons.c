@@ -40,15 +40,16 @@ static const char *g_borg_badge_alt[] = {"backup", "emblem-mounted", "emblem-syn
 #define BORG_BADGE_ALT_COUNT (sizeof g_borg_badge_alt / sizeof g_borg_badge_alt[0])
 // Older name a custom icon theme may use for the share badge (what the docs called it at first).
 #define BADGE_SHARE_ALT "emblem-symbolic-share"
-// Extra icons a custom theme may provide (not in the built-in icon set). The Samba / NFS share folders come first
-// for a share of that kind, before the generic share folders (render.c share_folder_icon).
+// Extra icons a custom theme may provide (not in the built-in icon set). A share's protocol-specific folder comes
+// before the generic shared-folder cascade (render.c draw_share_folder_icon).
 enum { EXTRA_FOLDER_REMOTE, EXTRA_FOLDER_PUBLICSHARE, EXTRA_FOLDER_NETWORK,
        EXTRA_DRIVE_HARDDISK, EXTRA_DRIVE_REMOVABLE, EXTRA_DRIVE_OPTICAL,
-       EXTRA_FOLDER_CLOUD, EXTRA_NETWORK_SERVER, EXTRA_FOLDER_REMOTE_SMB, EXTRA_FOLDER_REMOTE_NFS, EXTRA_COUNT };
+       EXTRA_FOLDER_CLOUD, EXTRA_NETWORK_SERVER, EXTRA_FOLDER_REMOTE_SMB, EXTRA_FOLDER_REMOTE_NFS,
+       EXTRA_FOLDER_REMOTE_SSH, EXTRA_FOLDER_REMOTE_FTP, EXTRA_COUNT };
 static const char *g_extra_names[EXTRA_COUNT] = {
     "folder-remote", "folder-publicshare", "folder-network",
     "drive-harddisk", "drive-removable-media", "drive-optical",
-    "folder-cloud", "network-server", "folder-remote-smb", "folder-remote-nfs",
+    "folder-cloud", "network-server", "folder-remote-smb", "folder-remote-nfs", "folder-remote-ssh", "folder-remote-ftp",
 };
 #define FOLDER_EXTRA_REMOTE EXTRA_FOLDER_REMOTE
 #define FOLDER_EXTRA_PUBLICSHARE EXTRA_FOLDER_PUBLICSHARE
@@ -569,10 +570,7 @@ static f32 icon_raster_lightness(int id, int px, const u8 *buf) {
 
 // RGBA pixels of icon id fitted (centred) into a w x h box; caller frees.
 static u8 *icon_raster(int id, int w, int h) {
-    bool extra = id >= ICON_EXTRA_BASE && id < ICON_EXTRA_BASE + EXTRA_COUNT;
-    CustomIconTheme *ct = icon_custom();
-    bool extra_custom = extra && ct && ct->extra[id - ICON_EXTRA_BASE];
-    const u8 *sys = (icon_system_selected() || (extra && !extra_custom)) && w == h ? sysi_pixels(id, w) : NULL;
+    const u8 *sys = icon_system_selected() && w == h ? sysi_pixels(id, w) : NULL;
     if (sys) {
         u8 *buf = xmalloc((size_t)w * h * 4);
         memcpy(buf, sys, (size_t)w * h * 4);
