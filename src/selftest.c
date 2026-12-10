@@ -2347,7 +2347,47 @@ static int run_selftest_m7(void) {
         ST_CHECK(icon_has_art(extra_icon(EXTRA_FOLDER_REMOTE_SSH)) && icon_has_art(extra_icon(EXTRA_FOLDER_REMOTE_FTP)));
         st_m7_custom_share_fallback();
         ST_CHECK(icon_has_art(extra_icon(EXTRA_FOLDER_CLOUD)) && icon_has_art(extra_icon(EXTRA_NETWORK_SERVER)));
-        { // a custom theme's cloud / server folders: in the sidebar; tabs keep the service's own icon
+        { // exact filesystem-place path: a tab should use the File System drive icon
+            Pane tab = {0};
+            snprintf(tab.path, sizeof tab.path, "/");
+            icon_shown_reset();
+            draw_tab_icon(16, 16, 16, &tab);
+            int tab_id = g_icon_shown.id;
+            icon_shown_reset();
+            draw_drive_icon(16, 16, 16);
+            ST_CHECK(tab_id == g_icon_shown.id);
+        }
+        { // a tab retains the clicked row's source when two places share a path
+            Place saved_place = A.places[0];
+            Place home = {.kind = PK_HOME, .path = "/tmp/fe-m7-duplicate"};
+            Place pinned = {.kind = PK_PINNED, .path = "/tmp/fe-m7-duplicate"};
+            Pane tab = {0};
+            snprintf(tab.path, sizeof tab.path, "%s", home.path);
+            pane_set_place_icon(&tab, &home);
+            A.places[0] = pinned; // rebuilding/reordering the sidebar cannot change the captured source
+            icon_shown_reset();
+            draw_tab_icon(16, 16, 16, &tab);
+            int home_id = g_icon_shown.id;
+            icon_shown_reset();
+            draw_dir_icon(16, 16, 16, "home", false);
+            ST_CHECK(home_id == g_icon_shown.id);
+            pane_set_place_icon(&tab, &pinned);
+            icon_shown_reset();
+            draw_tab_icon(16, 16, 16, &tab);
+            int pinned_id = g_icon_shown.id;
+            icon_shown_reset();
+            draw_dir_icon(16, 16, 16, "duplicate", false);
+            ST_CHECK(pinned_id == g_icon_shown.id);
+            snprintf(tab.path, sizeof tab.path, "%s/child", pinned.path);
+            icon_shown_reset();
+            draw_tab_icon(16, 16, 16, &tab);
+            int child_id = g_icon_shown.id;
+            icon_shown_reset();
+            draw_path_icon(16, 16, 16, tab.path);
+            ST_CHECK(child_id == g_icon_shown.id);
+            A.places[0] = saved_place;
+        }
+        { // exact-place tabs use the icon shown by the corresponding sidebar row
             Place saved_place = A.places[0];
             Cloud saved_cloud = g_cloud[0];
             NetMount saved_net = A.nets[0];
@@ -2359,24 +2399,21 @@ static int run_selftest_m7(void) {
             snprintf(tab.path, sizeof tab.path, "%s", "/tmp/fe-m7-cloud");
             draw_sidebar();
             ST_CHECK(g_icon_shown.id == extra_icon(EXTRA_FOLDER_CLOUD)); // the sidebar: the theme's cloud folder
+            int sidebar_id = g_icon_shown.id;
             icon_shown_reset();
             draw_tab_icon(16, 16, 16, &tab);
             int tab_id = g_icon_shown.id;
-            icon_shown_reset();
-            draw_net_icon(16, 16, 16, cloud_icon(&g_cloud[0]), 1.f); // (the service's own icon)
-            ST_CHECK(tab_id == g_icon_shown.id);
+            ST_CHECK(tab_id == sidebar_id);
 
             A.nets[0] = (NetMount){"/tmp/fe-m7-network", "nas:", false, false};
             A.places[0] = (Place){.kind = PK_NETWORK, .server = -1, .path = "/tmp/fe-m7-network", .h = 36};
             snprintf(tab.path, sizeof tab.path, "%s", "/tmp/fe-m7-network");
             draw_sidebar();
             ST_CHECK(g_icon_shown.id == extra_icon(EXTRA_NETWORK_SERVER));
+            sidebar_id = g_icon_shown.id;
             icon_shown_reset();
             draw_tab_icon(16, 16, 16, &tab);
-            tab_id = g_icon_shown.id;
-            icon_shown_reset();
-            draw_net_icon(16, 16, 16, "", 1.f); // (the server's own icon)
-            ST_CHECK(tab_id == g_icon_shown.id);
+            ST_CHECK(g_icon_shown.id == sidebar_id);
 
             snprintf(path, sizeof path, "%s/TestIcons/folder-cloud.svg", dir);
             unlink(path);
@@ -2387,21 +2424,21 @@ static int run_selftest_m7(void) {
             opt_choice_set(OPT_ICON_THEME, t);
             A.places[0] = (Place){.kind = PK_CLOUD, .item = 0, .server = -1, .path = "/tmp/fe-m7-cloud", .h = 36};
             snprintf(tab.path, sizeof tab.path, "%s", "/tmp/fe-m7-cloud");
-            icon_shown_reset(); // (no themed cloud / server folder left: the service's and server's own icons)
-            draw_tab_icon(16, 16, 16, &tab);
-            tab_id = g_icon_shown.id;
             icon_shown_reset();
-            draw_net_icon(16, 16, 16, cloud_icon(&g_cloud[0]), 1.f); // (the service's own icon)
-            ST_CHECK(tab_id == g_icon_shown.id);
+            draw_sidebar();
+            sidebar_id = g_icon_shown.id;
+            icon_shown_reset();
+            draw_tab_icon(16, 16, 16, &tab);
+            ST_CHECK(g_icon_shown.id == sidebar_id);
 
             A.places[0] = (Place){.kind = PK_NETWORK, .server = -1, .path = "/tmp/fe-m7-network", .h = 36};
             snprintf(tab.path, sizeof tab.path, "%s", "/tmp/fe-m7-network");
             icon_shown_reset();
-            draw_tab_icon(16, 16, 16, &tab);
-            tab_id = g_icon_shown.id;
+            draw_sidebar();
+            sidebar_id = g_icon_shown.id;
             icon_shown_reset();
-            draw_net_icon(16, 16, 16, "", 1.f); // (the server's own icon)
-            ST_CHECK(tab_id == g_icon_shown.id);
+            draw_tab_icon(16, 16, 16, &tab);
+            ST_CHECK(g_icon_shown.id == sidebar_id);
             A.places[0] = saved_place;
             g_cloud[0] = saved_cloud;
             A.nplaces = saved_places;

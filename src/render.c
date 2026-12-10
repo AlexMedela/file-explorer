@@ -536,6 +536,20 @@ static void draw_phone_icon(f32 x, f32 y, f32 s, bool camera, bool dim) {
     draw_rrect(roundf(bx + (bw - sw) * 0.5f), by + roundf((top - sl) * 0.5f), sw, sl, sl * 0.5f, C(accent));
 }
 
+static void draw_place_icon_source(f32 x, f32 y, f32 s, int kind, const char *path,
+                                  const char *name, int extra, bool dim) {
+    if (kind == PK_HOME) draw_dir_icon(x, y, s, "home", false);
+    else if (kind == PK_DRIVE || kind == PK_UNMOUNTED)
+        draw_drive_icon_ex(x, y, s, dim, extra >= 0 ? extra : EXTRA_DRIVE_HARDDISK);
+    else if (kind == PK_PHONE) draw_phone_icon(x, y, s, extra != 0, dim);
+    else if (kind == PK_NETWORK || kind == PK_NETSAVED)
+        draw_network_place_icon(x, y, s, name, dim ? 0.5f : 1.f, false);
+    else if (kind == PK_BORG) draw_net_icon(x, y, s, name, dim ? 0.5f : 1.f);
+    else if (kind == PK_CLOUD) draw_cloud_place_icon(x, y, s, name, dim ? 0.5f : 1.f, false);
+    else if (kind == PK_TRASH) draw_path_icon(x, y, s, path);
+    else draw_dir_icon(x, y, s, path_basename(path), false);
+}
+
 // Disk usage, as a tab's icon: a solid pie in the map's category colours, every slice round the same centre with
 // gaps of one width (each slice's edges moved in parallel), so it reads as a chart even at 15 px.
 static void draw_du_icon(f32 x, f32 y, f32 s) {
@@ -583,6 +597,20 @@ static void draw_tab_icon(f32 x, f32 y, f32 s, const Pane *p) {
     if (pane_du_on(p)) { draw_du_icon(x, y, s); return; }
     if (pane_snap_on(p)) { draw_ui_icon(UI_ROTATE_CCW_CLOCK, x, y, s, C(COL_ACCENT)); return; }
     const char *path = p->path;
+    if (p->place_icon_valid && !strcmp(path, p->place_icon_path)) {
+        draw_place_icon_source(x, y, s, p->place_icon_kind, p->place_icon_path, p->place_icon_name,
+                               p->place_icon_extra, p->place_icon_dim);
+        return;
+    }
+    for (int i = 0; i < A.nplaces; i++) {
+        Place *place = &A.places[i];
+        if (!place->path[0] || strcmp(path, place->path)) continue;
+        Pane source = {0};
+        pane_set_place_icon(&source, place);
+        draw_place_icon_source(x, y, s, source.place_icon_kind, source.place_icon_path,
+                               source.place_icon_name, source.place_icon_extra, source.place_icon_dim);
+        return;
+    }
     for (int i = 0; i < g_ncloud; i++)
         if (g_cloud[i].listed && path_under(path, g_cloud[i].mount) && draw_cloud_place_icon(x, y, s, cloud_icon(&g_cloud[i]), 1.f, true)) return;
     if (path_in_cloud(path) && draw_cloud_place_icon(x, y, s, "cloud", 1.f, true)) return; // a remote not listed (yet): still a cloud
@@ -1503,31 +1531,18 @@ static void draw_sidebar(void) {
         bool phone_off = pl->kind == PK_PHONE && !pl->path[0]; // not connected yet: dim, "Connect" on hover
         Cloud *cl = pl->kind == PK_CLOUD && pl->item < g_ncloud ? &g_cloud[pl->item] : NULL;
         bool cloud_off = cl && !pl->path[0];
-        if (pl->kind == PK_HOME) draw_dir_icon(ix, iy, is, "home", false);
-        else if (pl->kind == PK_DRIVE || pl->kind == PK_UNMOUNTED) {
-            bool dim = pl->kind == PK_UNMOUNTED;
-            int extra = EXTRA_DRIVE_HARDDISK;
-            BlockDev *bd = pl->dev >= 0 && pl->dev < A.devs.n ? &A.devs.d[pl->dev] : NULL;
-            if (bd && bd->optical) extra = EXTRA_DRIVE_OPTICAL;
-            else if (bd && bd->removable) extra = EXTRA_DRIVE_REMOVABLE;
-            draw_drive_icon_ex(ix, iy, is, dim, extra);
-        }
-        else if (pl->kind == PK_PHONE)
-            draw_phone_icon(ix, iy, is, pl->phone >= 0 && pl->phone < A.devs.nph && A.devs.ph[pl->phone].kind == 'c', phone_off);
-        else if (pl->kind == PK_NETWORK || pl->kind == PK_NETSAVED) { // the server's chosen icon (saved, not connected: faded)
-            const char *nic = pl->server >= 0 && pl->server < A.nservers ? A.servers[pl->server].icon : "";
-            bool saved = pl->kind == PK_NETSAVED;
-            draw_network_place_icon(ix, iy, is, nic, saved ? 0.5f : 1.f, false);
-        }
-        else if (pl->kind == PK_BORG) { // a saved backup: its icon (not open: faded); one open now: the default
-            const char *ic = pl->item >= 0 && pl->item < A.nborgs && A.borgs[pl->item].icon[0] ? A.borgs[pl->item].icon : BORG_ICON_DEFAULT;
-            draw_net_icon(ix, iy, is, ic, pl->path[0] ? 1.f : 0.5f);
+        if (pl->kind == PK_HOME || pl->kind == PK_DRIVE || pl->kind == PK_UNMOUNTED
+            || pl->kind == PK_PHONE || pl->kind == PK_NETWORK || pl->kind == PK_NETSAVED || pl->kind == PK_BORG
+            || pl->kind == PK_TRASH) {
+            Pane source = {0};
+            pane_set_place_icon(&source, pl);
+            draw_place_icon_source(ix, iy, is, source.place_icon_kind, source.place_icon_path,
+                                   source.place_icon_name, source.place_icon_extra, source.place_icon_dim || phone_off);
         } else if (cl) { // the service's icon (not connected: faded) + a status dot while connecting / failing
             f32 alpha = cloud_off && cl->state != CS_FAILED && cl->state != CS_RETRY ? 0.5f : 1.f;
             draw_cloud_place_icon(ix, iy, is, cloud_icon(cl), alpha, false);
             draw_status_dot(ix, iy, is, cloud_busy(cl) && cl->state != CS_RETRY ? 0xE8B04B : cl->state == CS_RETRY || cl->state == CS_FAILED ? 0xE5534B : 0, hover);
-        } else if (pl->kind == PK_TRASH) draw_path_icon(ix, iy, is, pl->path);
-        else draw_dir_icon(ix, iy, is, path_basename(pl->path), false);
+        } else draw_place_icon_source(ix, iy, is, pl->kind, pl->path, "", -1, false);
         f32 lx = ix + is + S(10), lmax = r.x + r.w - lx - S(6);
         f32 bar_end = r.x + r.w - S(8); // usage bar's right end (shortened when the eject button shows)
         if (show_eject) { // eject / disconnect button: takes the free-space text's place, nothing else moves

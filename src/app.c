@@ -243,6 +243,10 @@ typedef struct {
 
 typedef struct Pane {
     char path[PATH_MAX];
+    char place_icon_path[PATH_MAX];
+    char place_icon_name[128];
+    int place_icon_kind, place_icon_extra;
+    bool place_icon_valid, place_icon_dim;
     Listing *L;
     u32 *order;     // visible entries (entry indices) in display order
     u32 count;
@@ -414,6 +418,10 @@ typedef struct { // one sidebar row
     f32 y, h;            // content-space position (see places_layout)
     Rect eject;          // eject button (hover), set while drawing
 } Place;
+
+static void pane_set_place_icon(Pane *pane, const Place *place);
+static Tab *tab_new_from_place(const Place *place, const char *path, int at, bool activate);
+static Tab *tab_new_pending_place(const char *path, int at, bool activate);
 
 enum { DRAG_NONE, DRAG_SCROLL, DRAG_BAND_PENDING, DRAG_BAND, DRAG_SPLIT, DRAG_ITEMS_PENDING, DRAG_ITEMS, DRAG_PREVIEW, DRAG_SIDEBAR,
        DRAG_TAB_PENDING, DRAG_TAB, DRAG_COL_RESIZE, DRAG_COL_PENDING, DRAG_COL, DRAG_PLACE_PENDING, DRAG_PLACE, DRAG_DOCK, DRAG_SIZE,
@@ -815,6 +823,7 @@ static struct {
     bool devs_known;          // the first drive list has landed
     int dev_busy;             // mount/unmount jobs running
     bool dev_open_tab;        // the pending mount opens in a new tab
+    Pane dev_place_icon;      // clicked place's stable icon source for that pending tab
     char dev_connecting[32];  // our connector is connecting to this USB device (sysfs name)
     struct { char serial[96], rel[PATH_MAX]; u64 t; bool active, reconnecting; } dev_back; // a phone that dropped off: where we were
 
@@ -2684,6 +2693,10 @@ static void image_mount(const char *path) {
 static void place_dev_action(int row, int act) {
     if (row < 0 || row >= A.nplaces) return;
     Place *pl = &A.places[row];
+    if (act == ACT_DEV_OPEN_TAB && !pl->path[0]) {
+        memset(&A.dev_place_icon, 0, sizeof A.dev_place_icon);
+        pane_set_place_icon(&A.dev_place_icon, pl);
+    }
     BlockDev *d = pl->dev >= 0 && pl->dev < A.devs.n ? &A.devs.d[pl->dev] : NULL;
     PhoneDev *ph = pl->phone >= 0 && pl->phone < A.devs.nph ? &A.devs.ph[pl->phone] : NULL;
     switch (act) {
@@ -2702,7 +2715,7 @@ static void place_dev_action(int row, int act) {
             if (act == ACT_DEV_OPEN_TAB) A.dev_open_tab = true;
         } else if (pl->path[0]) {
             char op[PATH_MAX];
-            if (act == ACT_DEV_OPEN_TAB) tab_new(place_open_path(pl, op, sizeof op), A.cur + 1, true);
+            if (act == ACT_DEV_OPEN_TAB) tab_new_from_place(pl, place_open_path(pl, op, sizeof op), A.cur + 1, true);
             else open_folder(place_open_path(pl, op, sizeof op));
         }
         break;
@@ -2802,7 +2815,7 @@ static void dev_job_done(void *arg) {
             if (A.dev_back.active) open_folder(p);
             toast("Reconnected");
         } else if (j->rc == 0) {
-            if (A.dev_open_tab) tab_new(j->mount, A.cur + 1, true);
+            if (A.dev_open_tab) tab_new_pending_place(j->mount, A.cur + 1, true);
             else open_folder(j->mount);
         } else if (gvfs_can) { // ours couldn't have it (another program has it, no permission...): GVfs may
             toast("Opening the %s through GVfs\xE2\x80\xA6", what);
@@ -2821,7 +2834,7 @@ static void dev_job_done(void *arg) {
         if (j->rc != 0) { A.dev_open_tab = false; A.dev_back.reconnecting = false; }
     } else if (j->kind == DEV_ADB_MOUNT) {
         if (j->rc == 0 && j->mount[0]) {
-            if (A.dev_open_tab) tab_new(j->mount, A.cur + 1, true);
+            if (A.dev_open_tab) tab_new_pending_place(j->mount, A.cur + 1, true);
             else open_folder(j->mount);
         } else toast("Couldn't open the phone over ADB: %s", first[0] ? first : "adbfs failed");
         A.dev_open_tab = false;
@@ -2842,13 +2855,13 @@ static void dev_job_done(void *arg) {
         toast(phone ? "Safe to unplug" : "Disconnected");
     }
     if (j->rc == 0 && (j->kind == DEV_MOUNT || j->kind == DEV_IMAGE_MOUNT) && j->open_after && j->mount[0]) {
-        if (A.dev_open_tab) tab_new(j->mount, A.cur + 1, true);
+        if (A.dev_open_tab) tab_new_pending_place(j->mount, A.cur + 1, true);
         else open_folder(j->mount);
     }
     if (j->rc == 0 && j->kind == DEV_NET_MOUNT && j->phone) { // a phone: its folder in the FUSE bridge
         if (!j->mount[0]) toast(j->fuse_ok ? "Connected, but its folder didn't show up" :
                                 "Connected, but GVfs's file bridge (gvfsd-fuse) isn't running, so its files can't be shown");
-        else if (A.dev_open_tab) tab_new(j->mount, A.cur + 1, true);
+        else if (A.dev_open_tab) tab_new_pending_place(j->mount, A.cur + 1, true);
         else open_folder(j->mount);
     } else if (j->rc == 0 && j->kind == DEV_NET_MOUNT) { // open the network folder: the new one, else the one for this server
         const NetMount *now = j->nets; // (read by the job, see dev_job)
@@ -3784,6 +3797,7 @@ static void pane_navigate(Pane *p, const char *path_in, bool push) {
     char path[PATH_MAX];
     snprintf(path, sizeof path, "%s", path_in);
     path_normalize(path);
+    if (strcmp(path, p->path)) p->place_icon_valid = false;
     if (strcmp(path, p->path)) folder_view_apply(p, path);
     // Going to an ancestor: preselect the child we came from.
     p->select_name[0] = 0;
@@ -4549,6 +4563,72 @@ static Tab *tab_new_fit(Panel *pn, const char *path, int at, bool activate) {
 static Tab *tab_new(const char *path, int at, bool activate) {
     if (A.ap && at >= A.ntabs) at = panel_end_index(A.ap);
     return tab_new_fit(A.ap, path, at, activate);
+}
+
+static void pane_set_place_icon(Pane *pane, const Place *place) {
+    if (!pane || !place) return;
+    snprintf(pane->place_icon_path, sizeof pane->place_icon_path, "%s", place->path);
+    pane->place_icon_kind = place->kind;
+    pane->place_icon_extra = -1;
+    pane->place_icon_name[0] = 0;
+    pane->place_icon_dim = false;
+    if (place->kind == PK_DRIVE || place->kind == PK_UNMOUNTED) {
+        BlockDev *bd = place->dev >= 0 && place->dev < A.devs.n ? &A.devs.d[place->dev] : NULL;
+        pane->place_icon_extra = bd && bd->optical ? EXTRA_DRIVE_OPTICAL
+                                : bd && bd->removable ? EXTRA_DRIVE_REMOVABLE : EXTRA_DRIVE_HARDDISK;
+        pane->place_icon_dim = place->kind == PK_UNMOUNTED;
+    } else if (place->kind == PK_PHONE) {
+        pane->place_icon_extra = place->phone >= 0 && place->phone < A.devs.nph
+                               && A.devs.ph[place->phone].kind == 'c';
+    } else if (place->kind == PK_NETWORK || place->kind == PK_NETSAVED) {
+        const char *name = place->server >= 0 && place->server < A.nservers
+                         ? A.servers[place->server].icon : "";
+        snprintf(pane->place_icon_name, sizeof pane->place_icon_name, "%s", name);
+        pane->place_icon_dim = place->kind == PK_NETSAVED;
+    } else if (place->kind == PK_BORG) {
+        const char *name = place->item >= 0 && place->item < A.nborgs && A.borgs[place->item].icon[0]
+                         ? A.borgs[place->item].icon : BORG_ICON_DEFAULT;
+        snprintf(pane->place_icon_name, sizeof pane->place_icon_name, "%s", name);
+    } else if (place->kind == PK_CLOUD && place->item >= 0 && place->item < g_ncloud) {
+        snprintf(pane->place_icon_name, sizeof pane->place_icon_name, "%s", cloud_icon(&g_cloud[place->item]));
+    }
+    pane->place_icon_valid = true;
+}
+
+static void pane_navigate_from_place(Pane *pane, const Place *place, const char *path, bool push) {
+    if (!pane || !place || !path) return;
+    pane_navigate(pane, path, push);
+    pane_set_place_icon(pane, place);
+    if (pane->place_icon_valid) snprintf(pane->place_icon_path, sizeof pane->place_icon_path, "%s", pane->path);
+}
+
+static Tab *tab_new_from_place(const Place *place, const char *path, int at, bool activate) {
+    Tab *tab = tab_new(path, at, activate);
+    if (tab) {
+        pane_set_place_icon(&tab->pane[0], place);
+        if (tab->pane[0].place_icon_valid)
+            snprintf(tab->pane[0].place_icon_path, sizeof tab->pane[0].place_icon_path, "%s", tab->pane[0].path);
+    }
+    return tab;
+}
+
+static Tab *tab_new_pending_place(const char *path, int at, bool activate) {
+    Tab *tab = tab_new(path, at, activate);
+    if (tab && A.dev_place_icon.place_icon_valid) {
+        tab->pane[0].place_icon_valid = true;
+        tab->pane[0].place_icon_kind = A.dev_place_icon.place_icon_kind;
+        tab->pane[0].place_icon_extra = A.dev_place_icon.place_icon_extra;
+        tab->pane[0].place_icon_dim = A.dev_place_icon.place_icon_dim;
+        snprintf(tab->pane[0].place_icon_path, sizeof tab->pane[0].place_icon_path, "%s", tab->pane[0].path);
+        snprintf(tab->pane[0].place_icon_name, sizeof tab->pane[0].place_icon_name, "%s", A.dev_place_icon.place_icon_name);
+    }
+    memset(&A.dev_place_icon, 0, sizeof A.dev_place_icon);
+    return tab;
+}
+
+static void open_place_folder(const Place *place, const char *path) {
+    if (A.ap && A.ap->cur && A.ap->cur->term) tab_new_from_place(place, path, A.cur + 1, true);
+    else pane_navigate_from_place(active_pane(), place, path, true);
 }
 
 static void closed_push(const char *path) {
@@ -6799,7 +6879,8 @@ static void do_action(Pane *p, int act) {
     case ACT_PLACE_NEW_TAB:
         if (A.menu_place >= 0 && A.menu_place < A.nplaces) {
             char op[PATH_MAX];
-            tab_new(place_open_path(&A.places[A.menu_place], op, sizeof op), A.cur + 1, true);
+            Place *place = &A.places[A.menu_place];
+            tab_new_from_place(place, place_open_path(place, op, sizeof op), A.cur + 1, true);
         }
         break;
     case ACT_PREVIEW: preview_toggle(); break;

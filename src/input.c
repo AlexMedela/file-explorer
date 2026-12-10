@@ -815,8 +815,8 @@ static void on_mouse_down(SDL_MouseButtonEvent *b) {
             if (b->button == SDL_BUTTON_LEFT && pl->removable && pl->eject.w > 0 && in_rect(pl->eject, x, y)) { borg_close_mount(pl->path); return; }
             if (b->button != SDL_BUTTON_LEFT && b->button != SDL_BUTTON_MIDDLE) return;
             if (pl->path[0]) {
-                if (b->button == SDL_BUTTON_MIDDLE) tab_new(pl->path, A.cur + 1, true);
-                else pane_navigate(active_pane(), pl->path, true);
+                if (b->button == SDL_BUTTON_MIDDLE) tab_new_from_place(pl, pl->path, A.cur + 1, true);
+                else open_place_folder(pl, pl->path);
             } else if (pl->item >= 0 && pl->item < A.nborgs) {
                 if (pl->item < (int)ARRAY_COUNT(g_borg_keep_tried)) g_borg_keep_tried[pl->item] = 0;
                 borg_open(active_pane(), A.borgs[pl->item].repo, A.borgs[pl->item].kind);
@@ -862,9 +862,9 @@ static void on_mouse_down(SDL_MouseButtonEvent *b) {
             return;
         }
         char op[PATH_MAX];
-        if (b->button == SDL_BUTTON_MIDDLE) tab_new(place_open_path(pl, op, sizeof op), A.cur + 1, false);
+        if (b->button == SDL_BUTTON_MIDDLE) tab_new_from_place(pl, place_open_path(pl, op, sizeof op), A.cur + 1, false);
         else if (b->button == SDL_BUTTON_LEFT) {
-            open_folder(place_open_path(pl, op, sizeof op));
+            open_place_folder(pl, place_open_path(pl, op, sizeof op));
             if (pl->group >= 0) { // may become a drag to reorder
                 A.drag = DRAG_PLACE_PENDING;
                 A.qa_drag_row = idx;
