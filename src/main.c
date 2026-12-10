@@ -25,6 +25,7 @@ const char *__lsan_default_suppressions(void) { return "leak:libX11.so\nleak:lib
 
 #include "pool.c"
 #include "ipc.c"
+#include "path_identity.c"
 #include "fs.c"
 #include "local_shares.c"
 #include "ops.c"

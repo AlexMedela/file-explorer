@@ -88,12 +88,11 @@ static int borgfs_mounts_read(char ***out) {
     return n;
 }
 
-// The path is one of those mount points (exact), or inside one. Plain string work.
+// The path is one of those mount points (exact), or inside one. No filesystem I/O.
 static bool borgfs_in(char **mps, int n, const char *path, bool exact) {
     if (!path || path[0] != '/') return false;
     for (int i = 0; i < n; i++) {
-        size_t ml = strlen(mps[i]);
-        if (!strncmp(path, mps[i], ml) && (!path[ml] || (!exact && path[ml] == '/'))) return true;
+        if (path_identity_matches(path, mps[i], exact)) return true;
     }
     return false;
 }

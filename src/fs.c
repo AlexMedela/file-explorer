@@ -610,6 +610,8 @@ static void scan_job(void *arg) {
         listing_release(L);
         return;
     }
+    char real_path[PATH_MAX];
+    path_identity_resolve(L->path, real_path, sizeof real_path);
     int fd = open(L->path, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
     if (fd < 0) {
         L->err = errno;

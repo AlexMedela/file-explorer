@@ -553,6 +553,8 @@ static void git_norepo_clear(void) {
 static bool git_sub_probe(GitSubsJob *j, int i, char **bfs, int nbfs, time_t now, GitSub *g) {
     char dir[PATH_MAX], probe[PATH_MAX + 8], gitdir[PATH_MAX];
     path_join(dir, sizeof dir, j->path, j->names[i]);
+    char real_dir[PATH_MAX];
+    path_identity_resolve(dir, real_dir, sizeof real_dir);
     i64 mt = j->mtimes ? j->mtimes[i] : 0;
     u64 key = mt ? norepo_key(dir, mt) : 0;
     *g = (GitSub){0};
@@ -607,6 +609,8 @@ static void *git_subs_part(void *arg) {
 static void git_subs_job(void *arg) {
     GitSubsJob *j = arg;
     j->gen = atomic_load(&g_mounts_gen);
+    char real_path[PATH_MAX];
+    path_identity_resolve(j->path, real_path, sizeof real_path);
     j->self_borg = borg_repo_kind(j->path);
     char **bfs; // the Borg filesystems, read once for the whole folder
     int nbfs = borgfs_mounts_read(&bfs);

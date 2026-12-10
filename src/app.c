@@ -2285,7 +2285,7 @@ static void remote_mounts_load(void) {
 static int remote_mount_protocol(const char *path) {
     if (!path) return SHARE_PROTOCOL_OTHER;
     for (int i = 0; i < g_nremote; i++)
-        if (!strcmp(path, g_remote[i])) return g_remote_protocol[i];
+        if (path_identity_matches(path, g_remote[i], true)) return g_remote_protocol[i];
     return SHARE_PROTOCOL_OTHER;
 }
 
@@ -2324,8 +2324,7 @@ static bool path_in_cloud(const char *path); // rclone.c
 static bool path_is_remote(const char *path) {
     if (path_in_cloud(path)) return true; // cloud folders (mounted or about to be)
     for (int i = 0; i < g_nremote; i++) {
-        size_t l = strlen(g_remote[i]);
-        if (!strncmp(path, g_remote[i], l) && (path[l] == 0 || path[l] == '/')) return true;
+        if (path_identity_matches(path, g_remote[i], false)) return true;
     }
     const char *gv = getenv("FE_GVFS_DIR"); // tests
     return gv && gv[0] && !strncmp(path, gv, strlen(gv));
