@@ -12092,6 +12092,42 @@ static int run_selftest_borg(void) {
     ST_CHECK(borgfs_mount_at(BORG_BASE "/borgfs2-mount"));
     ST_CHECK(!borgfs_mount_at(BORG_BASE "/home/repo1") && !borgfs_mount_at(BORG_BASE "/nothing"));
     ST_CHECK(!borgfs_mount_at(BORG_BASE "/sshfs-borg-host")); // a server named borg...: just a server
+    { // A BorgFS mount is recognized through a symlink whose location is unrelated to its target path.
+        char target[PATH_MAX], alias[PATH_MAX], alias_mf[PATH_MAX], parent[PATH_MAX];
+        char target_real[PATH_MAX], alias_real[PATH_MAX];
+        snprintf(target, sizeof target, "%s/folder/1/2", BORG_BASE);
+        snprintf(alias, sizeof alias, "%s/2", BORG_BASE);
+        snprintf(parent, sizeof parent, "%s", BORG_BASE);
+        mkdir_p(target, 0755);
+        ST_CHECK(symlink(target, alias) == 0);
+        ST_CHECK(realpath(target, target_real) && realpath(alias, alias_real) && !strcmp(target_real, alias_real));
+        snprintf(alias_mf, sizeof alias_mf, "%s/mounts-alias", BORG_BASE);
+        FILE *af = fopen(alias_mf, "w");
+        ST_CHECK(af != NULL);
+        if (af) {
+            fprintf(af, "borgfs %s fuse ro 0 0\n", target);
+            fclose(af);
+        }
+        setenv("FE_MOUNTS", alias_mf, 1);
+        remote_mounts_load();
+        ST_CHECK(borgfs_mount_at(target));
+        ST_CHECK(borgfs_mount_at(alias)); // the visible alias must identify the same mount
+        ST_CHECK(!borgfs_mount_at(BORG_BASE "/not-mounted"));
+
+        char **bfs = NULL;
+        int nbfs = borgfs_mounts_read(&bfs);
+        ST_CHECK(borgfs_in(bfs, nbfs, target, true));
+        ST_CHECK(borgfs_in(bfs, nbfs, alias, true));
+        ST_CHECK(!borgfs_in(bfs, nbfs, BORG_BASE "/not-mounted", true));
+        strv_free(bfs, nbfs);
+
+        char *names[] = {"2"};
+        GitSubsJob job = {.git = true, .n = 1, .names = names};
+        snprintf(job.path, sizeof job.path, "%s", parent);
+        GitSub sub;
+        ST_CHECK(git_sub_probe(&job, 0, NULL, 0, time(NULL), &sub) && sub.mounted);
+        unlink(alias);
+    }
     unsetenv("FE_MOUNTS");
     remote_mounts_load();
 
