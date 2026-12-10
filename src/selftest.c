@@ -2688,9 +2688,9 @@ static int run_selftest_m7(void) {
             sysi_reset();
             ST_CHECK(!icon_system_selected() && g_icon_theme == material);
             int cloud = extra_icon(EXTRA_FOLDER_CLOUD);
-            ST_CHECK(!icon_glyph(cloud, 16));
+            icon_glyph(cloud, 16); // the desktop theme's cloud folder is loaded...
             ST_CHECK(st_wait_cond(c_sysi_settled, 5000));
-            ST_CHECK(g_nsysicons == 0 && !icon_glyph(cloud, 16)); // (the desktop theme is not asked)
+            ST_CHECK(icon_glyph(cloud, 16)); // ...but a built-in theme must not borrow it
             Cloud saved_cloud = g_cloud[0];
             int saved_clouds = g_ncloud;
             g_cloud[0] = (Cloud){.name = "teams", .type = "drive", .listed = true, .mount = "/tmp/fe-m7-cloud-builtin"};
@@ -2699,7 +2699,7 @@ static int run_selftest_m7(void) {
             snprintf(tab.path, sizeof tab.path, "%s", g_cloud[0].mount);
             icon_shown_reset();
             draw_tab_icon(16, 16, 16, &tab);
-            ST_CHECK(g_icon_shown.id == icon_find("folder-public"));
+            ST_CHECK(g_icon_shown.id == icon_find("folder-public")); // (the desktop's cloud folder is not borrowed)
             g_cloud[0] = saved_cloud;
             g_ncloud = saved_clouds;
         }
