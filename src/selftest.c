@@ -12135,6 +12135,7 @@ static int run_selftest_borg(void) {
         ST_CHECK(borgfs_mount_at(alias)); // the visible alias must identify the same mount
         ST_CHECK(!borgfs_mount_at(BORG_BASE "/not-mounted"));
         ST_CHECK(path_is_remote(net_alias) && remote_mount_protocol(net_alias) == SHARE_PROTOCOL_NFS);
+        ST_CHECK(folder_is_share(net_alias));
         LocalShares configured = {0};
         share_add(&configured, net_target, LOCAL_SHARE_NFS);
         ST_CHECK(local_share_kind(&configured, net_alias) == LOCAL_SHARE_NFS);
@@ -12142,8 +12143,32 @@ static int run_selftest_borg(void) {
         ST_CHECK(borgfs_in(bfs, nbfs, target, true));
         ST_CHECK(borgfs_in(bfs, nbfs, alias, true));
         ST_CHECK(borgfs_in(bfs, nbfs, inside, false));
+        ST_CHECK(!borgfs_in(bfs, nbfs, BORG_BASE "/2x", false));
         ST_CHECK(!borgfs_in(bfs, nbfs, BORG_BASE "/not-mounted", true));
         strv_free(bfs, nbfs);
+        pane_navigate(p, alias, true);
+        st_borg_settle();
+        ST_CHECK(pane_borg_repo_mounted(p));
+        ST_CHECK(unlink(alias) == 0);
+        char missing_real[PATH_MAX];
+        ST_CHECK(!path_identity_resolve(alias, missing_real, sizeof missing_real));
+        ST_CHECK(!borgfs_mount_at(alias));
+        ST_CHECK(symlink(target, alias) == 0);
+        ST_CHECK(path_identity_resolve(alias, missing_real, sizeof missing_real));
+        ST_CHECK(unlink(alias) == 0 && mkdir(alias, 0755) == 0);
+        ST_CHECK(path_identity_resolve(alias, missing_real, sizeof missing_real));
+        ST_CHECK(!borgfs_mount_at(alias));
+        ST_CHECK(rmdir(alias) == 0 && symlink(target, alias) == 0);
+        ST_CHECK(path_identity_resolve(alias, missing_real, sizeof missing_real));
+
+        // Ordinary paths must not evict useful alias identities from the bounded cache.
+        for (int i = 0; i < 1100; i++) {
+            char ordinary[PATH_MAX], resolved[PATH_MAX];
+            snprintf(ordinary, sizeof ordinary, "%s/cache-%04d", BORG_BASE, i);
+            mkdir_p(ordinary, 0755);
+            path_identity_resolve(ordinary, resolved, sizeof resolved);
+        }
+        ST_CHECK(borgfs_mount_at(alias));
         unlink(alias);
         unlink(net_alias);
     }

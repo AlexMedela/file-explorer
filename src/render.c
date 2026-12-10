@@ -256,7 +256,7 @@ static bool folder_is_share(const char *path) {
     if (local_share_kind(g_local_shares, path)) return true; // a share configured here (scanned on a worker)
     if (path_is_cloud_root(path)) return true;                 // a cloud remote's own folder, not the ones inside it
     for (int i = 0; i < g_nremote; i++)                       // a mounted remote filesystem
-        if (!strcmp(path, g_remote[i])) return true;
+        if (path_identity_matches(path, g_remote[i], true)) return true;
     return false;
 }
 
