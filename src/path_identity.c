@@ -120,7 +120,7 @@ static bool path_identity_resolve(const char *path, char *out, size_t cap) {
     return true;
 }
 
-// Non-blocking, string-cache lookup only.
+// Cache-only lookup; no filesystem access.
 static bool path_identity_lookup(const char *path, char *out, size_t cap) {
     if (!out || !cap) return false;
     out[0] = 0;
