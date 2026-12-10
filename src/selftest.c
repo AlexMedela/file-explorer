@@ -12094,25 +12094,43 @@ static int run_selftest_borg(void) {
     ST_CHECK(!borgfs_mount_at(BORG_BASE "/sshfs-borg-host")); // a server named borg...: just a server
     { // A BorgFS mount is recognized through a symlink whose location is unrelated to its target path.
         char target[PATH_MAX], alias[PATH_MAX], alias_mf[PATH_MAX], parent[PATH_MAX];
+        char net_target[PATH_MAX], net_alias[PATH_MAX];
         char target_real[PATH_MAX], alias_real[PATH_MAX];
         snprintf(target, sizeof target, "%s/folder/1/2", BORG_BASE);
         snprintf(alias, sizeof alias, "%s/2", BORG_BASE);
+        snprintf(net_target, sizeof net_target, "%s/folder/1/network", BORG_BASE);
+        snprintf(net_alias, sizeof net_alias, "%s/network", BORG_BASE);
         snprintf(parent, sizeof parent, "%s", BORG_BASE);
         mkdir_p(target, 0755);
+        mkdir_p(net_target, 0755);
         ST_CHECK(symlink(target, alias) == 0);
+        ST_CHECK(symlink(net_target, net_alias) == 0);
         ST_CHECK(realpath(target, target_real) && realpath(alias, alias_real) && !strcmp(target_real, alias_real));
         snprintf(alias_mf, sizeof alias_mf, "%s/mounts-alias", BORG_BASE);
         FILE *af = fopen(alias_mf, "w");
         ST_CHECK(af != NULL);
         if (af) {
-            fprintf(af, "borgfs %s fuse ro 0 0\n", target);
+            fprintf(af, "borgfs %s fuse ro 0 0\nserver:/export %s nfs rw 0 0\n", target, net_target);
             fclose(af);
         }
         setenv("FE_MOUNTS", alias_mf, 1);
         remote_mounts_load();
+        char *names[] = {"2"};
+        GitSubsJob job = {.git = true, .n = 1, .names = names};
+        snprintf(job.path, sizeof job.path, "%s", parent);
+        GitSub sub;
+        ST_CHECK(git_sub_probe(&job, 0, NULL, 0, time(NULL), &sub) && sub.mounted);
+        char *net_names[] = {"network"};
+        GitSubsJob net_job = {.git = true, .n = 1, .names = net_names};
+        snprintf(net_job.path, sizeof net_job.path, "%s", parent);
+        ST_CHECK(!git_sub_probe(&net_job, 0, NULL, 0, time(NULL), &sub));
         ST_CHECK(borgfs_mount_at(target));
         ST_CHECK(borgfs_mount_at(alias)); // the visible alias must identify the same mount
         ST_CHECK(!borgfs_mount_at(BORG_BASE "/not-mounted"));
+        ST_CHECK(path_is_remote(net_alias) && remote_mount_protocol(net_alias) == SHARE_PROTOCOL_NFS);
+        LocalShares configured = {0};
+        share_add(&configured, net_target, LOCAL_SHARE_NFS);
+        ST_CHECK(local_share_kind(&configured, net_alias) == LOCAL_SHARE_NFS);
 
         char **bfs = NULL;
         int nbfs = borgfs_mounts_read(&bfs);
@@ -12120,13 +12138,8 @@ static int run_selftest_borg(void) {
         ST_CHECK(borgfs_in(bfs, nbfs, alias, true));
         ST_CHECK(!borgfs_in(bfs, nbfs, BORG_BASE "/not-mounted", true));
         strv_free(bfs, nbfs);
-
-        char *names[] = {"2"};
-        GitSubsJob job = {.git = true, .n = 1, .names = names};
-        snprintf(job.path, sizeof job.path, "%s", parent);
-        GitSub sub;
-        ST_CHECK(git_sub_probe(&job, 0, NULL, 0, time(NULL), &sub) && sub.mounted);
         unlink(alias);
+        unlink(net_alias);
     }
     unsetenv("FE_MOUNTS");
     remote_mounts_load();
