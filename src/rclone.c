@@ -303,7 +303,11 @@ static void cloud_connect_impl(int i, int how) {
         memset(&c->open_icon_source, 0, sizeof c->open_icon_source);
         return;
     }
-    if (!g_units_systemd) { toast("Cloud folders need systemd user services (systemctl --user isn't available)"); return; }
+    if (!g_units_systemd) {
+        memset(&c->open_icon_source, 0, sizeof c->open_icon_source);
+        toast("Cloud folders need systemd user services (systemctl --user isn't available)");
+        return;
+    }
     c->open_after = how;
     if (cloud_busy(c)) return;
     c->state = CS_STARTING;
@@ -330,6 +334,7 @@ static void cloud_disconnect(int i) {
     Cloud *c = &g_cloud[i];
     if (c->mount[0]) panes_leave(c->mount); // a mount in use can't go away
     c->open_after = 0;
+    memset(&c->open_icon_source, 0, sizeof c->open_icon_source);
     c->notify_until = 0;
     c->err[0] = 0;
     if (c->mount[0] && !c->ours) cloud_submit(cloud_op_new(COP_FUSE_UNMOUNT, c));
@@ -640,6 +645,7 @@ static void cloud_status_done(void *arg) {
         if ((st == CS_RETRY || st == CS_FAILED) && c->err[0] && !c->notified && now < c->notify_until) {
             c->notified = true; // the connect the user asked for failed: say why, once
             c->open_after = 0;
+            memset(&c->open_icon_source, 0, sizeof c->open_icon_source);
             if (strstr(c->err, "reconnect the account")) {
                 static char rn[96];
                 snprintf(rn, sizeof rn, "%s", c->name);

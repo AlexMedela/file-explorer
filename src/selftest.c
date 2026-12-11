@@ -2394,6 +2394,17 @@ static int run_selftest_m7(void) {
             int saved_places = A.nplaces, saved_clouds = g_ncloud, saved_nets = A.nnets;
             A.nplaces = g_ncloud = A.nnets = 1;
             g_cloud[0] = (Cloud){.name = "drive", .type = "drive", .listed = true, .mount = "/tmp/fe-m7-cloud"};
+            { // a failed cloud open must not leave a stale click-origin source behind
+                Cloud connected = g_cloud[0];
+                bool saved_units_systemd = g_units_systemd;
+                g_cloud[0].mount[0] = 0;
+                g_units_systemd = false;
+                Place disconnected = {.kind = PK_CLOUD, .item = 0, .server = -1};
+                cloud_connect_from_place(0, 2, &disconnected);
+                ST_CHECK(!g_cloud[0].open_icon_source.place_icon_valid);
+                g_cloud[0] = connected;
+                g_units_systemd = saved_units_systemd;
+            }
             A.places[0] = (Place){.kind = PK_CLOUD, .item = 0, .server = -1, .path = "/tmp/fe-m7-cloud", .h = 36};
             Pane tab = {0};
             snprintf(tab.path, sizeof tab.path, "%s", "/tmp/fe-m7-cloud");
