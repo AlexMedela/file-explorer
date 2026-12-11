@@ -2402,6 +2402,16 @@ static int run_selftest_m7(void) {
                 Place disconnected = {.kind = PK_CLOUD, .item = 0, .server = -1};
                 cloud_connect_from_place(0, 2, &disconnected);
                 ST_CHECK(!g_cloud[0].open_icon_source.place_icon_valid);
+                for (int rc = -1; rc <= 1; rc += 2) {
+                    cloud_capture_place_icon(0, &disconnected);
+                    CloudOp *failed = xcalloc(1, sizeof *failed);
+                    failed->op = COP_MOUNT;
+                    failed->rc = rc;
+                    snprintf(failed->name, sizeof failed->name, "%s", g_cloud[0].name);
+                    atomic_fetch_add(&g_cloud_job, 1);
+                    cloud_op_done(failed);
+                    ST_CHECK(!g_cloud[0].open_icon_source.place_icon_valid);
+                }
                 g_cloud[0] = connected;
                 g_units_systemd = saved_units_systemd;
             }

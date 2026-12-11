@@ -251,12 +251,20 @@ static void cloud_op_done(void *arg) {
     if (o->rc == -1 && o->op != COP_FUSE_UNMOUNT) {
         if (g_units_systemd) toast("Cloud folders need systemd user services (systemctl --user isn't available)");
         g_units_systemd = false;
-        if (c) { c->state = CS_OFF; c->open_after = 0; }
+        if (c) {
+            c->state = CS_OFF;
+            c->open_after = 0;
+            memset(&c->open_icon_source, 0, sizeof c->open_icon_source);
+        }
     } else if (o->rc != 0) {
         char *nl = strchr(o->out, '\n');
         if (nl) *nl = 0;
         toast("%s: %s", o->name, o->out[0] ? o->out : "couldn't do that");
-        if (c && o->op == COP_MOUNT) { c->state = CS_OFF; c->open_after = 0; }
+        if (c && o->op == COP_MOUNT) {
+            c->state = CS_OFF;
+            c->open_after = 0;
+            memset(&c->open_icon_source, 0, sizeof c->open_icon_source);
+        }
     }
     if (c && o->op == COP_MOUNT && o->rc == 0) c->unit = true;
     free(o);
