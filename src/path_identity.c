@@ -24,10 +24,15 @@ static bool path_identity_same(const char *a, const char *b) {
 }
 
 static void path_identity_remove(const char *path) {
+    size_t path_len = path_identity_len(path);
     pthread_mutex_lock(&g_path_identity.mtx);
     for (size_t i = 0; i < g_path_identity.count;) {
         PathIdentity *p = &g_path_identity.v[i];
-        if (strcmp(p->path, path)) { i++; continue; }
+        size_t cached_len = path_identity_len(p->path);
+        bool same = cached_len == path_len && !strncmp(p->path, path, path_len);
+        bool descendant = cached_len > path_len && !strncmp(p->path, path, path_len)
+                       && (path_len == 1 ? p->path[0] == '/' : p->path[path_len] == '/');
+        if (!same && !descendant) { i++; continue; }
         free(p->path);
         free(p->real);
         g_path_identity.count--;
@@ -116,6 +121,7 @@ static bool path_identity_resolve(const char *path, char *out, size_t cap) {
         path_identity_remove(path);
         return true;
     }
+    path_identity_remove(path); // a refreshed identity invalidates any cached descendants below it
     path_identity_store(path, real);
     return true;
 }

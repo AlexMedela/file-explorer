@@ -12161,6 +12161,28 @@ static int run_selftest_borg(void) {
         ST_CHECK(rmdir(alias) == 0 && symlink(target, alias) == 0);
         ST_CHECK(path_identity_resolve(alias, missing_real, sizeof missing_real));
 
+        { // resolving a retargeted ancestor invalidates previously cached child identities
+            char stale_alias[PATH_MAX], stale_child[PATH_MAX], old_target[PATH_MAX], new_target[PATH_MAX];
+            char old_child[PATH_MAX], new_child[PATH_MAX], resolved[PATH_MAX];
+            snprintf(stale_alias, sizeof stale_alias, "%s/retarget-link", BORG_BASE);
+            snprintf(stale_child, sizeof stale_child, "%s/retarget-link/child", BORG_BASE);
+            snprintf(old_target, sizeof old_target, "%s/retarget-old", BORG_BASE);
+            snprintf(new_target, sizeof new_target, "%s/retarget-new", BORG_BASE);
+            snprintf(old_child, sizeof old_child, "%s/child", old_target);
+            snprintf(new_child, sizeof new_child, "%s/child", new_target);
+            mkdir_p(old_child, 0755);
+            mkdir_p(new_child, 0755);
+            unlink(stale_alias);
+            ST_CHECK(symlink(old_target, stale_alias) == 0);
+            ST_CHECK(path_identity_resolve(stale_child, resolved, sizeof resolved));
+            ST_CHECK(!strcmp(resolved, old_child));
+            ST_CHECK(unlink(stale_alias) == 0 && symlink(new_target, stale_alias) == 0);
+            ST_CHECK(path_identity_resolve(stale_alias, resolved, sizeof resolved));
+            ST_CHECK(path_identity_expand(stale_child, resolved, sizeof resolved));
+            ST_CHECK(!strcmp(resolved, new_child));
+            unlink(stale_alias);
+        }
+
         // Ordinary paths must not evict useful alias identities from the bounded cache.
         for (int i = 0; i < 1100; i++) {
             char ordinary[PATH_MAX], resolved[PATH_MAX];
