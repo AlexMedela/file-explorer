@@ -12092,6 +12092,108 @@ static int run_selftest_borg(void) {
     ST_CHECK(borgfs_mount_at(BORG_BASE "/borgfs2-mount"));
     ST_CHECK(!borgfs_mount_at(BORG_BASE "/home/repo1") && !borgfs_mount_at(BORG_BASE "/nothing"));
     ST_CHECK(!borgfs_mount_at(BORG_BASE "/sshfs-borg-host")); // a server named borg...: just a server
+    { // A BorgFS mount is recognized through a symlink whose location is unrelated to its target path.
+        char target[PATH_MAX], alias[PATH_MAX], alias_mf[PATH_MAX], parent[PATH_MAX];
+        char net_target[PATH_MAX], net_alias[PATH_MAX];
+        char target_real[PATH_MAX], alias_real[PATH_MAX];
+        snprintf(target, sizeof target, "%s/folder/1/2", BORG_BASE);
+        snprintf(alias, sizeof alias, "%s/2", BORG_BASE);
+        char inside[PATH_MAX];
+        snprintf(inside, sizeof inside, "%s/inside", alias);
+        snprintf(net_target, sizeof net_target, "%s/folder/1/network", BORG_BASE);
+        snprintf(net_alias, sizeof net_alias, "%s/network", BORG_BASE);
+        snprintf(parent, sizeof parent, "%s", BORG_BASE);
+        mkdir_p(target, 0755);
+        char inside_target[PATH_MAX];
+        snprintf(inside_target, sizeof inside_target, "%s/inside", target);
+        mkdir_p(inside_target, 0755);
+        mkdir_p(net_target, 0755);
+        ST_CHECK(symlink(target, alias) == 0);
+        ST_CHECK(symlink(net_target, net_alias) == 0);
+        ST_CHECK(realpath(target, target_real) && realpath(alias, alias_real) && !strcmp(target_real, alias_real));
+        snprintf(alias_mf, sizeof alias_mf, "%s/mounts-alias", BORG_BASE);
+        FILE *af = fopen(alias_mf, "w");
+        ST_CHECK(af != NULL);
+        if (af) {
+            fprintf(af, "borgfs %s fuse ro 0 0\nserver:/export %s nfs rw 0 0\n", target, net_target);
+            fclose(af);
+        }
+        setenv("FE_MOUNTS", alias_mf, 1);
+        remote_mounts_load();
+        char **bfs = NULL;
+        int nbfs = borgfs_mounts_read(&bfs);
+        char *names[] = {"2"};
+        GitSubsJob job = {.git = true, .n = 1, .names = names};
+        snprintf(job.path, sizeof job.path, "%s", parent);
+        GitSub sub;
+        ST_CHECK(git_sub_probe(&job, 0, bfs, nbfs, time(NULL), &sub) && sub.mounted);
+        char *net_names[] = {"network"};
+        GitSubsJob net_job = {.git = true, .n = 1, .names = net_names};
+        snprintf(net_job.path, sizeof net_job.path, "%s", parent);
+        ST_CHECK(!git_sub_probe(&net_job, 0, bfs, nbfs, time(NULL), &sub));
+        ST_CHECK(borgfs_mount_at(target));
+        ST_CHECK(borgfs_mount_at(alias)); // the visible alias must identify the same mount
+        ST_CHECK(!borgfs_mount_at(BORG_BASE "/not-mounted"));
+        ST_CHECK(path_is_remote(net_alias) && remote_mount_protocol(net_alias) == SHARE_PROTOCOL_NFS);
+        ST_CHECK(folder_is_share(net_alias));
+        LocalShares configured = {0};
+        share_add(&configured, net_target, LOCAL_SHARE_NFS);
+        ST_CHECK(local_share_kind(&configured, net_alias) == LOCAL_SHARE_NFS);
+
+        ST_CHECK(borgfs_in(bfs, nbfs, target, true));
+        ST_CHECK(borgfs_in(bfs, nbfs, alias, true));
+        ST_CHECK(borgfs_in(bfs, nbfs, inside, false));
+        ST_CHECK(!borgfs_in(bfs, nbfs, BORG_BASE "/2x", false));
+        ST_CHECK(!borgfs_in(bfs, nbfs, BORG_BASE "/not-mounted", true));
+        strv_free(bfs, nbfs);
+        pane_navigate(p, alias, true);
+        st_borg_settle();
+        ST_CHECK(pane_borg_repo_mounted(p));
+        ST_CHECK(unlink(alias) == 0);
+        char missing_real[PATH_MAX];
+        ST_CHECK(!path_identity_resolve(alias, missing_real, sizeof missing_real));
+        ST_CHECK(!borgfs_mount_at(alias));
+        ST_CHECK(symlink(target, alias) == 0);
+        ST_CHECK(path_identity_resolve(alias, missing_real, sizeof missing_real));
+        ST_CHECK(unlink(alias) == 0 && mkdir(alias, 0755) == 0);
+        ST_CHECK(path_identity_resolve(alias, missing_real, sizeof missing_real));
+        ST_CHECK(!borgfs_mount_at(alias));
+        ST_CHECK(rmdir(alias) == 0 && symlink(target, alias) == 0);
+        ST_CHECK(path_identity_resolve(alias, missing_real, sizeof missing_real));
+
+        { // resolving a retargeted ancestor invalidates previously cached child identities
+            char stale_alias[PATH_MAX], stale_child[PATH_MAX], old_target[PATH_MAX], new_target[PATH_MAX];
+            char old_child[PATH_MAX], new_child[PATH_MAX], resolved[PATH_MAX];
+            snprintf(stale_alias, sizeof stale_alias, "%s/retarget-link", BORG_BASE);
+            snprintf(stale_child, sizeof stale_child, "%s/retarget-link/child", BORG_BASE);
+            snprintf(old_target, sizeof old_target, "%s/retarget-old", BORG_BASE);
+            snprintf(new_target, sizeof new_target, "%s/retarget-new", BORG_BASE);
+            snprintf(old_child, sizeof old_child, "%s/child", old_target);
+            snprintf(new_child, sizeof new_child, "%s/child", new_target);
+            mkdir_p(old_child, 0755);
+            mkdir_p(new_child, 0755);
+            unlink(stale_alias);
+            ST_CHECK(symlink(old_target, stale_alias) == 0);
+            ST_CHECK(path_identity_resolve(stale_child, resolved, sizeof resolved));
+            ST_CHECK(!strcmp(resolved, old_child));
+            ST_CHECK(unlink(stale_alias) == 0 && symlink(new_target, stale_alias) == 0);
+            ST_CHECK(path_identity_resolve(stale_alias, resolved, sizeof resolved));
+            ST_CHECK(path_identity_expand(stale_child, resolved, sizeof resolved));
+            ST_CHECK(!strcmp(resolved, new_child));
+            unlink(stale_alias);
+        }
+
+        // Ordinary paths must not evict useful alias identities from the bounded cache.
+        for (int i = 0; i < 1100; i++) {
+            char ordinary[PATH_MAX], resolved[PATH_MAX];
+            snprintf(ordinary, sizeof ordinary, "%s/cache-%04d", BORG_BASE, i);
+            mkdir_p(ordinary, 0755);
+            path_identity_resolve(ordinary, resolved, sizeof resolved);
+        }
+        ST_CHECK(borgfs_mount_at(alias));
+        unlink(alias);
+        unlink(net_alias);
+    }
     unsetenv("FE_MOUNTS");
     remote_mounts_load();
 
