@@ -2405,6 +2405,25 @@ static int run_selftest_m7(void) {
             int tab_id = g_icon_shown.id;
             ST_CHECK(tab_id == sidebar_id);
 
+            { // a disconnected cloud's clicked row survives a duplicate path during async connect
+                Place disconnected = {.kind = PK_CLOUD, .item = 0, .server = -1};
+                Place duplicate_pin = {.kind = PK_PINNED, .path = "/tmp/fe-m7-cloud"};
+                Pane connected = {0};
+                cloud_capture_place_icon(0, &disconnected);
+                ST_CHECK(g_cloud[0].open_icon_source.place_icon_valid);
+                pane_copy_place_icon(&connected, &g_cloud[0].open_icon_source, g_cloud[0].mount);
+                snprintf(connected.path, sizeof connected.path, "%s", g_cloud[0].mount);
+                A.places[0] = duplicate_pin; // path-only fallback would choose the pinned-folder icon
+                icon_shown_reset();
+                draw_tab_icon(16, 16, 16, &connected);
+                int cloud_tab_id = g_icon_shown.id;
+                icon_shown_reset();
+                draw_cloud_place_icon(16, 16, 16, cloud_icon(&g_cloud[0]), 1.f, false);
+                ST_CHECK(cloud_tab_id == g_icon_shown.id);
+                A.places[0] = (Place){.kind = PK_CLOUD, .item = 0, .server = -1, .path = "/tmp/fe-m7-cloud", .h = 36};
+                memset(&g_cloud[0].open_icon_source, 0, sizeof g_cloud[0].open_icon_source);
+            }
+
             A.nets[0] = (NetMount){"/tmp/fe-m7-network", "nas:", false, false};
             A.places[0] = (Place){.kind = PK_NETWORK, .server = -1, .path = "/tmp/fe-m7-network", .h = 36};
             snprintf(tab.path, sizeof tab.path, "%s", "/tmp/fe-m7-network");

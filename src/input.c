@@ -803,7 +803,9 @@ static void on_mouse_down(SDL_MouseButtonEvent *b) {
         if (pl->kind == PK_CLOUD && pl->item < g_ncloud) { // not connected: connect, then open; connected: a folder row
             if (b->button == SDL_BUTTON_LEFT && pl->removable && pl->eject.w > 0 && in_rect(pl->eject, x, y)) { cloud_disconnect(pl->item); return; }
             if (!pl->path[0]) {
-                if (b->button == SDL_BUTTON_LEFT || b->button == SDL_BUTTON_MIDDLE) cloud_connect(pl->item, b->button == SDL_BUTTON_MIDDLE ? 2 : 1);
+                if (b->button == SDL_BUTTON_LEFT || b->button == SDL_BUTTON_MIDDLE) {
+                    cloud_connect_from_place(pl->item, b->button == SDL_BUTTON_MIDDLE ? 2 : 1, pl);
+                }
                 return;
             }
         }

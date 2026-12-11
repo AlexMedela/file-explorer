@@ -420,7 +420,10 @@ typedef struct { // one sidebar row
 } Place;
 
 static void pane_set_place_icon(Pane *pane, const Place *place);
+static void pane_copy_place_icon(Pane *dst, const Pane *src, const char *path);
 static Tab *tab_new_from_place(const Place *place, const char *path, int at, bool activate);
+static Tab *tab_new_with_icon_source(const char *path, int at, bool activate, const Pane *source);
+static void open_folder_with_icon_source(const char *path, const Pane *source);
 static Tab *tab_new_pending_place(const char *path, int at, bool activate);
 
 enum { DRAG_NONE, DRAG_SCROLL, DRAG_BAND_PENDING, DRAG_BAND, DRAG_SPLIT, DRAG_ITEMS_PENDING, DRAG_ITEMS, DRAG_PREVIEW, DRAG_SIDEBAR,
@@ -4612,6 +4615,32 @@ static Tab *tab_new_from_place(const Place *place, const char *path, int at, boo
     return tab;
 }
 
+static void pane_copy_place_icon(Pane *dst, const Pane *src, const char *path) {
+    if (!dst || !src || !src->place_icon_valid) return;
+    dst->place_icon_valid = true;
+    dst->place_icon_kind = src->place_icon_kind;
+    dst->place_icon_extra = src->place_icon_extra;
+    dst->place_icon_dim = src->place_icon_dim;
+    snprintf(dst->place_icon_name, sizeof dst->place_icon_name, "%s", src->place_icon_name);
+    snprintf(dst->place_icon_path, sizeof dst->place_icon_path, "%s", path && path[0] ? path : dst->path);
+}
+
+static Tab *tab_new_with_icon_source(const char *path, int at, bool activate, const Pane *source) {
+    Tab *tab = tab_new(path, at, activate);
+    if (tab) pane_copy_place_icon(&tab->pane[0], source, tab->pane[0].path);
+    return tab;
+}
+
+static void open_folder_with_icon_source(const char *path, const Pane *source) {
+    if (A.ap && A.ap->cur && A.ap->cur->term) {
+        tab_new_with_icon_source(path, A.cur + 1, true, source);
+        return;
+    }
+    Pane *pane = active_pane();
+    pane_navigate(pane, path, true);
+    pane_copy_place_icon(pane, source, pane->path);
+}
+
 static Tab *tab_new_pending_place(const char *path, int at, bool activate) {
     Tab *tab = tab_new(path, at, activate);
     if (tab && A.dev_place_icon.place_icon_valid) {
@@ -6840,7 +6869,10 @@ static void do_action(Pane *p, int act) {
         int ci = A.menu_place >= 0 && A.menu_place < A.nplaces && A.places[A.menu_place].kind == PK_CLOUD ? A.places[A.menu_place].item : -1;
         if (ci < 0 || ci >= g_ncloud) break;
         Cloud *c = &g_cloud[ci];
-        if (act == ACT_CLOUD_CONNECT || act == ACT_CLOUD_CONNECT_TAB) cloud_connect(ci, act == ACT_CLOUD_CONNECT_TAB ? 2 : 1);
+        if (act == ACT_CLOUD_CONNECT || act == ACT_CLOUD_CONNECT_TAB) {
+            const Place *place = A.menu_place >= 0 && A.menu_place < A.nplaces ? &A.places[A.menu_place] : NULL;
+            cloud_connect_from_place(ci, act == ACT_CLOUD_CONNECT_TAB ? 2 : 1, place);
+        }
         else if (act == ACT_CLOUD_DISCONNECT) cloud_disconnect(ci);
         else if (act == ACT_CLOUD_LOGIN) cloud_set_login(ci, !c->login);
         else if (act == ACT_CLOUD_RECONNECT) cloud_reconnect_terminal(c->name);
