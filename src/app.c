@@ -14967,6 +14967,10 @@ int main(int argc, char **argv) {
     // SDL asks X11 compositors (picom, KWin, xfwm4) to stop compositing its windows, which suits full-screen games:
     // for a desktop app it makes the screen blink whenever the compositor switches between the two.
     SDL_SetHint(SDL_HINT_VIDEO_X11_NET_WM_BYPASS_COMPOSITOR, "0");
+    // On a compositor without fifo-v1 SDL picks XWayland, for GPU-bound games' frame pacing. Not one of those: Wayland
+    // first, for the display's own scale and drags out to Wayland apps (some compositors' XWayland bridge drops them).
+    // SDL_VIDEODRIVER overrides (x11 for the old way).
+    if (!headless && !getenv("SDL_VIDEODRIVER")) SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "wayland,x11");
     fc_warm_start(); // (fonts: fontconfig loads while SDL makes the window)
     if (!SDL_Init(SDL_INIT_VIDEO)) { fprintf(stderr, "SDL_Init: %s\n", SDL_GetError()); return 1; }
     g_wake_event = SDL_RegisterEvents(1);
