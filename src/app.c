@@ -675,6 +675,7 @@ static struct {
     f32 ql_scroll;   // its text, lines scrolled
     const void *ql_placed; // the preview it was scrolled to the matching line for (contents search)
     Rect r_ql;       // its card (a click outside closes it)
+    Rect r_ql_open;  // its Open button (what Enter does)
     Rect r_ql_track, r_ql_thumb; // its text's scrollbar
     int ql_total, ql_vis;        //   lines in the text / on screen
     bool ql_drag;                //   the thumb held
@@ -15100,6 +15101,7 @@ int main(int argc, char **argv) {
     if (A.screenshot && getenv("FE_SHOT_OPTIONS")) options_open_page(OC_UPDATES); // visual checks of the Updates page
     if (A.screenshot && getenv("FE_SHOT_TERMINAL")) open_terminal(active_pane()->path); // visual checks of terminal tabs
     if (A.screenshot && getenv("FE_SHOT_DOCK")) dock_toggle(); // visual checks of the terminal panel
+    if (A.screenshot && getenv("FE_SHOT_QL")) ql_toggle(); // visual checks of Quick Look (the first item)
     if (A.screenshot && getenv("FE_SHOT_CONNECT")) { // visual checks: Edit server (first saved one), "pick" opens the icon picker
         connect_open(A.nservers ? 0 : -1);
         if (!strcmp(getenv("FE_SHOT_CONNECT"), "pick")) g_sheet.cn_pick = true;

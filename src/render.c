@@ -4862,9 +4862,16 @@ static void draw_quicklook(void) {
             snprintf(info + strlen(info), sizeof info - strlen(info), "  \xC2\xB7  %d \xC3\x97 %d", pv->src_w, pv->src_h);
     }
     f32 cy = r.y + hh * 0.5f, kx = r.x + r.w - pad, cap = roundf(S(22));
+    if (e) { // Open (what Enter does: the default app, or into a folder), rightmost
+        Font *fb = &A.font;
+        f32 bw = roundf(text_width(fb, "Open", 4) + S(28)), bh = roundf(S(28));
+        A.r_ql_open = (Rect){kx - bw, roundf(cy - bh * 0.5f), bw, bh};
+        sheet_button(A.r_ql_open, "Open", true, true);
+        kx -= bw + S(18);
+    } else A.r_ql_open = (Rect){0};
     f32 w_close = text_width(fs, "Close", 5) + S(6) + text_width(fs, "Space", 5) + S(16);   // [Space] Close
     f32 w_next = S(18) + text_width(fs, "Next", 4) + S(6) + cap * 2 + S(4);                // [<][>] Next
-    f32 room = r.w - pad * 2 - roundf(S(180)); // (the name keeps at least this much)
+    f32 room = kx - r.x - pad - roundf(S(180)); // (the name keeps at least this much)
     if (room >= w_close) {
         kx = ql_label(kx, cy, "Close");
         kx = ql_keycap(kx - S(6), cy, "Space", -1);
