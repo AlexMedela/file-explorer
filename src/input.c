@@ -77,7 +77,8 @@ static bool queue_mouse(f32 x, f32 y) {
 }
 
 // Quick Look has the keyboard: Esc closes it (Space too, as text: on_text), Left / Up and Right / Down show the
-// previous / next item, Page Up / Down scroll a text, Enter closes it and opens the file. Other keys do nothing.
+// previous / next item, Page Up / Down scroll a text, Enter (or its Open button) closes it and opens the file. Other
+// keys do nothing.
 static bool ql_key(SDL_KeyboardEvent *k) {
     Pane *p = active_pane();
     i64 step = 0;
@@ -658,6 +659,7 @@ static void on_mouse_down(SDL_MouseButtonEvent *b) {
     if (sheet_open()) { sheet_mouse(b); return; }
     if (A.ql_on) { // a click beside Quick Look closes it; its text's scrollbar: drag the thumb, click beside it to page
         if (!in_rect(A.r_ql, x, y)) ql_toggle();
+        else if (b->button == SDL_BUTTON_LEFT && in_rect(A.r_ql_open, x, y)) { Pane *p = active_pane(); ql_toggle(); open_entry(p, pane_cur(p), false); }
         else if (b->button == SDL_BUTTON_LEFT && in_rect(A.r_ql_thumb, x, y)) { A.ql_drag = true; A.ql_drag_off = y - A.r_ql_thumb.y; }
         else if (b->button == SDL_BUTTON_LEFT && in_rect(A.r_ql_track, x, y)) A.ql_scroll += (y < A.r_ql_thumb.y ? -1.f : 1.f) * (f32)MAX(1, A.ql_vis - 2);
         return;
