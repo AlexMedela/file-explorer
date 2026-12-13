@@ -2,6 +2,7 @@
 #include "../src/base.h"
 #include <ctype.h>
 #include <assert.h>
+#include "../src/path_identity.c"
 #include "../src/local_shares.c"
 static LocalShares shares;
 static void fixture(const char *file, const char *text) {
