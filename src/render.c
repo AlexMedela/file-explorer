@@ -565,6 +565,10 @@ static void draw_place_icon_source(f32 x, f32 y, f32 s, int kind, const char *pa
     else draw_dir_icon(x, y, s, path_basename(path), false);
 }
 
+static void draw_place_icon(f32 x, f32 y, f32 s, const PlaceIcon *pi, const char *path, bool dim) {
+    draw_place_icon_source(x, y, s, pi->kind, path, pi->name, pi->extra, pi->dim || dim);
+}
+
 // Disk usage, as a tab's icon: a solid pie in the map's category colours, every slice round the same centre with
 // gaps of one width (each slice's edges moved in parallel), so it reads as a chart even at 15 px.
 static void draw_du_icon(f32 x, f32 y, f32 s) {
@@ -612,18 +616,15 @@ static void draw_tab_icon(f32 x, f32 y, f32 s, const Pane *p) {
     if (pane_du_on(p)) { draw_du_icon(x, y, s); return; }
     if (pane_snap_on(p)) { draw_ui_icon(UI_ROTATE_CCW_CLOCK, x, y, s, C(COL_ACCENT)); return; }
     const char *path = p->path;
-    if (p->place_icon_valid && !strcmp(path, p->place_icon_path)) {
-        draw_place_icon_source(x, y, s, p->place_icon_kind, p->place_icon_path, p->place_icon_name,
-                               p->place_icon_extra, p->place_icon_dim);
+    if (p->place_icon.valid && p->place_icon.at == place_icon_key(path)) {
+        draw_place_icon(x, y, s, &p->place_icon, path, false);
         return;
     }
     for (int i = 0; i < A.nplaces; i++) {
         Place *place = &A.places[i];
         if (!place->path[0] || strcmp(path, place->path)) continue;
-        Pane source = {0};
-        pane_set_place_icon(&source, place);
-        draw_place_icon_source(x, y, s, source.place_icon_kind, source.place_icon_path,
-                               source.place_icon_name, source.place_icon_extra, source.place_icon_dim);
+        PlaceIcon pi = place_icon_of(place);
+        draw_place_icon(x, y, s, &pi, place->path, false);
         return;
     }
     for (int i = 0; i < g_ncloud; i++)
@@ -1549,10 +1550,8 @@ static void draw_sidebar(void) {
         if (pl->kind == PK_HOME || pl->kind == PK_DRIVE || pl->kind == PK_UNMOUNTED
             || pl->kind == PK_PHONE || pl->kind == PK_NETWORK || pl->kind == PK_NETSAVED || pl->kind == PK_BORG
             || pl->kind == PK_TRASH) {
-            Pane source = {0};
-            pane_set_place_icon(&source, pl);
-            draw_place_icon_source(ix, iy, is, source.place_icon_kind, source.place_icon_path,
-                                   source.place_icon_name, source.place_icon_extra, source.place_icon_dim || phone_off);
+            PlaceIcon pi = place_icon_of(pl);
+            draw_place_icon(ix, iy, is, &pi, pl->path, phone_off);
         } else if (cl) { // the service's icon (not connected: faded) + a status dot while connecting / failing
             f32 alpha = cloud_off && cl->state != CS_FAILED && cl->state != CS_RETRY ? 0.5f : 1.f;
             draw_cloud_place_icon(ix, iy, is, cl, alpha);

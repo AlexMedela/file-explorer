@@ -554,7 +554,9 @@ static bool git_sub_probe(GitSubsJob *j, int i, char **bfs, int nbfs, time_t now
     char dir[PATH_MAX], probe[PATH_MAX + 8], gitdir[PATH_MAX];
     path_join(dir, sizeof dir, j->path, j->names[i]);
     char real_dir[PATH_MAX];
-    path_identity_resolve(dir, real_dir, sizeof real_dir);
+    struct stat lst; // only a symlinked folder needs resolving (one below an alias goes through its parent's, cached)
+    if (!lstat(dir, &lst) && S_ISLNK(lst.st_mode)) path_identity_resolve(dir, real_dir, sizeof real_dir);
+    else path_identity_remove(dir); // (no longer a link: drop what it pointed at)
     i64 mt = j->mtimes ? j->mtimes[i] : 0;
     u64 key = mt ? norepo_key(dir, mt) : 0;
     *g = (GitSub){0};

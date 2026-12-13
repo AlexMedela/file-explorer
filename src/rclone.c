@@ -25,7 +25,7 @@ typedef struct {
     u64 asked;            // when the user asked to connect (ns)
     u64 notify_until;     // a connect the user asked for: report a failure until then (ns)
     bool notified;
-    Pane open_icon_source; // sidebar row source for a pending connect-and-open
+    PlaceIcon open_icon;  // the clicked row's icon, for the tab a pending connect-and-open shows it in
 } Cloud;
 
 static Cloud g_cloud[MAX_CLOUDS];
@@ -272,7 +272,7 @@ static void cloud_op_done(void *arg) {
         if (c) {
             c->state = CS_OFF;
             c->open_after = 0;
-            memset(&c->open_icon_source, 0, sizeof c->open_icon_source);
+            c->open_icon = (PlaceIcon){0};
         }
     } else if (o->rc != 0) {
         char *nl = strchr(o->out, '\n');
@@ -281,7 +281,7 @@ static void cloud_op_done(void *arg) {
         if (c && o->op == COP_MOUNT) {
             c->state = CS_OFF;
             c->open_after = 0;
-            memset(&c->open_icon_source, 0, sizeof c->open_icon_source);
+            c->open_icon = (PlaceIcon){0};
         }
     }
     if (c && o->op == COP_MOUNT && o->rc == 0) c->unit = true;
@@ -316,21 +316,20 @@ static void init_places(void);
 // Connect (mount) and, once it's there, open it: how = 1 where the user is, 2 in a new tab, 0 not at all.
 static void cloud_capture_place_icon(int i, const Place *place) {
     if (i < 0 || i >= g_ncloud || !place) return;
-    memset(&g_cloud[i].open_icon_source, 0, sizeof g_cloud[i].open_icon_source);
-    pane_set_place_icon(&g_cloud[i].open_icon_source, place);
+    g_cloud[i].open_icon = place_icon_of(place);
 }
 
 static void cloud_connect_impl(int i, int how) {
     if (i < 0 || i >= g_ncloud) return;
     Cloud *c = &g_cloud[i];
     if (c->mount[0]) {
-        if (how == 2) tab_new_with_icon_source(c->mount, A.cur + 1, true, &c->open_icon_source);
-        else if (how == 1) open_folder_with_icon_source(c->mount, &c->open_icon_source);
-        memset(&c->open_icon_source, 0, sizeof c->open_icon_source);
+        if (how == 2) tab_new_with_icon_source(c->mount, A.cur + 1, true, &c->open_icon);
+        else if (how == 1) open_folder_with_icon_source(c->mount, &c->open_icon);
+        c->open_icon = (PlaceIcon){0};
         return;
     }
     if (!g_units_systemd) {
-        memset(&c->open_icon_source, 0, sizeof c->open_icon_source);
+        c->open_icon = (PlaceIcon){0};
         toast("Cloud folders need systemd user services (systemctl --user isn't available)");
         return;
     }
@@ -346,7 +345,7 @@ static void cloud_connect_impl(int i, int how) {
 }
 
 static void cloud_connect(int i, int how) {
-    if (i >= 0 && i < g_ncloud) memset(&g_cloud[i].open_icon_source, 0, sizeof g_cloud[i].open_icon_source);
+    if (i >= 0 && i < g_ncloud) g_cloud[i].open_icon = (PlaceIcon){0};
     cloud_connect_impl(i, how);
 }
 
@@ -360,7 +359,7 @@ static void cloud_disconnect(int i) {
     Cloud *c = &g_cloud[i];
     if (c->mount[0]) panes_leave(c->mount); // a mount in use can't go away
     c->open_after = 0;
-    memset(&c->open_icon_source, 0, sizeof c->open_icon_source);
+    c->open_icon = (PlaceIcon){0};
     c->notify_until = 0;
     c->err[0] = 0;
     if (c->mount[0] && !c->ours) cloud_submit(cloud_op_new(COP_FUSE_UNMOUNT, c));
@@ -671,7 +670,7 @@ static void cloud_status_done(void *arg) {
         if ((st == CS_RETRY || st == CS_FAILED) && c->err[0] && !c->notified && now < c->notify_until) {
             c->notified = true; // the connect the user asked for failed: say why, once
             c->open_after = 0;
-            memset(&c->open_icon_source, 0, sizeof c->open_icon_source);
+            c->open_icon = (PlaceIcon){0};
             if (strstr(c->err, "reconnect the account")) {
                 static char rn[96];
                 snprintf(rn, sizeof rn, "%s", c->name);
@@ -689,9 +688,9 @@ static void cloud_status_done(void *arg) {
         if (c->state != CS_UP || !c->mount[0] || !c->open_after) continue;
         int how = c->open_after;
         c->open_after = 0;
-        if (how == 2) tab_new_with_icon_source(c->mount, A.cur + 1, true, &c->open_icon_source);
-        else open_folder_with_icon_source(c->mount, &c->open_icon_source);
-        memset(&c->open_icon_source, 0, sizeof c->open_icon_source);
+        if (how == 2) tab_new_with_icon_source(c->mount, A.cur + 1, true, &c->open_icon);
+        else open_folder_with_icon_source(c->mount, &c->open_icon);
+        c->open_icon = (PlaceIcon){0};
     }
     free(s);
     A.redraw = true;
