@@ -13973,10 +13973,19 @@ static void preview_toggle(void) {
     A.redraw = true;
 }
 
+// Quick Look's font viewer (fontview.c, included after render.c)
+static void fontv_close(void);
+static bool fontv_sync(const char *path);
+static void fontv_info(char *out, size_t cap);
+static void fontv_draw(Rect b);
+static bool fontv_wheel(f32 wy);
+static bool fontv_key(SDL_KeyboardEvent *k);
+
 // Quick Look: Space opens it over the window, Space / Esc closes it. The preview is asked for again at the window's
 // size (the panel's is too small to fill it) and once more at the panel's when it closes.
 static void ql_toggle(void) {
     A.ql_on = !A.ql_on;
+    if (!A.ql_on) fontv_close();
     A.ql_scroll = 0;
     A.ql_placed = NULL;
     A.ql_drag = false;
@@ -14051,6 +14060,7 @@ static bool g_caret_anim; // set by text-field drawing when caret blink/slide ne
 #include "input.c"
 
 #include "render.c"
+#include "fontview.c"
 #include "ribbon.c"
 
 // --- start at login (XDG autostart entry) and the tray icon --------------------------------------------------

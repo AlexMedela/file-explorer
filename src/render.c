@@ -4860,7 +4860,9 @@ static void draw_quicklook(void) {
     const char *name = e ? (strrchr(e->name, '/') ? strrchr(e->name, '/') + 1 : e->name) : (p->path[1] ? path_basename(p->path) : "/");
     bool is_dir = e ? (e->flags & ENT_DIR) : true;
     PreviewResult *pv = A.pv && !strcmp(A.pv->path, A.pv_want) ? A.pv : NULL;
-    bool pic = pv && pv->kind == PV_IMAGE && A.pv_tex, text = pv && pv->kind == PV_TEXT && pv->text && A.mono_path;
+    bool font = !is_dir && e && !pane_is_archive(p) && fontv_sync(A.pv_path); // (a font: its letters)
+    if (is_dir || !e) fontv_sync("");
+    bool pic = !font && pv && pv->kind == PV_IMAGE && A.pv_tex, text = !font && pv && pv->kind == PV_TEXT && pv->text && A.mono_path;
     A.r_ql_track = A.r_ql_thumb = (Rect){0};
     draw_rect(0, 0, (f32)A.W, (f32)A.H, CA(0x000000, 0.55f));
 
@@ -4873,7 +4875,7 @@ static void draw_quicklook(void) {
         sc = MIN(MIN((maxw - pad * 2) / tw, (maxh - hh - pad * 2) / th), 1.f);
         cw = CLAMP(roundf(tw * sc) + pad * 2, minw, maxw);
         ch = CLAMP(roundf(th * sc) + hh + pad * 2, minh, maxh);
-    } else if (!text) cw = minw, ch = minh;
+    } else if (!text && !font) cw = minw, ch = minh;
     Rect r = {roundf(((f32)A.W - cw) * 0.5f), roundf(((f32)A.H - ch) * 0.5f), cw, ch};
     A.r_ql = r;
     draw_rrect(r.x, r.y, r.w, r.h, S(12), C(COL_POPUP));
@@ -4887,8 +4889,9 @@ static void draw_quicklook(void) {
             fmt_size(b2, sizeof b2, e->size);
             snprintf(info + strlen(info), sizeof info - strlen(info), "  \xC2\xB7  %s", b2);
         }
-        if (pv && pv->kind == PV_IMAGE && pv->src_w)
+        if (pic && pv->src_w)
             snprintf(info + strlen(info), sizeof info - strlen(info), "  \xC2\xB7  %d \xC3\x97 %d", pv->src_w, pv->src_h);
+        if (font) fontv_info(info + strlen(info), sizeof info - strlen(info));
     }
     f32 cy = r.y + hh * 0.5f, kx = r.x + r.w - pad, cap = roundf(S(22));
     if (e) { // Open (what Enter does: the default app, or into a folder), rightmost
@@ -4917,7 +4920,8 @@ static void draw_quicklook(void) {
     Rect b = {r.x + pad, r.y + hh + pad, r.w - pad * 2, r.h - hh - pad * 2};
     ClipSave cs = draw_clip_push((SDL_Rect){(int)r.x, (int)(r.y + hh + 1), (int)r.w, (int)(r.h - hh - 2)});
 
-    if (pic) {
+    if (font) fontv_draw(b);
+    else if (pic) {
         f32 iw = roundf((f32)pv->w * sc), ih = roundf((f32)pv->h * sc);
         SDL_FRect dst = {roundf(b.x + (b.w - iw) * 0.5f), roundf(b.y + (b.h - ih) * 0.5f), iw, ih};
         draw_flush();
