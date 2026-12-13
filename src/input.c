@@ -82,6 +82,7 @@ static bool queue_mouse(f32 x, f32 y) {
 static bool ql_key(SDL_KeyboardEvent *k) {
     Pane *p = active_pane();
     i64 step = 0;
+    if (mdv_key(k)) return true;
     switch (k->key) {
     case SDLK_ESCAPE: ql_toggle(); return true;
     case SDLK_LEFT: case SDLK_UP: step = -1; break;
@@ -660,6 +661,7 @@ static void on_mouse_down(SDL_MouseButtonEvent *b) {
     if (A.ql_on) { // a click beside Quick Look closes it; its text's scrollbar: drag the thumb, click beside it to page
         if (!in_rect(A.r_ql, x, y)) ql_toggle();
         else if (b->button == SDL_BUTTON_LEFT && in_rect(A.r_ql_open, x, y)) { Pane *p = active_pane(); ql_toggle(); open_entry(p, pane_cur(p), false); }
+        else if (mdv_click(x, y, b->button)) {}
         else if (b->button == SDL_BUTTON_LEFT && in_rect(A.r_ql_thumb, x, y)) { A.ql_drag = true; A.ql_drag_off = y - A.r_ql_thumb.y; }
         else if (b->button == SDL_BUTTON_LEFT && in_rect(A.r_ql_track, x, y)) A.ql_scroll += (y < A.r_ql_thumb.y ? -1.f : 1.f) * (f32)MAX(1, A.ql_vis - 2);
         return;
@@ -1101,6 +1103,7 @@ static void on_mouse_motion(SDL_MouseMotionEvent *m) {
 static void wheel_route(SDL_MouseWheelEvent *w, f32 wy) {
     if (sheet_open()) { sheet_wheel(wy); return; }
     if (ribbon_wheel(w->mouse_x, w->mouse_y, wy)) return; // (a Scroll ribbon slides)
+    if (A.ql_on && mdv_wheel(wy)) return;
     if (A.ql_on) { glide_by_eps(&A.ql_scroll, -wy * 3, (f32)MAX(0, A.ql_total - A.ql_vis), 0.01f); return; } // (its text, in lines)
     if (A.menu.open) { // scroll a tall menu; don't scroll what's underneath
         if (menu_sub_shown() && in_rect(g_menu_sub.r, w->mouse_x, w->mouse_y)) glide_by(&g_menu_sub.scroll, -wy * S(28) * 2, g_menu_sub.content_h - g_menu_sub.r.h);
