@@ -2223,24 +2223,26 @@ static void st_m7_custom_share_fallback(void) {
 }
 
 static void st_m7_builtin_share_fallbacks(void) {
-    int one = share_folder_icon(); // the built-in sets: one shared-folder look for every share, whatever its protocol
-    ST_CHECK(one >= 0);
-    { // shares configured here
+    { // built-in themes name the protocol when their extras are unavailable
         memset(&st_m7_shares, 0, sizeof st_m7_shares);
         LocalShares *saved = g_local_shares;
         share_add(&st_m7_shares, "/tmp/fe-m7-builtin-smb", LOCAL_SHARE_SMB);
         share_add(&st_m7_shares, "/tmp/fe-m7-builtin-nfs", LOCAL_SHARE_NFS);
         share_add(&st_m7_shares, "/tmp/fe-m7-builtin-dav", LOCAL_SHARE_OTHER);
         g_local_shares = &st_m7_shares;
-        static const char *const paths[] = {"/tmp/fe-m7-builtin-smb", "/tmp/fe-m7-builtin-nfs", "/tmp/fe-m7-builtin-dav"};
-        for (size_t i = 0; i < ARRAY_COUNT(paths); i++) {
+        const struct { const char *path; int want; } cases[] = {
+            {"/tmp/fe-m7-builtin-smb", icon_find("folder-server")},
+            {"/tmp/fe-m7-builtin-nfs", icon_find("folder-server")},
+            {"/tmp/fe-m7-builtin-dav", icon_find("folder-public")},
+        };
+        for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
             icon_shown_reset();
-            ST_CHECK(draw_share_folder_icon(16, 16, 16, paths[i], false));
-            ST_CHECK(g_icon_shown.id == one);
+            ST_CHECK(draw_share_folder_icon(16, 16, 16, cases[i].path, false));
+            ST_CHECK(g_icon_shown.id == cases[i].want);
         }
         g_local_shares = saved;
     }
-    { // mounted ones: each protocol is told apart (System icons use it), the built-in sets still draw the one folder
+    { // mounted protocols pick the same built-in folders; an unclassified share stays generic
         char mf[PATH_MAX];
         snprintf(mf, sizeof mf, "/tmp/fe-m7-builtin-mounts");
         FILE *f = fopen(mf, "w");
@@ -2257,21 +2259,37 @@ static void st_m7_builtin_share_fallbacks(void) {
         }
         setenv("FE_MOUNTS", mf, 1);
         remote_mounts_load();
-        const struct { const char *path; int protocol; } cases[] = {
-            {"/mnt/fe-m7-smb", SHARE_PROTOCOL_SMB}, {"/mnt/fe-m7-nfs", SHARE_PROTOCOL_NFS}, {"/mnt/fe-m7-ssh", SHARE_PROTOCOL_SSH},
-            {"/mnt/fe-m7-ftp", SHARE_PROTOCOL_FTP}, {"/mnt/fe-m7-dav", SHARE_PROTOCOL_WEBDAV}, {"/mnt/fe-m7-rclone", SHARE_PROTOCOL_RCLONE},
-            {"/mnt/fe-m7-unknown", SHARE_PROTOCOL_OTHER},
+        const struct { const char *path; int want; } cases[] = {
+            {"/mnt/fe-m7-smb", icon_find("folder-server")},
+            {"/mnt/fe-m7-nfs", icon_find("folder-server")},
+            {"/mnt/fe-m7-ssh", icon_find("folder-server")},
+            {"/mnt/fe-m7-ftp", icon_find("folder-server")},
+            {"/mnt/fe-m7-dav", icon_find("folder-public")},
+            {"/mnt/fe-m7-rclone", icon_find("folder-public")},
+            {"/mnt/fe-m7-unknown", icon_find("folder-shared")},
         };
-        for (size_t i = 0; i < ARRAY_COUNT(cases); i++) {
-            ST_CHECK(remote_mount_protocol(cases[i].path) == cases[i].protocol);
-            ST_CHECK(folder_is_share(cases[i].path)); // (FTP and WebDAV mounts too)
-            ST_CHECK(share_kind_extra(cases[i].path) == -1); // (the protocol's own folder: System icons only)
+        for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
             icon_shown_reset();
             ST_CHECK(draw_share_folder_icon(16, 16, 16, cases[i].path, false));
-            ST_CHECK(g_icon_shown.id == one);
+            ST_CHECK(g_icon_shown.id == cases[i].want);
         }
         unsetenv("FE_MOUNTS");
         remote_mounts_load();
+    }
+    { // Symbols draws folder-server as the ordinary folder: server shares keep the shared folder there
+        opt_choice_set(OPT_ICON_THEME, icon_theme_find("Symbols"));
+        memset(&st_m7_shares, 0, sizeof st_m7_shares);
+        LocalShares *saved = g_local_shares;
+        share_add(&st_m7_shares, "/tmp/fe-m7-symbols-smb", LOCAL_SHARE_SMB);
+        share_add(&st_m7_shares, "/tmp/fe-m7-symbols-dav", LOCAL_SHARE_OTHER);
+        g_local_shares = &st_m7_shares;
+        icon_shown_reset();
+        ST_CHECK(draw_share_folder_icon(16, 16, 16, "/tmp/fe-m7-symbols-smb", false) &&
+                 g_icon_shown.id == icon_find("folder-shared"));
+        icon_shown_reset();
+        ST_CHECK(draw_share_folder_icon(16, 16, 16, "/tmp/fe-m7-symbols-dav", false) &&
+                 g_icon_shown.id == icon_find("folder-public"));
+        g_local_shares = saved;
     }
 }
 
@@ -2319,6 +2337,18 @@ static int run_selftest_m7(void) {
         ST_CHECK(t >= ICON_THEMES && opt_choice_count(OPT_ICON_THEME) == icon_theme_count());
         opt_choice_set(OPT_ICON_THEME, t);
         ST_CHECK(g_icon_theme == t);
+        // underscore is not a dash alias: a custom folder_server.svg must not become folder-server
+        snprintf(path, sizeof path, "%s/TestIcons/folder_server.svg", dir);
+        {
+            FILE *uf = fopen(path, "w");
+            if (uf) { fputs(svg, uf); fclose(uf); }
+        }
+        icon_themes_reload();
+        t = icon_theme_find("TestIcons");
+        opt_choice_set(OPT_ICON_THEME, t);
+        int fs = icon_find("folder-server");
+        const char *fs_src = fs >= 0 ? icon_src(fs) : NULL;
+        ST_CHECK(!fs_src || !strstr(fs_src, "#ff00ff"));
         {
             LocalShares shares = {0};
             LocalShares *saved_shares = g_local_shares;
@@ -2347,7 +2377,7 @@ static int run_selftest_m7(void) {
         ST_CHECK(icon_has_art(extra_icon(EXTRA_FOLDER_REMOTE_SSH)) && icon_has_art(extra_icon(EXTRA_FOLDER_REMOTE_FTP)));
         st_m7_custom_share_fallback();
         ST_CHECK(icon_has_art(extra_icon(EXTRA_FOLDER_CLOUD)) && icon_has_art(extra_icon(EXTRA_NETWORK_SERVER)));
-        { // a custom theme's cloud / server folders: in the sidebar; tabs keep the service's own icon
+        { // sidebar and tabs must select the same cloud/network themed icon
             Place saved_place = A.places[0];
             Cloud saved_cloud = g_cloud[0];
             NetMount saved_net = A.nets[0];
@@ -2358,25 +2388,17 @@ static int run_selftest_m7(void) {
             Pane tab = {0};
             snprintf(tab.path, sizeof tab.path, "%s", "/tmp/fe-m7-cloud");
             draw_sidebar();
-            ST_CHECK(g_icon_shown.id == extra_icon(EXTRA_FOLDER_CLOUD)); // the sidebar: the theme's cloud folder
-            icon_shown_reset();
+            int sidebar_cloud = g_icon_shown.id;
             draw_tab_icon(16, 16, 16, &tab);
-            int tab_id = g_icon_shown.id;
-            icon_shown_reset();
-            draw_net_icon(16, 16, 16, cloud_icon(&g_cloud[0]), 1.f); // (the service's own icon)
-            ST_CHECK(tab_id == g_icon_shown.id);
+            ST_CHECK(sidebar_cloud == g_icon_shown.id);
 
             A.nets[0] = (NetMount){"/tmp/fe-m7-network", "nas:", false, false};
             A.places[0] = (Place){.kind = PK_NETWORK, .server = -1, .path = "/tmp/fe-m7-network", .h = 36};
             snprintf(tab.path, sizeof tab.path, "%s", "/tmp/fe-m7-network");
             draw_sidebar();
-            ST_CHECK(g_icon_shown.id == extra_icon(EXTRA_NETWORK_SERVER));
-            icon_shown_reset();
+            int sidebar_network = g_icon_shown.id;
             draw_tab_icon(16, 16, 16, &tab);
-            tab_id = g_icon_shown.id;
-            icon_shown_reset();
-            draw_net_icon(16, 16, 16, "", 1.f); // (the server's own icon)
-            ST_CHECK(tab_id == g_icon_shown.id);
+            ST_CHECK(sidebar_network == g_icon_shown.id);
 
             snprintf(path, sizeof path, "%s/TestIcons/folder-cloud.svg", dir);
             unlink(path);
@@ -2387,21 +2409,17 @@ static int run_selftest_m7(void) {
             opt_choice_set(OPT_ICON_THEME, t);
             A.places[0] = (Place){.kind = PK_CLOUD, .item = 0, .server = -1, .path = "/tmp/fe-m7-cloud", .h = 36};
             snprintf(tab.path, sizeof tab.path, "%s", "/tmp/fe-m7-cloud");
-            icon_shown_reset(); // (no themed cloud / server folder left: the service's and server's own icons)
+            draw_sidebar();
+            sidebar_cloud = g_icon_shown.id;
             draw_tab_icon(16, 16, 16, &tab);
-            tab_id = g_icon_shown.id;
-            icon_shown_reset();
-            draw_net_icon(16, 16, 16, cloud_icon(&g_cloud[0]), 1.f); // (the service's own icon)
-            ST_CHECK(tab_id == g_icon_shown.id);
+            ST_CHECK(sidebar_cloud == g_icon_shown.id);
 
             A.places[0] = (Place){.kind = PK_NETWORK, .server = -1, .path = "/tmp/fe-m7-network", .h = 36};
             snprintf(tab.path, sizeof tab.path, "%s", "/tmp/fe-m7-network");
-            icon_shown_reset();
+            draw_sidebar();
+            sidebar_network = g_icon_shown.id;
             draw_tab_icon(16, 16, 16, &tab);
-            tab_id = g_icon_shown.id;
-            icon_shown_reset();
-            draw_net_icon(16, 16, 16, "", 1.f); // (the server's own icon)
-            ST_CHECK(tab_id == g_icon_shown.id);
+            ST_CHECK(sidebar_network == g_icon_shown.id);
             A.places[0] = saved_place;
             g_cloud[0] = saved_cloud;
             A.nplaces = saved_places;
@@ -2661,10 +2679,18 @@ static int run_selftest_m7(void) {
         snprintf(path, sizeof path, "%s/data/icons/FEBad/16/folder.svg", base);
         ST_CHECK(!sysi_raster(path, 16, 0xFFFFFF));
         // through the UI
-        { // a built-in file icon theme: a cloud's tab keeps the service's own icon (no shared-folder stand-in)
+        { // a built-in file icon theme never borrows the desktop theme's extra place icons
             int material = icon_theme_find("Material");
             opt_choice_set(OPT_ICON_THEME, material);
+            DesktopLook *dm = xcalloc(1, sizeof *dm);
+            *dm = (DesktopLook){.icons = "FETheme"};
+            dlook_apply(dm);
+            sysi_reset();
             ST_CHECK(!icon_system_selected() && g_icon_theme == material);
+            int cloud = extra_icon(EXTRA_FOLDER_CLOUD);
+            icon_glyph(cloud, 16); // the desktop theme's cloud folder is loaded...
+            ST_CHECK(st_wait_cond(c_sysi_settled, 5000));
+            ST_CHECK(icon_glyph(cloud, 16)); // ...but a built-in theme must not borrow it
             Cloud saved_cloud = g_cloud[0];
             int saved_clouds = g_ncloud;
             g_cloud[0] = (Cloud){.name = "teams", .type = "drive", .listed = true, .mount = "/tmp/fe-m7-cloud-builtin"};
@@ -2673,10 +2699,7 @@ static int run_selftest_m7(void) {
             snprintf(tab.path, sizeof tab.path, "%s", g_cloud[0].mount);
             icon_shown_reset();
             draw_tab_icon(16, 16, 16, &tab);
-            int tab_id = g_icon_shown.id;
-            icon_shown_reset();
-            draw_net_icon(16, 16, 16, cloud_icon(&g_cloud[0]), 1.f); // (the service's own icon)
-            ST_CHECK(tab_id == g_icon_shown.id);
+            ST_CHECK(g_icon_shown.id == icon_find("folder-public")); // (the desktop's cloud folder is not borrowed)
             g_cloud[0] = saved_cloud;
             g_ncloud = saved_clouds;
         }
@@ -6639,11 +6662,11 @@ static int run_selftest_m9(void) {
             ST_CHECK(folder_is_share("/mnt/fe-nfs") && folder_is_share("/mnt/fe-smb") &&
                      folder_is_share("/mnt/fe-ssh") && folder_is_share("/mnt/fe-ftp") &&
                      folder_is_share("/mnt/fe-rclone"));
-            ST_CHECK(remote_mount_protocol("/mnt/fe-nfs") == SHARE_PROTOCOL_NFS && remote_mount_protocol("/mnt/fe-smb") == SHARE_PROTOCOL_SMB);
-            ST_CHECK(remote_mount_protocol("/mnt/fe-ssh") == SHARE_PROTOCOL_SSH && remote_mount_protocol("/mnt/fe-ftp") == SHARE_PROTOCOL_FTP);
-            ST_CHECK(remote_mount_protocol("/mnt/fe-rclone") == SHARE_PROTOCOL_RCLONE);
-            // a mount's own folder by protocol: System icons only (the built-in sets keep one shared-folder look)
-            ST_CHECK(!icon_system_selected() && share_kind_extra("/mnt/fe-nfs") < 0 && share_kind_extra("/mnt/fe-ftp") < 0);
+            ST_CHECK(share_kind_extra("/mnt/fe-nfs") == EXTRA_FOLDER_REMOTE_NFS);
+            ST_CHECK(share_kind_extra("/mnt/fe-smb") == EXTRA_FOLDER_REMOTE_SMB);
+            ST_CHECK(share_kind_extra("/mnt/fe-ssh") == EXTRA_FOLDER_REMOTE_SSH);
+            ST_CHECK(share_kind_extra("/mnt/fe-ftp") == EXTRA_FOLDER_REMOTE_FTP);
+            ST_CHECK(share_kind_extra("/mnt/fe-rclone") == EXTRA_FOLDER_CLOUD);
             { // a Borg repository is not a share: it wears its own mark
                 FILE *bf = fopen(mf, "a");
                 ST_CHECK(bf != NULL);
