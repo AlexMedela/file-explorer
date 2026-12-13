@@ -38,6 +38,9 @@ At runtime:
 
 `FE_DEBUG_DND=1` logs what dragging files out to other apps does (X11 / Wayland protocol steps) on stderr, for drags
 that misbehave on some desktop.
+
+In a Wayland session the app runs on Wayland, also on compositors without fifo-v1 (where SDL alone would pick
+XWayland); `SDL_VIDEODRIVER=x11` runs it on XWayland instead.
 ## Tools and self-tests
 - `./build/file-explorer --bench DIR [QUERY]` – headless benchmark: listing, re-sorting, grouped sorts, which subfolders are repositories, folder sizes; with QUERY also a recursive search (time, CPU, peak memory)
 - `./build/file-explorer --bench-frames N [DIR]` – opens DIR as for a screenshot, then draws N frames while the list scrolls: time drawing (CPU), presenting and between frames (avg / p50 / p95 / max), and draw batches per frame. Uses your settings for the view; point `XDG_CONFIG_HOME` at another folder to try others, `SDL_VIDEODRIVER=wayland` (or `x11`) for the real GPU path; `FE_BENCH_SELECT_ALL=1` selects every item first (what the totals of a big selection cost)
