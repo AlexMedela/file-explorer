@@ -25,6 +25,7 @@ typedef struct {
     u64 asked;            // when the user asked to connect (ns)
     u64 notify_until;     // a connect the user asked for: report a failure until then (ns)
     bool notified;
+    Pane open_icon_source; // sidebar row source for a pending connect-and-open
 } Cloud;
 
 static Cloud g_cloud[MAX_CLOUDS];
@@ -250,12 +251,20 @@ static void cloud_op_done(void *arg) {
     if (o->rc == -1 && o->op != COP_FUSE_UNMOUNT) {
         if (g_units_systemd) toast("Cloud folders need systemd user services (systemctl --user isn't available)");
         g_units_systemd = false;
-        if (c) { c->state = CS_OFF; c->open_after = 0; }
+        if (c) {
+            c->state = CS_OFF;
+            c->open_after = 0;
+            memset(&c->open_icon_source, 0, sizeof c->open_icon_source);
+        }
     } else if (o->rc != 0) {
         char *nl = strchr(o->out, '\n');
         if (nl) *nl = 0;
         toast("%s: %s", o->name, o->out[0] ? o->out : "couldn't do that");
-        if (c && o->op == COP_MOUNT) { c->state = CS_OFF; c->open_after = 0; }
+        if (c && o->op == COP_MOUNT) {
+            c->state = CS_OFF;
+            c->open_after = 0;
+            memset(&c->open_icon_source, 0, sizeof c->open_icon_source);
+        }
     }
     if (c && o->op == COP_MOUNT && o->rc == 0) c->unit = true;
     free(o);
@@ -287,15 +296,26 @@ static void cloud_submit(CloudOp *o) {
 static void init_places(void);
 
 // Connect (mount) and, once it's there, open it: how = 1 where the user is, 2 in a new tab, 0 not at all.
-static void cloud_connect(int i, int how) {
+static void cloud_capture_place_icon(int i, const Place *place) {
+    if (i < 0 || i >= g_ncloud || !place) return;
+    memset(&g_cloud[i].open_icon_source, 0, sizeof g_cloud[i].open_icon_source);
+    pane_set_place_icon(&g_cloud[i].open_icon_source, place);
+}
+
+static void cloud_connect_impl(int i, int how) {
     if (i < 0 || i >= g_ncloud) return;
     Cloud *c = &g_cloud[i];
     if (c->mount[0]) {
-        if (how == 2) tab_new(c->mount, A.cur + 1, true);
-        else if (how == 1) open_folder(c->mount);
+        if (how == 2) tab_new_with_icon_source(c->mount, A.cur + 1, true, &c->open_icon_source);
+        else if (how == 1) open_folder_with_icon_source(c->mount, &c->open_icon_source);
+        memset(&c->open_icon_source, 0, sizeof c->open_icon_source);
         return;
     }
-    if (!g_units_systemd) { toast("Cloud folders need systemd user services (systemctl --user isn't available)"); return; }
+    if (!g_units_systemd) {
+        memset(&c->open_icon_source, 0, sizeof c->open_icon_source);
+        toast("Cloud folders need systemd user services (systemctl --user isn't available)");
+        return;
+    }
     c->open_after = how;
     if (cloud_busy(c)) return;
     c->state = CS_STARTING;
@@ -307,11 +327,22 @@ static void cloud_connect(int i, int how) {
     A.redraw = true;
 }
 
+static void cloud_connect(int i, int how) {
+    if (i >= 0 && i < g_ncloud) memset(&g_cloud[i].open_icon_source, 0, sizeof g_cloud[i].open_icon_source);
+    cloud_connect_impl(i, how);
+}
+
+static void cloud_connect_from_place(int i, int how, const Place *place) {
+    cloud_capture_place_icon(i, place);
+    cloud_connect_impl(i, how);
+}
+
 static void cloud_disconnect(int i) {
     if (i < 0 || i >= g_ncloud) return;
     Cloud *c = &g_cloud[i];
     if (c->mount[0]) panes_leave(c->mount); // a mount in use can't go away
     c->open_after = 0;
+    memset(&c->open_icon_source, 0, sizeof c->open_icon_source);
     c->notify_until = 0;
     c->err[0] = 0;
     if (c->mount[0] && !c->ours) cloud_submit(cloud_op_new(COP_FUSE_UNMOUNT, c));
@@ -622,6 +653,7 @@ static void cloud_status_done(void *arg) {
         if ((st == CS_RETRY || st == CS_FAILED) && c->err[0] && !c->notified && now < c->notify_until) {
             c->notified = true; // the connect the user asked for failed: say why, once
             c->open_after = 0;
+            memset(&c->open_icon_source, 0, sizeof c->open_icon_source);
             if (strstr(c->err, "reconnect the account")) {
                 static char rn[96];
                 snprintf(rn, sizeof rn, "%s", c->name);
@@ -639,8 +671,9 @@ static void cloud_status_done(void *arg) {
         if (c->state != CS_UP || !c->mount[0] || !c->open_after) continue;
         int how = c->open_after;
         c->open_after = 0;
-        if (how == 2) tab_new(c->mount, A.cur + 1, true);
-        else open_folder(c->mount);
+        if (how == 2) tab_new_with_icon_source(c->mount, A.cur + 1, true, &c->open_icon_source);
+        else open_folder_with_icon_source(c->mount, &c->open_icon_source);
+        memset(&c->open_icon_source, 0, sizeof c->open_icon_source);
     }
     free(s);
     A.redraw = true;
