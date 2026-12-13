@@ -2411,7 +2411,7 @@ static int run_selftest_m7(void) {
             Place pinned = {.kind = PK_PINNED, .path = "/tmp/fe-m7-duplicate"};
             Pane tab = {0};
             snprintf(tab.path, sizeof tab.path, "%s", home.path);
-            pane_set_place_icon(&tab, &home);
+            pane_set_place_icon(&tab, place_icon_of(&home));
             A.places[0] = pinned; // rebuilding/reordering the sidebar cannot change the captured source
             icon_shown_reset();
             draw_tab_icon(16, 16, 16, &tab);
@@ -2419,7 +2419,7 @@ static int run_selftest_m7(void) {
             icon_shown_reset();
             draw_dir_icon(16, 16, 16, "home", false);
             ST_CHECK(home_id == g_icon_shown.id);
-            pane_set_place_icon(&tab, &pinned);
+            pane_set_place_icon(&tab, place_icon_of(&pinned));
             icon_shown_reset();
             draw_tab_icon(16, 16, 16, &tab);
             int pinned_id = g_icon_shown.id;
@@ -2449,7 +2449,7 @@ static int run_selftest_m7(void) {
                 g_units_systemd = false;
                 Place disconnected = {.kind = PK_CLOUD, .item = 0, .server = -1};
                 cloud_connect_from_place(0, 2, &disconnected);
-                ST_CHECK(!g_cloud[0].open_icon_source.place_icon_valid);
+                ST_CHECK(!g_cloud[0].open_icon.valid);
                 for (int rc = -1; rc <= 1; rc += 2) {
                     cloud_capture_place_icon(0, &disconnected);
                     CloudOp *failed = xcalloc(1, sizeof *failed);
@@ -2458,7 +2458,7 @@ static int run_selftest_m7(void) {
                     snprintf(failed->name, sizeof failed->name, "%s", g_cloud[0].name);
                     atomic_fetch_add(&g_cloud_job, 1);
                     cloud_op_done(failed);
-                    ST_CHECK(!g_cloud[0].open_icon_source.place_icon_valid);
+                    ST_CHECK(!g_cloud[0].open_icon.valid);
                 }
                 g_cloud[0] = connected;
                 g_units_systemd = saved_units_systemd;
@@ -2479,9 +2479,9 @@ static int run_selftest_m7(void) {
                 Place duplicate_pin = {.kind = PK_PINNED, .path = "/tmp/fe-m7-cloud"};
                 Pane connected = {0};
                 cloud_capture_place_icon(0, &disconnected);
-                ST_CHECK(g_cloud[0].open_icon_source.place_icon_valid);
-                pane_copy_place_icon(&connected, &g_cloud[0].open_icon_source, g_cloud[0].mount);
+                ST_CHECK(g_cloud[0].open_icon.valid);
                 snprintf(connected.path, sizeof connected.path, "%s", g_cloud[0].mount);
+                pane_set_place_icon(&connected, g_cloud[0].open_icon);
                 A.places[0] = duplicate_pin; // path-only fallback would choose the pinned-folder icon
                 icon_shown_reset();
                 draw_tab_icon(16, 16, 16, &connected);
@@ -2490,7 +2490,7 @@ static int run_selftest_m7(void) {
                 draw_cloud_place_icon(16, 16, 16, &g_cloud[0], 1.f);
                 ST_CHECK(cloud_tab_id == g_icon_shown.id);
                 A.places[0] = (Place){.kind = PK_CLOUD, .item = 0, .server = -1, .path = "/tmp/fe-m7-cloud", .h = 36};
-                memset(&g_cloud[0].open_icon_source, 0, sizeof g_cloud[0].open_icon_source);
+                g_cloud[0].open_icon = (PlaceIcon){0};
             }
 
             A.nets[0] = (NetMount){"/tmp/fe-m7-network", "nas:", false, false};

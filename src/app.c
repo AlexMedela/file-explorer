@@ -241,12 +241,23 @@ typedef struct {
     int drawn; // item rows drawn in the last frame (tests: catches blank / flickering frames)
 } PaneLayout;
 
+// The sidebar row a pane was opened from, so its tab wears that row's icon while it stays at that folder.
+typedef struct {
+    int kind, extra;  // the Place kind; a drive's / phone's variant
+    bool valid, dim;
+    u64 at;           // hash of the folder it was opened at (the pane is somewhere else: not used)
+    char name[128];   // a server's, backup's or cloud's icon name
+} PlaceIcon;
+
+static u64 place_icon_key(const char *path) { // FNV-1a
+    u64 h = 14695981039346656037ull;
+    for (const u8 *c = (const u8 *)path; *c; c++) h = (h ^ *c) * 1099511628211ull;
+    return h;
+}
+
 typedef struct Pane {
     char path[PATH_MAX];
-    char place_icon_path[PATH_MAX];
-    char place_icon_name[128];
-    int place_icon_kind, place_icon_extra;
-    bool place_icon_valid, place_icon_dim;
+    PlaceIcon place_icon;
     Listing *L;
     u32 *order;     // visible entries (entry indices) in display order
     u32 count;
@@ -419,11 +430,10 @@ typedef struct { // one sidebar row
     Rect eject;          // eject button (hover), set while drawing
 } Place;
 
-static void pane_set_place_icon(Pane *pane, const Place *place);
-static void pane_copy_place_icon(Pane *dst, const Pane *src, const char *path);
+static PlaceIcon place_icon_of(const Place *place);
 static Tab *tab_new_from_place(const Place *place, const char *path, int at, bool activate);
-static Tab *tab_new_with_icon_source(const char *path, int at, bool activate, const Pane *source);
-static void open_folder_with_icon_source(const char *path, const Pane *source);
+static Tab *tab_new_with_icon_source(const char *path, int at, bool activate, const PlaceIcon *source);
+static void open_folder_with_icon_source(const char *path, const PlaceIcon *source);
 static Tab *tab_new_pending_place(const char *path, int at, bool activate);
 
 enum { DRAG_NONE, DRAG_SCROLL, DRAG_BAND_PENDING, DRAG_BAND, DRAG_SPLIT, DRAG_ITEMS_PENDING, DRAG_ITEMS, DRAG_PREVIEW, DRAG_SIDEBAR,
@@ -826,7 +836,7 @@ static struct {
     bool devs_known;          // the first drive list has landed
     int dev_busy;             // mount/unmount jobs running
     bool dev_open_tab;        // the pending mount opens in a new tab
-    Pane dev_place_icon;      // clicked place's stable icon source for that pending tab
+    PlaceIcon dev_place_icon; // the clicked row's icon, for that pending tab
     char dev_connecting[32];  // our connector is connecting to this USB device (sysfs name)
     struct { char serial[96], rel[PATH_MAX]; u64 t; bool active, reconnecting; } dev_back; // a phone that dropped off: where we were
 
@@ -2696,8 +2706,7 @@ static void place_dev_action(int row, int act) {
     if (row < 0 || row >= A.nplaces) return;
     Place *pl = &A.places[row];
     if (act == ACT_DEV_OPEN_TAB && !pl->path[0]) {
-        memset(&A.dev_place_icon, 0, sizeof A.dev_place_icon);
-        pane_set_place_icon(&A.dev_place_icon, pl);
+        A.dev_place_icon = place_icon_of(pl);
     }
     BlockDev *d = pl->dev >= 0 && pl->dev < A.devs.n ? &A.devs.d[pl->dev] : NULL;
     PhoneDev *ph = pl->phone >= 0 && pl->phone < A.devs.nph ? &A.devs.ph[pl->phone] : NULL;
@@ -3799,7 +3808,7 @@ static void pane_navigate(Pane *p, const char *path_in, bool push) {
     char path[PATH_MAX];
     snprintf(path, sizeof path, "%s", path_in);
     path_normalize(path);
-    if (strcmp(path, p->path)) p->place_icon_valid = false;
+    if (strcmp(path, p->path)) p->place_icon.valid = false;
     if (strcmp(path, p->path)) folder_view_apply(p, path);
     // Going to an ancestor: preselect the child we came from.
     p->select_name[0] = 0;
@@ -4567,92 +4576,71 @@ static Tab *tab_new(const char *path, int at, bool activate) {
     return tab_new_fit(A.ap, path, at, activate);
 }
 
-static void pane_set_place_icon(Pane *pane, const Place *place) {
-    if (!pane || !place) return;
-    snprintf(pane->place_icon_path, sizeof pane->place_icon_path, "%s", place->path);
-    pane->place_icon_kind = place->kind;
-    pane->place_icon_extra = -1;
-    pane->place_icon_name[0] = 0;
-    pane->place_icon_dim = false;
+// What a sidebar row shows as its icon, to give a tab opened from it the same one.
+static PlaceIcon place_icon_of(const Place *place) {
+    PlaceIcon pi = {.kind = place->kind, .extra = -1, .valid = true};
     if (place->kind == PK_DRIVE || place->kind == PK_UNMOUNTED) {
         BlockDev *bd = place->dev >= 0 && place->dev < A.devs.n ? &A.devs.d[place->dev] : NULL;
-        pane->place_icon_extra = bd && bd->optical ? EXTRA_DRIVE_OPTICAL
+        pi.extra = bd && bd->optical ? EXTRA_DRIVE_OPTICAL
                                 : bd && bd->removable ? EXTRA_DRIVE_REMOVABLE : EXTRA_DRIVE_HARDDISK;
-        pane->place_icon_dim = place->kind == PK_UNMOUNTED;
+        pi.dim = place->kind == PK_UNMOUNTED;
     } else if (place->kind == PK_PHONE) {
-        pane->place_icon_extra = place->phone >= 0 && place->phone < A.devs.nph
+        pi.extra = place->phone >= 0 && place->phone < A.devs.nph
                                && A.devs.ph[place->phone].kind == 'c';
     } else if (place->kind == PK_NETWORK || place->kind == PK_NETSAVED) {
         const char *name = place->server >= 0 && place->server < A.nservers
                          ? A.servers[place->server].icon : "";
-        snprintf(pane->place_icon_name, sizeof pane->place_icon_name, "%s", name);
-        pane->place_icon_dim = place->kind == PK_NETSAVED;
+        snprintf(pi.name, sizeof pi.name, "%s", name);
+        pi.dim = place->kind == PK_NETSAVED;
     } else if (place->kind == PK_BORG) {
         const char *name = place->item >= 0 && place->item < A.nborgs && A.borgs[place->item].icon[0]
                          ? A.borgs[place->item].icon : BORG_ICON_DEFAULT;
-        snprintf(pane->place_icon_name, sizeof pane->place_icon_name, "%s", name);
+        snprintf(pi.name, sizeof pi.name, "%s", name);
     } else if (place->kind == PK_CLOUD && place->item >= 0 && place->item < g_ncloud) {
         const Cloud *c = &g_cloud[place->item];
-        snprintf(pane->place_icon_name, sizeof pane->place_icon_name, "%s", cloud_icon(c));
-        if (cloud_share_protocol(c) >= 0) pane->place_icon_kind = PK_NETWORK; // a server through rclone: as in Network
+        snprintf(pi.name, sizeof pi.name, "%s", cloud_icon(c));
+        if (cloud_share_protocol(c) >= 0) pi.kind = PK_NETWORK; // a server through rclone: as in Network
     }
-    pane->place_icon_valid = true;
+    return pi;
+}
+
+// The pane wears that icon while it stays at the folder it is at now.
+static void pane_set_place_icon(Pane *pane, PlaceIcon pi) {
+    if (!pane || !pi.valid) return;
+    pi.at = place_icon_key(pane->path);
+    pane->place_icon = pi;
 }
 
 static void pane_navigate_from_place(Pane *pane, const Place *place, const char *path, bool push) {
     if (!pane || !place || !path) return;
     pane_navigate(pane, path, push);
-    pane_set_place_icon(pane, place);
-    if (pane->place_icon_valid) snprintf(pane->place_icon_path, sizeof pane->place_icon_path, "%s", pane->path);
+    pane_set_place_icon(pane, place_icon_of(place));
+}
+
+static Tab *tab_new_with_icon_source(const char *path, int at, bool activate, const PlaceIcon *source) {
+    Tab *tab = tab_new(path, at, activate);
+    if (tab && source) pane_set_place_icon(&tab->pane[0], *source);
+    return tab;
 }
 
 static Tab *tab_new_from_place(const Place *place, const char *path, int at, bool activate) {
-    Tab *tab = tab_new(path, at, activate);
-    if (tab) {
-        pane_set_place_icon(&tab->pane[0], place);
-        if (tab->pane[0].place_icon_valid)
-            snprintf(tab->pane[0].place_icon_path, sizeof tab->pane[0].place_icon_path, "%s", tab->pane[0].path);
-    }
-    return tab;
+    PlaceIcon pi = place_icon_of(place);
+    return tab_new_with_icon_source(path, at, activate, &pi);
 }
 
-static void pane_copy_place_icon(Pane *dst, const Pane *src, const char *path) {
-    if (!dst || !src || !src->place_icon_valid) return;
-    dst->place_icon_valid = true;
-    dst->place_icon_kind = src->place_icon_kind;
-    dst->place_icon_extra = src->place_icon_extra;
-    dst->place_icon_dim = src->place_icon_dim;
-    snprintf(dst->place_icon_name, sizeof dst->place_icon_name, "%s", src->place_icon_name);
-    snprintf(dst->place_icon_path, sizeof dst->place_icon_path, "%s", path && path[0] ? path : dst->path);
-}
-
-static Tab *tab_new_with_icon_source(const char *path, int at, bool activate, const Pane *source) {
-    Tab *tab = tab_new(path, at, activate);
-    if (tab) pane_copy_place_icon(&tab->pane[0], source, tab->pane[0].path);
-    return tab;
-}
-
-static void open_folder_with_icon_source(const char *path, const Pane *source) {
+static void open_folder_with_icon_source(const char *path, const PlaceIcon *source) {
     if (A.ap && A.ap->cur && A.ap->cur->term) {
         tab_new_with_icon_source(path, A.cur + 1, true, source);
         return;
     }
     Pane *pane = active_pane();
     pane_navigate(pane, path, true);
-    pane_copy_place_icon(pane, source, pane->path);
+    if (source) pane_set_place_icon(pane, *source);
 }
 
 static Tab *tab_new_pending_place(const char *path, int at, bool activate) {
-    Tab *tab = tab_new(path, at, activate);
-    if (tab && A.dev_place_icon.place_icon_valid) {
-        tab->pane[0].place_icon_valid = true;
-        tab->pane[0].place_icon_kind = A.dev_place_icon.place_icon_kind;
-        tab->pane[0].place_icon_extra = A.dev_place_icon.place_icon_extra;
-        tab->pane[0].place_icon_dim = A.dev_place_icon.place_icon_dim;
-        snprintf(tab->pane[0].place_icon_path, sizeof tab->pane[0].place_icon_path, "%s", tab->pane[0].path);
-        snprintf(tab->pane[0].place_icon_name, sizeof tab->pane[0].place_icon_name, "%s", A.dev_place_icon.place_icon_name);
-    }
-    memset(&A.dev_place_icon, 0, sizeof A.dev_place_icon);
+    Tab *tab = tab_new_with_icon_source(path, at, activate, &A.dev_place_icon);
+    A.dev_place_icon = (PlaceIcon){0};
     return tab;
 }
 
