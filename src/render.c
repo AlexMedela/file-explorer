@@ -4816,7 +4816,7 @@ static void draw_preview(void) {
                         from = ms + ml;
                     }
                 }
-                draw_text_fit(fm, tx0, ty, box.w - gw - S(24), exp, o, C(COL_TEXT2), 0);
+                syn_draw(fm, tx0, ty, box.w - gw - S(24), exp, o, pv, lineno - 1 - (pv->first_line > 0 ? pv->first_line : 1), C(COL_TEXT2));
                 ty += lh;
                 if (!eol) break;
                 s0 = eol + 1;
@@ -4952,6 +4952,7 @@ static void draw_quicklook(void) {
             int len = eol ? (int)(eol - s0) : (int)strlen(s0);
             char num[16], exp[2048];
             if (pv->want_line && lineno == pv->want_line) draw_rect(b.x - S(6), y - roundf((lh - fm->line_h) * 0.5f), b.w + S(12), lh, CA(COL_ACCENT, 0.16f));
+            int li = lineno - (pv->first_line > 0 ? pv->first_line : 1); // (the line's index in pv->text)
             snprintf(num, sizeof num, "%d", lineno++);
             draw_text(fm, b.x + gw - text_width(fm, num, (int)strlen(num)), y, num, (int)strlen(num), C(COL_TEXT_FAINT));
             int o = 0;
@@ -4959,7 +4960,7 @@ static void draw_quicklook(void) {
                 if (s0[i] == '\t') { for (int k = 0; k < 4; k++) exp[o++] = ' '; }
                 else if (s0[i] != '\r') exp[o++] = s0[i];
             }
-            draw_text_fit(fm, b.x + gw + S(16), y, b.w - gw - S(16), exp, o, C(COL_TEXT2), 0);
+            syn_draw(fm, b.x + gw + S(16), y, b.w - gw - S(16), exp, o, pv, li, C(COL_TEXT2));
             s0 = eol ? eol + 1 : NULL;
         }
     } else { // no picture or text (yet): its icon, and for a folder what it holds

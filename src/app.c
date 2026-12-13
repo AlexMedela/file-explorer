@@ -13985,9 +13985,12 @@ static void ql_toggle(void) {
     A.redraw = true;
 }
 
+static void syn_close(void);
+
 static void preview_done_cb(void *arg) {
     PreviewResult *r = arg;
     if (r->gen != A.pv_gen) { preview_result_free(r); return; }
+    syn_close(); // (its line states belong to the preview going away)
     preview_result_free(A.pv);
     if (A.pv_tex) { SDL_DestroyTexture(A.pv_tex); A.pv_tex = NULL; }
     if (r->kind == PV_IMAGE && r->rgba) {
@@ -14048,6 +14051,7 @@ static void preview_update(void) {
 static bool g_caret_anim; // set by text-field drawing when caret blink/slide needs repaint
 
 #include "text_pointer.c"
+#include "syntax.c"
 #include "input.c"
 
 #include "render.c"
