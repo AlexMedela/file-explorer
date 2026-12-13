@@ -4860,8 +4860,8 @@ static void draw_quicklook(void) {
     const char *name = e ? (strrchr(e->name, '/') ? strrchr(e->name, '/') + 1 : e->name) : (p->path[1] ? path_basename(p->path) : "/");
     bool is_dir = e ? (e->flags & ENT_DIR) : true;
     PreviewResult *pv = A.pv && !strcmp(A.pv->path, A.pv_want) ? A.pv : NULL;
-    bool md = !is_dir && e && !pane_is_archive(p) && mdv_sync(A.pv_path); // (Markdown: formatted)
-    if (is_dir || !e) mdv_sync("");
+    bool md = !is_dir && !A.pv_line && e && !pane_is_archive(p) && mdv_sync(A.pv_path); // (Markdown: formatted; contents-search matches keep the raw line view)
+    if (is_dir || A.pv_line || !e) mdv_sync("");
     bool pic = !md && pv && pv->kind == PV_IMAGE && A.pv_tex, text = !md && pv && pv->kind == PV_TEXT && pv->text && A.mono_path;
     A.r_ql_track = A.r_ql_thumb = (Rect){0};
     draw_rect(0, 0, (f32)A.W, (f32)A.H, CA(0x000000, 0.55f));
