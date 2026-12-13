@@ -3,6 +3,7 @@
 // keeps them in step; it draws each frame into memory (its software renderer) on a thread of ours at the size it's
 // shown at, and the main thread puts the newest one on screen. Under the picture: play / pause, the time, a bar to
 // seek, mute and the volume (remembered). K plays / pauses, J / L and Shift+Left / Right seek, M mutes.
+// Animated pictures (GIF, WebP, APNG with more than one frame) play the same way, looping, silent, without the bar.
 
 #include <locale.h>
 
@@ -34,6 +35,7 @@ static struct {
     void *mpv, *ctx;
     bool loaded;           // the file is open (its tracks are known)
     bool video;            // it has a picture (a video, or a song's cover)
+    bool anim;             // an animated picture: loops, no sound, no bar
     // the drawing thread
     pthread_t thr;
     pthread_mutex_t mtx;
@@ -81,6 +83,75 @@ static bool medv_lib(void) {
         if (!f[i]) return false;
     g_mpl.loaded = 1;
     return true;
+}
+
+static bool mv_is_media(const char *path);
+
+// An animated GIF / WebP / PNG (more than one frame): read from its header, not guessed from the name.
+#define MV_SNIFF_MAX (8L << 20) // (a first frame bigger than this: taken as a still picture, not read further)
+
+static bool mv_gif_skip_blocks(FILE *f) { // data sub-blocks, to the empty one
+    for (int n; (n = fgetc(f)) > 0;)
+        if (fseek(f, n, SEEK_CUR) || ftell(f) > MV_SNIFF_MAX) return false;
+    return !feof(f);
+}
+
+static bool mv_is_animated(const char *path, const char *ext) {
+    FILE *f = fopen(path, "rb");
+    if (!f) return false;
+    u8 h[32] = {0};
+    size_t n = fread(h, 1, sizeof h, f);
+    bool anim = false;
+    if (!strcmp(ext, "gif") && n >= 13 && !memcmp(h, "GIF8", 4)) { // count image descriptors until the second
+        fseek(f, 13 + ((h[10] & 0x80) ? 3 * (2 << (h[10] & 7)) : 0), SEEK_SET);
+        int frames = 0;
+        for (int c; frames < 2 && (c = fgetc(f)) != EOF && c != 0x3B;) {
+            if (c == 0x21) { if (fgetc(f) == EOF || !mv_gif_skip_blocks(f)) break; }
+            else if (c == 0x2C) {
+                u8 d[9];
+                if (fread(d, 1, 9, f) != 9) break;
+                if (d[8] & 0x80) fseek(f, 3 * (2 << (d[8] & 7)), SEEK_CUR);
+                if (fgetc(f) == EOF || !mv_gif_skip_blocks(f)) break;
+                frames++;
+            } else break;
+        }
+        anim = frames >= 2;
+    } else if (!strcmp(ext, "webp") && n >= 21 && !memcmp(h, "RIFF", 4) && !memcmp(h + 8, "WEBPVP8X", 8)) {
+        anim = h[20] & 0x02; // (the extended header's animation flag)
+    } else if ((!strcmp(ext, "png") || !strcmp(ext, "apng")) && n >= 8 && !memcmp(h, "\x89PNG", 4)) { // acTL before IDAT
+        fseek(f, 8, SEEK_SET);
+        for (int i = 0; i < 64; i++) {
+            u8 c[8];
+            if (fread(c, 1, 8, f) != 8) break;
+            u32 len = (u32)c[0] << 24 | (u32)c[1] << 16 | (u32)c[2] << 8 | c[3];
+            if (!memcmp(c + 4, "acTL", 4)) { anim = true; break; }
+            if (!memcmp(c + 4, "IDAT", 4) || fseek(f, (long)len + 4, SEEK_CUR)) break;
+        }
+    }
+    fclose(f);
+    return anim;
+}
+
+// 0 not for the player, 1 a video or song, 2 an animated picture. (Remembers the last answer, for this file as it was
+// at mtime: asked each frame.) A picture on a network or cloud folder isn't opened to look (that could hang the window
+// on a slow mount): it shows as a still one.
+static int mv_kind(const char *path, i64 mtime) {
+    static char last[PATH_MAX];
+    static i64 last_mtime;
+    static int last_kind;
+    if (!strcmp(path, last) && mtime == last_mtime) return last_kind;
+    snprintf(last, sizeof last, "%s", path);
+    last_mtime = mtime;
+    last_kind = 0;
+    const char *dot = strrchr(path, '.');
+    if (!dot || strchr(dot, '/')) return 0;
+    char ext[16];
+    size_t n = 0;
+    for (const char *c = dot + 1; *c && n < sizeof ext - 1; c++) ext[n++] = (char)tolower((unsigned char)*c);
+    ext[n] = 0;
+    if (!strcmp(ext, "gif") || !strcmp(ext, "webp") || !strcmp(ext, "png") || !strcmp(ext, "apng"))
+        return last_kind = !path_is_remote(path) && mv_is_animated(path, ext) ? 2 : 0;
+    return last_kind = mv_is_media(path) ? 1 : 0;
 }
 
 static bool mv_is_media(const char *path) {
@@ -143,7 +214,7 @@ static void *mv_thread(void *arg) {
         g_mv.front = back;
         g_mv.fresh = true;
         pthread_mutex_unlock(&g_mv.mtx);
-        main_post(mv_redraw, NULL);
+        main_post(mv_redraw, NULL); // (an animation's next frame: nothing else redraws)
     }
     return NULL;
 }
@@ -197,8 +268,9 @@ static void medv_shutdown(void) { // at exit: the player stops now, and the ones
     for (int i = 0; i < 400 && atomic_load(&g_mv_reapers) > 0; i++) SDL_Delay(5);
 }
 
-static void mv_open(const char *path) {
+static void mv_open(const char *path, bool anim) {
     snprintf(g_mv.path, sizeof g_mv.path, "%s", path);
+    g_mv.anim = anim;
     g_mv.state = MV_FAILED;
     g_mv.loaded = g_mv.video = g_mv.has_frame = g_mv.fresh = g_mv.eof = false;
     g_mv.quit = g_mv.update = g_mv.resize = false;
@@ -225,7 +297,13 @@ static void mv_open(const char *path) {
     g_mpl.set_option_string(h, "audio-display", "embedded-first"); // a song's cover as its picture
     g_mpl.set_option_string(h, "volume", vol);
     g_mpl.set_option_string(h, "mute", A.ql_mute ? "yes" : "no");
-    if (shot) { g_mpl.set_option_string(h, "start", shot); g_mpl.set_option_string(h, "pause", "yes"); g_mpl.set_option_string(h, "ao", "null"); }
+    if (anim) { // loops, silent
+        g_mpl.set_option_string(h, "loop-playlist", "inf"); // (opens it again each time: animated WebP can't seek back)
+        g_mpl.set_option_string(h, "audio", "no");
+        g_mpl.set_option_string(h, "hwdec", "no");
+    }
+    if (shot) { if (!anim) g_mpl.set_option_string(h, "start", shot); // (animated WebP can't seek)
+                g_mpl.set_option_string(h, "pause", "yes"); g_mpl.set_option_string(h, "ao", "null"); }
     if (g_mpl.initialize(h) < 0) return;
     char api[] = "sw";
     MvParam cp[] = {{1, api}, {0, NULL}}; // MPV_RENDER_PARAM_API_TYPE
@@ -244,8 +322,9 @@ static void mv_open(const char *path) {
 
 // Each frame Quick Look is up: the player follows its file (after the cursor rests). True when it plays it.
 static bool medv_sync(const char *path) {
-    if (!A.ql_on || !path[0] || !mv_is_media(path) || !medv_lib()) { medv_close(); return false; }
-    if (strcmp(path, g_mv.path)) { medv_close(); mv_open(path); }
+    int kind = A.ql_on && path[0] ? mv_kind(path, A.pv_mtime) : 0;
+    if (!kind || !medv_lib()) { medv_close(); return false; }
+    if (strcmp(path, g_mv.path)) { medv_close(); mv_open(path, kind == 2); }
     if (g_mv.state == MV_FAILED && g_mv.mpv) mv_release(false); // (it can't play it: the thumbnail; not tried again)
     return g_mv.state == MV_LOADING || g_mv.state == MV_PLAYING;
 }
@@ -260,7 +339,8 @@ static bool medv_dims(int *w, int *h) {
     return true;
 }
 static bool medv_audio_only(void) { return g_mv.loaded && !g_mv.video; }
-static f32 medv_bar_h(void) { return roundf(S(48)); }
+static bool medv_anim(void) { return g_mv.anim; }
+static f32 medv_bar_h(void) { return g_mv.anim ? 0.f : roundf(S(48)); }
 
 static void mv_poll(void) { // events and properties: what's playing, where, the picture's size
     for (;;) {
@@ -410,6 +490,8 @@ static void medv_draw(Rect b, f32 icon_x, f32 icon_y, f32 icon_s, const char *na
         }
     }
 
+    if (g_mv.anim) { g_mv.r_play = g_mv.r_bar = g_mv.r_mute = g_mv.r_vol = (Rect){0}; return; } // (no bar: a click pauses it)
+
     // the controls: play / pause, time, seek bar, mute, volume
     Font *fs = &A.font_small;
     f32 h = roundf(S(30)), y = roundf(v.y + v.h + (bar - h) * 0.5f + S(4)), x = b.x;
@@ -446,10 +528,10 @@ static void medv_draw(Rect b, f32 icon_x, f32 icon_y, f32 icon_s, const char *na
 }
 
 // While a video or song plays, the window is drawn again ten times a second (the time and the bar move on; a video's
-// new frames also wake it).
+// new frames also wake it, an animation's are all it needs).
 static u64 g_mv_tick_at;
 
-static bool mv_ticking(void) { return medv_active() && g_mv.mpv && g_mv.loaded && !g_mv.paused && !g_mv.eof; }
+static bool mv_ticking(void) { return medv_active() && g_mv.mpv && !g_mv.anim && g_mv.loaded && !g_mv.paused && !g_mv.eof; }
 
 static int medv_wait_ms(void) {
     if (!mv_ticking()) return 0;
@@ -468,6 +550,7 @@ static void medv_tick(void) {
 static bool medv_key(SDL_KeyboardEvent *k) {
     if (!medv_active() || !g_mv.mpv) return false;
     bool shift = k->mod & SDL_KMOD_SHIFT;
+    if (g_mv.anim) { if (k->key == SDLK_K) { mv_toggle(); return true; } return false; }
     switch (k->key) {
     case SDLK_K: mv_toggle(); return true;
     case SDLK_J: mv_seek_rel(-10); return true;

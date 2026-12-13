@@ -4897,8 +4897,11 @@ static void draw_quicklook(void) {
             fmt_size(b2, sizeof b2, e->size);
             snprintf(info + strlen(info), sizeof info - strlen(info), "  \xC2\xB7  %s", b2);
         }
-        if (pv && pv->kind == PV_IMAGE && pv->src_w)
+        if (pic && pv->src_w)
             snprintf(info + strlen(info), sizeof info - strlen(info), "  \xC2\xB7  %d \xC3\x97 %d", pv->src_w, pv->src_h);
+        int mw, mh;
+        if (media && medv_dims(&mw, &mh))
+            snprintf(info + strlen(info), sizeof info - strlen(info), "  \xC2\xB7  %d \xC3\x97 %d%s", mw, mh, medv_anim() ? "  \xC2\xB7  animated" : "");
     }
     f32 cy = r.y + hh * 0.5f, kx = r.x + r.w - pad, cap = roundf(S(22));
     if (e) { // Open (what Enter does: the default app, or into a folder), rightmost
