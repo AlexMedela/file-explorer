@@ -2265,13 +2265,31 @@ static void st_m7_builtin_share_fallbacks(void) {
             {"/mnt/fe-m7-ssh", icon_find("folder-server")},
             {"/mnt/fe-m7-ftp", icon_find("folder-server")},
             {"/mnt/fe-m7-dav", icon_find("folder-public")},
-            {"/mnt/fe-m7-rclone", icon_find("folder-public")},
+            {"/mnt/fe-m7-rclone", icon_find("folder-shared")}, // a cloud service: one shared-folder look
             {"/mnt/fe-m7-unknown", icon_find("folder-shared")},
         };
         for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
             icon_shown_reset();
             ST_CHECK(draw_share_folder_icon(16, 16, 16, cases[i].path, false));
             ST_CHECK(g_icon_shown.id == cases[i].want);
+        }
+        { // an rclone remote that is a server takes that protocol's folder, as a network share of that kind
+            Cloud saved_cloud = g_cloud[0];
+            int saved_clouds = g_ncloud;
+            static const struct { const char *type; const char *want; } rc[] = {
+                {"sftp", "folder-server"}, {"smb", "folder-server"}, {"ftp", "folder-server"},
+                {"webdav", "folder-public"}, {"http", "folder-public"}, {"onedrive", "folder-shared"},
+            };
+            for (size_t i = 0; i < sizeof rc / sizeof rc[0]; i++) {
+                g_cloud[0] = (Cloud){.name = "r", .listed = true, .mount = "/mnt/fe-m7-rclone"};
+                snprintf(g_cloud[0].type, sizeof g_cloud[0].type, "%s", rc[i].type);
+                g_ncloud = 1;
+                icon_shown_reset();
+                ST_CHECK(draw_share_folder_icon(16, 16, 16, "/mnt/fe-m7-rclone", false));
+                ST_CHECK(g_icon_shown.id == icon_find(rc[i].want));
+            }
+            g_cloud[0] = saved_cloud;
+            g_ncloud = saved_clouds;
         }
         unsetenv("FE_MOUNTS");
         remote_mounts_load();
@@ -2469,7 +2487,7 @@ static int run_selftest_m7(void) {
                 draw_tab_icon(16, 16, 16, &connected);
                 int cloud_tab_id = g_icon_shown.id;
                 icon_shown_reset();
-                draw_cloud_place_icon(16, 16, 16, cloud_icon(&g_cloud[0]), 1.f);
+                draw_cloud_place_icon(16, 16, 16, &g_cloud[0], 1.f);
                 ST_CHECK(cloud_tab_id == g_icon_shown.id);
                 A.places[0] = (Place){.kind = PK_CLOUD, .item = 0, .server = -1, .path = "/tmp/fe-m7-cloud", .h = 36};
                 memset(&g_cloud[0].open_icon_source, 0, sizeof g_cloud[0].open_icon_source);
@@ -2788,7 +2806,17 @@ static int run_selftest_m7(void) {
             snprintf(tab.path, sizeof tab.path, "%s", g_cloud[0].mount);
             icon_shown_reset();
             draw_tab_icon(16, 16, 16, &tab);
-            ST_CHECK(g_icon_shown.id == icon_find("folder-public")); // (the desktop's cloud folder is not borrowed)
+            int drive_tab = g_icon_shown.id;
+            icon_shown_reset();
+            draw_net_icon(16, 16, 16, cloud_icon(&g_cloud[0]), 1.f);
+            ST_CHECK(drive_tab == g_icon_shown.id && drive_tab != icon_find("folder-public")); // the service's own logo
+            g_cloud[0] = (Cloud){.name = "box", .type = "sftp", .listed = true, .mount = "/tmp/fe-m7-cloud-builtin"};
+            icon_shown_reset();
+            draw_tab_icon(16, 16, 16, &tab); // a server through rclone: as a network place
+            int sftp_tab = g_icon_shown.id;
+            icon_shown_reset();
+            draw_network_place_icon(16, 16, 16, cloud_icon(&g_cloud[0]), 1.f);
+            ST_CHECK(sftp_tab == g_icon_shown.id);
             g_cloud[0] = saved_cloud;
             g_ncloud = saved_clouds;
         }

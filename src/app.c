@@ -4592,7 +4592,9 @@ static void pane_set_place_icon(Pane *pane, const Place *place) {
                          ? A.borgs[place->item].icon : BORG_ICON_DEFAULT;
         snprintf(pane->place_icon_name, sizeof pane->place_icon_name, "%s", name);
     } else if (place->kind == PK_CLOUD && place->item >= 0 && place->item < g_ncloud) {
-        snprintf(pane->place_icon_name, sizeof pane->place_icon_name, "%s", cloud_icon(&g_cloud[place->item]));
+        const Cloud *c = &g_cloud[place->item];
+        snprintf(pane->place_icon_name, sizeof pane->place_icon_name, "%s", cloud_icon(c));
+        if (cloud_share_protocol(c) >= 0) pane->place_icon_kind = PK_NETWORK; // a server through rclone: as in Network
     }
     pane->place_icon_valid = true;
 }
