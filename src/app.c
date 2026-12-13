@@ -13973,10 +13973,20 @@ static void preview_toggle(void) {
     A.redraw = true;
 }
 
+// Quick Look's archive viewer (arcview.c, included after render.c)
+static void arcv_close(void);
+static bool arcv_sync(const char *path);
+static bool arcv_busy(void);
+static void arcv_info(char *out, size_t cap);
+static void arcv_draw(Rect b, f32 icon_x, f32 icon_y, f32 icon_s, const char *name);
+static bool arcv_wheel(f32 wy);
+static bool arcv_key(SDL_KeyboardEvent *k);
+
 // Quick Look: Space opens it over the window, Space / Esc closes it. The preview is asked for again at the window's
 // size (the panel's is too small to fill it) and once more at the panel's when it closes.
 static void ql_toggle(void) {
     A.ql_on = !A.ql_on;
+    if (!A.ql_on) arcv_close();
     A.ql_scroll = 0;
     A.ql_placed = NULL;
     A.ql_drag = false;
@@ -14051,6 +14061,7 @@ static bool g_caret_anim; // set by text-field drawing when caret blink/slide ne
 #include "input.c"
 
 #include "render.c"
+#include "arcview.c"
 #include "ribbon.c"
 
 // --- start at login (XDG autostart entry) and the tray icon --------------------------------------------------
@@ -14480,7 +14491,7 @@ static bool shot_ready(void) {
         if (g_thumbs[i].state == 1) ready = false; // wait for visible thumbnails
     for (int i = 0; i < A.ntabs; i++)
         if ((A.tabs[i]->term && !term_settled(A.tabs[i]->term)) || (A.tabs[i]->dock && !term_settled(A.tabs[i]->dock))) ready = false; // a shell prompt takes a moment
-    if (git_busy() || du_busy() || snapview_busy() || (g_cmp.on && !cmp_ready())) ready = false;
+    if (git_busy() || du_busy() || snapview_busy() || (g_cmp.on && !cmp_ready()) || arcv_busy()) ready = false;
     if ((theme_is_system() || icon_system_selected()) && !g_desktop.known) ready = false; // the desktop's look
     for (int i = 0; i < g_nsysicons; i++)
         if (g_sysicons[i].state == SYSI_PENDING) ready = false; // and its icons
