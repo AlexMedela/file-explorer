@@ -174,9 +174,8 @@ static void shares_read_dir_at(LocalShares *s, const char *dir, int kind, const 
 
 static unsigned local_share_kind(const LocalShares *s, const char *path) {
     if (!s || !path || path[0] != '/') return 0;
-    size_t n = strlen(path); while (n > 1 && path[n - 1] == '/') n--;
     for (int i = 0; i < s->count; i++)
-        if (strlen(s->paths[i]) == n && !strncmp(s->paths[i], path, n)) return s->kinds[i];
+        if (path_identity_matches(path, s->paths[i], true)) return s->kinds[i];
     return 0;
 }
 
