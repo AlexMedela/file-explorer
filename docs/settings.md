@@ -194,7 +194,8 @@ systemd user service (`~/.config/systemd/user/file-explorer-cloud-*.service`, `-
 `~/.local/share/file-explorer/cloud/<remote>`, so it stays mounted when the app is closed and, with "Connect at login"
 (right-click), comes up without the app. The eject button disconnects; the dot shows connecting / retrying. When a
 sign-in has expired the app offers `rclone config reconnect` in a terminal. A remote you mounted yourself shows up
-here as connected, at its own folder. Needs FUSE (`fuse3`).
+here as connected, at its own folder. Needs FUSE (`fuse3`). A remote that is really a server (rclone's SFTP, FTP,
+SMB, WebDAV or HTTP) wears the icons of a network share of that kind; a cloud service keeps its own logo.
 
 Options → Behaviour has "Start Explorer at login" (XDG autostart, starts in the background) and "Keep running in
 the tray when closed" (needs a tray in your panel).
@@ -226,8 +227,8 @@ theme's colours, even if a badge colour is picked; the share badge takes `emblem
 `emblem-shared-symbolic`, still drawn in the badge's colour. The Git and Borg
 badges stay the app's own. A Samba or NFS
 share configured on this machine wears the theme's `folder-remote-smb` / `folder-remote-nfs` when it has one. A
-built-in theme without those names uses `folder-server` for SMB/NFS/SSH/FTP shares, `folder-public` for WebDAV and
-rclone/cloud roots, and `folder-shared` for any other share. Symbols and Monokai draw `folder-server` as an ordinary
+built-in theme without those names uses `folder-server` for SMB/NFS/SSH/FTP shares, `folder-public` for WebDAV,
+and `folder-shared` for cloud services and any other share. Symbols and Monokai draw `folder-server` as an ordinary
 folder, so server shares keep `folder-shared` there.
 
 `app_icon_mode=custom|file_icon|default` (Options -> Appearance -> App icon, directly under File icons) selects

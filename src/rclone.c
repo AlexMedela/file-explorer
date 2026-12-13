@@ -89,7 +89,7 @@ static const struct { const char *type, *label, *icon; } g_cloud_types[] = {
     {"drive", "Google Drive", "gdrive"}, {"onedrive", "OneDrive", "onedrive"}, {"dropbox", "Dropbox", "dropbox"},
     {"s3", "S3", "aws"}, {"azureblob", "Azure Blob", "azure"}, {"azurefiles", "Azure Files", "azure"},
     {"google cloud storage", "Google Cloud Storage", "gcp"}, {"gphotos", "Google Photos", "gdrive"},
-    {"sftp", "SFTP", "server"}, {"webdav", "WebDAV", "network"}, {"smb", "SMB", "nas"}, {"ftp", "FTP", "network"},
+    {"sftp", "SFTP", "server"}, {"webdav", "WebDAV", "network"}, {"smb", "SMB", "nas"}, {"ftp", "FTP", "network"}, {"http", "HTTP", "network"},
     {"crypt", "Encrypted", "cloud"}, {"local", "Local", "disk"},
 };
 
@@ -121,6 +121,24 @@ static Cloud *cloud_for_mount(const char *path) {
     for (int i = 0; i < g_ncloud; i++)
         if (g_cloud[i].listed && g_cloud[i].mount[0] && !strcmp(g_cloud[i].mount, path)) return &g_cloud[i];
     return NULL;
+}
+
+// The remote a cloud folder is: its mount (ours or the user's own rclone mount), or our folder for it by name.
+static Cloud *cloud_at(const char *path) {
+    Cloud *c = cloud_for_mount(path);
+    if (c || !path_is_cloud_root(path)) return c;
+    return cloud_find(path_basename(path));
+}
+
+// What a remote really is: a server reached through rclone (its share protocol, so it looks like a network share of
+// that kind), or -1 for a cloud service, which keeps its own logo.
+static int cloud_share_protocol(const Cloud *c) {
+    if (!c) return -1;
+    if (!strcmp(c->type, "sftp")) return SHARE_PROTOCOL_SSH;
+    if (!strcmp(c->type, "ftp")) return SHARE_PROTOCOL_FTP;
+    if (!strcmp(c->type, "smb")) return SHARE_PROTOCOL_SMB;
+    if (!strcmp(c->type, "webdav") || !strcmp(c->type, "http")) return SHARE_PROTOCOL_WEBDAV;
+    return -1;
 }
 
 static bool cloud_busy(const Cloud *c) { return c->state == CS_STARTING || c->state == CS_RETRY; }
