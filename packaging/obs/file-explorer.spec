@@ -30,6 +30,8 @@ Recommends:     libturbojpeg0
 %else
 Recommends:     turbojpeg
 %endif
+Recommends:     libmpv.so.2()(64bit)
+Recommends:     libpoppler-glib.so.8()(64bit)
 Suggests:       rclone
 
 %description
