@@ -14006,6 +14006,14 @@ static bool pdfv_wheel(SDL_MouseWheelEvent *w, f32 wy);
 static bool pdfv_click(f32 x, f32 y, int button);
 static bool pdfv_motion(f32 x, f32 y);
 static bool pdfv_up(void);
+// Quick Look's Markdown viewer (mdview.c, included after render.c)
+static void mdv_close(void);
+static bool mdv_sync(const char *path);
+static bool mdv_busy(void);
+static void mdv_draw(Rect b, f32 icon_x, f32 icon_y, f32 icon_s, const char *name);
+static bool mdv_wheel(f32 wy);
+static bool mdv_key(SDL_KeyboardEvent *k);
+static bool mdv_click(f32 x, f32 y, int button);
 
 // Quick Look: Space opens it over the window, Space / Esc closes it. The preview is asked for again at the window's
 // size (the panel's is too small to fill it) and once more at the panel's when it closes.
@@ -14013,6 +14021,7 @@ static void ql_toggle(void) {
     A.ql_on = !A.ql_on;
     if (!A.ql_on) medv_close();
     if (!A.ql_on) pdfv_close();
+    if (!A.ql_on) mdv_close();
     A.ql_scroll = 0;
     A.ql_placed = NULL;
     A.ql_drag = false;
@@ -14089,6 +14098,7 @@ static bool g_caret_anim; // set by text-field drawing when caret blink/slide ne
 #include "render.c"
 #include "mediaview.c"
 #include "pdfview.c"
+#include "mdview.c"
 #include "ribbon.c"
 
 // --- start at login (XDG autostart entry) and the tray icon --------------------------------------------------
@@ -14520,6 +14530,7 @@ static bool shot_ready(void) {
         if ((A.tabs[i]->term && !term_settled(A.tabs[i]->term)) || (A.tabs[i]->dock && !term_settled(A.tabs[i]->dock))) ready = false; // a shell prompt takes a moment
     if (git_busy() || du_busy() || snapview_busy() || (g_cmp.on && !cmp_ready()) || medv_busy()) ready = false;
     if (git_busy() || du_busy() || snapview_busy() || (g_cmp.on && !cmp_ready()) || pdfv_busy()) ready = false;
+    if (git_busy() || du_busy() || snapview_busy() || (g_cmp.on && !cmp_ready()) || mdv_busy()) ready = false;
     if ((theme_is_system() || icon_system_selected()) && !g_desktop.known) ready = false; // the desktop's look
     for (int i = 0; i < g_nsysicons; i++)
         if (g_sysicons[i].state == SYSI_PENDING) ready = false; // and its icons

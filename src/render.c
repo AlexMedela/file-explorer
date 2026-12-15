@@ -4862,7 +4862,10 @@ static void draw_quicklook(void) {
     PreviewResult *pv = A.pv && !strcmp(A.pv->path, A.pv_want) ? A.pv : NULL;
     bool media = medv_sync(!is_dir && e && !pane_is_archive(p) ? A.pv_path : ""); // (libmpv there: plays it)
     bool pdf = pdfv_sync(!media && !is_dir && e && !pane_is_archive(p) ? A.pv_want : "", A.pv_mtime); // (Poppler there: the PDF viewer instead of its thumbnail)
-    bool pic = !media && !pdf && pv && pv->kind == PV_IMAGE && A.pv_tex, text = !media && !pdf && pv && pv->kind == PV_TEXT && pv->text && A.mono_path;
+    bool md = !media && !pdf && !is_dir && !A.pv_line && e && !pane_is_archive(p) && mdv_sync(A.pv_path); // (Markdown: formatted; contents-search matches keep the raw line view)
+    if (media || pdf || is_dir || A.pv_line || !e) mdv_sync("");
+    bool special = media || pdf || md;
+    bool pic = !special && pv && pv->kind == PV_IMAGE && A.pv_tex, text = !special && pv && pv->kind == PV_TEXT && pv->text && A.mono_path;
     A.r_ql_track = A.r_ql_thumb = (Rect){0};
     draw_rect(0, 0, (f32)A.W, (f32)A.H, CA(0x000000, 0.55f));
 
@@ -4884,7 +4887,7 @@ static void draw_quicklook(void) {
             cw = CLAMP(roundf((f32)vw * sc) + pad * 2, MIN(maxw, roundf(S(560))), maxw);
             ch = CLAMP(roundf((f32)vh * sc) + hh + pad * 2 + bar, minh, maxh);
         } else cw = MIN(maxw, roundf(S(560))), ch = minh;
-    } else if (!text && !pdf) cw = minw, ch = minh;
+    } else if (!text && !pdf && !md) cw = minw, ch = minh;
     Rect r = {roundf(((f32)A.W - cw) * 0.5f), roundf(((f32)A.H - ch) * 0.5f), cw, ch};
     A.r_ql = r;
     draw_rrect(r.x, r.y, r.w, r.h, S(12), C(COL_POPUP));
@@ -4937,7 +4940,10 @@ static void draw_quicklook(void) {
         f32 vh = b.h - medv_bar_h(), is = roundf(MIN(S(128), vh * 0.6f)), ix = roundf(b.x + (b.w - is) * 0.5f), iy = roundf(b.y + (vh - is) * 0.4f);
         medv_draw(b, ix, iy, is, name);
     } else if (pdf) pdfv_draw(b);
-    else if (pic) {
+    else if (md) {
+        f32 is = roundf(MIN(S(128), b.h * 0.45f)), ix = roundf(b.x + (b.w - is) * 0.5f), iy = roundf(b.y + (b.h - is) * 0.35f);
+        mdv_draw(b, ix, iy, is, name);
+    } else if (pic) {
         f32 iw = roundf((f32)pv->w * sc), ih = roundf((f32)pv->h * sc);
         SDL_FRect dst = {roundf(b.x + (b.w - iw) * 0.5f), roundf(b.y + (b.h - ih) * 0.5f), iw, ih};
         draw_flush();
