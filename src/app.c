@@ -14951,6 +14951,9 @@ static void usage(void) {
            "  Folders open as tabs, files open their folder with the file selected. If File Explorer is already\n"
            "  running they open in that window (Options > Behaviour), unless --new-window / -n is given;\n"
            "  launched again without paths, it opens a new window.\n"
+           "       file-explorer --pick file|files|dir|save --out FILE [PATH]\n"
+           "  A file chooser window: writes the chosen path(s) to FILE, one per line, nothing on Cancel\n"
+           "  (what Options > Integration > File chooser for other apps hands to xdg-desktop-portal-termfilechooser).\n"
            "       file-explorer --bench PATH [QUERY]    time listing, sorting, repositories, folder sizes (headless)\n"
            "       file-explorer --bench-frames N [PATH] time drawing N frames while the list scrolls\n"
            "       file-explorer --screenshot OUT.bmp [PATH...]\n");
