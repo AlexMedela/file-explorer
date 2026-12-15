@@ -204,6 +204,11 @@ static bool theme_is_system(void) {
     return g_theme_cur >= 0 && g_theme_cur < g_nthemes && !g_themes[g_theme_cur].file[0] && !strcmp(g_themes[g_theme_cur].name, "System");
 }
 
+// Theme "Noctalia": always uses Noctalia's primary colour as its accent.
+static bool theme_is_noctalia(void) {
+    return g_theme_cur >= 0 && g_theme_cur < g_nthemes && !g_themes[g_theme_cur].file[0] && !strcmp(g_themes[g_theme_cur].name, "Noctalia");
+}
+
 // A part's background moved towards black (negative) or white by its brightness setting; always from the theme's
 // own colour, so changing it twice doesn't add up.
 static u32 surface_adjust(u32 c, int part) {
@@ -325,7 +330,7 @@ static void theme_apply(void) {
     T.preview_bg = surface_adjust(T.preview_bg, SURF_PREVIEW);
     T.popup = surface_adjust(T.popup, SURF_POPUP);
     T.popup_border = surface_adjust(T.popup_border, SURF_POPUP);
-    u32 accent = g_accent_desktop && g_desktop.accent ? g_desktop.accent : g_accent_custom ? g_accent_custom : theme_is_system() ? g_desktop.accent : 0;
+    u32 accent = theme_is_noctalia() ? 0 : g_accent_desktop && g_desktop.accent ? g_desktop.accent : g_accent_custom ? g_accent_custom : theme_is_system() ? g_desktop.accent : 0;
     if (accent) {
         u32 a = accent & 0xFFFFFF;
         bool light = theme_is_light(&T);
@@ -436,6 +441,178 @@ static int cmp_theme_entry(const void *a, const void *b) {
     return natcmp(((const ThemeEntry *)a)->name, ((const ThemeEntry *)b)->name);
 }
 
+// Theme "Noctalia": the Noctalia shell's current colours, read when themes are listed (at start): change
+// Noctalia's theme, restart the app. Prefers the newest of gtk-4.0/noctalia.css, gtk-3.0/noctalia.css (Noctalia v5+)
+// and noctalia/colors.json (legacy Quickshell Noctalia); folders, highlight, warn and ok keep the built-in Dark / Light
+// ones (whichever the surface is closer to). False (not listed) without any readable source.
+static bool noctalia_json_color(const char *js, const char *key, u32 *out) {
+    char k[40];
+    snprintf(k, sizeof k, "\"%s\"", key);
+    const char *p = strstr(js, k);
+    if (!p) return false;
+    p += strlen(k);
+    while (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r' || *p == ':') p++;
+    return *p == '"' && parse_hex_color(p + 1, out);
+}
+
+static bool noctalia_css_color(const char *css, const char *name, u32 *out) {
+    size_t nlen = strlen(name);
+    for (const char *p = css; *p; ) {
+        while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') p++;
+        if (!strncmp(p, "@define-color", 13) && (p[13] == ' ' || p[13] == '\t')) {
+            const char *q = p + 13;
+            while (*q == ' ' || *q == '\t') q++;
+            if (!strncmp(q, name, nlen) && (q[nlen] == ' ' || q[nlen] == '\t')) {
+                q += nlen;
+                while (*q == ' ' || *q == '\t') q++;
+                if (*q == '#') {
+                    char hex[16];
+                    size_t k = 0;
+                    while (q[k] && q[k] != ';' && q[k] != ' ' && q[k] != '\t' && q[k] != '\r' && q[k] != '\n' && k + 1 < sizeof hex)
+                        hex[k] = q[k], k++;
+                    hex[k] = 0;
+                    if (parse_hex_color(hex, out)) return true;
+                }
+            }
+        }
+        while (*p && *p != '\n') p++;
+    }
+    return false;
+}
+
+typedef struct {
+    u32 bg, var, hdr, popup, text, dim, outline, primary, on_primary, error;
+    bool has_var, has_hdr, has_popup, has_dim, has_outline, has_on_primary, has_error;
+} NoctaliaRaw;
+
+static bool noctalia_parse_css(const char *buf, NoctaliaRaw *r) {
+    memset(r, 0, sizeof *r);
+    if (!(noctalia_css_color(buf, "view_bg_color", &r->bg) || noctalia_css_color(buf, "window_bg_color", &r->bg))) return false;
+    if (!(noctalia_css_color(buf, "view_fg_color", &r->text) || noctalia_css_color(buf, "window_fg_color", &r->text))) return false;
+    if (!(noctalia_css_color(buf, "accent_bg_color", &r->primary) || noctalia_css_color(buf, "accent_color", &r->primary))) return false;
+    r->has_var = noctalia_css_color(buf, "sidebar_bg_color", &r->var)
+        || noctalia_css_color(buf, "card_bg_color", &r->var)
+        || noctalia_css_color(buf, "popover_bg_color", &r->var);
+    r->has_hdr = noctalia_css_color(buf, "headerbar_bg_color", &r->hdr);
+    r->has_popup = noctalia_css_color(buf, "popover_bg_color", &r->popup);
+    r->has_on_primary = noctalia_css_color(buf, "accent_fg_color", &r->on_primary);
+    r->has_error = noctalia_css_color(buf, "error_bg_color", &r->error)
+        || noctalia_css_color(buf, "destructive_bg_color", &r->error);
+    return true;
+}
+
+static bool noctalia_parse_json(const char *buf, NoctaliaRaw *r) {
+    memset(r, 0, sizeof *r);
+    if (!noctalia_json_color(buf, "mSurface", &r->bg) || !noctalia_json_color(buf, "mOnSurface", &r->text)
+        || !noctalia_json_color(buf, "mPrimary", &r->primary))
+        return false;
+    r->has_var = noctalia_json_color(buf, "mSurfaceVariant", &r->var);
+    r->has_dim = noctalia_json_color(buf, "mOnSurfaceVariant", &r->dim);
+    r->has_outline = noctalia_json_color(buf, "mOutline", &r->outline);
+    r->has_on_primary = noctalia_json_color(buf, "mOnPrimary", &r->on_primary);
+    r->has_error = noctalia_json_color(buf, "mError", &r->error);
+    return true;
+}
+
+static bool theme_noctalia(Theme *out) {
+    const char *xdg = getenv("XDG_CONFIG_HOME"), *home = getenv("HOME");
+    char base[PATH_MAX];
+    if (xdg && xdg[0] == '/') snprintf(base, sizeof base, "%s", xdg);
+    else if (home) snprintf(base, sizeof base, "%s/.config", home);
+    else return false;
+    static const struct { const char *rel; bool css; } srcs[3] = {
+        {"gtk-4.0/noctalia.css", true},
+        {"gtk-3.0/noctalia.css", true},
+        {"noctalia/colors.json", false},
+    };
+    typedef struct { char path[PATH_MAX]; time_t mtime; int prio; bool css; } NoctaliaCand;
+    NoctaliaCand cand[3];
+    int nc = 0;
+    for (int i = 0; i < 3; i++) {
+        char p[PATH_MAX];
+        if (snprintf(p, sizeof p, "%s/%s", base, srcs[i].rel) >= (int)sizeof p) continue;
+        struct stat st;
+        if (stat(p, &st) != 0 || !S_ISREG(st.st_mode)) continue;
+        snprintf(cand[nc].path, sizeof cand[nc].path, "%s", p);
+        cand[nc].mtime = st.st_mtime;
+        cand[nc].prio = i;
+        cand[nc].css = srcs[i].css;
+        nc++;
+    }
+    for (int i = 0; i < nc; i++) {
+        for (int j = i + 1; j < nc; j++) {
+            if (cand[j].mtime > cand[i].mtime || (cand[j].mtime == cand[i].mtime && cand[j].prio < cand[i].prio)) {
+                NoctaliaCand tmp = cand[i]; cand[i] = cand[j]; cand[j] = tmp;
+            }
+        }
+    }
+    NoctaliaRaw r;
+    bool ok = false;
+    for (int i = 0; i < nc && !ok; i++) {
+        FILE *f = fopen(cand[i].path, "rb");
+        if (!f) continue;
+        char buf[16384];
+        size_t n = fread(buf, 1, sizeof buf - 1, f);
+        fclose(f);
+        buf[n] = 0;
+        ok = cand[i].css ? noctalia_parse_css(buf, &r) : noctalia_parse_json(buf, &r);
+    }
+    if (!ok) return false;
+    u32 bg = r.bg, text = r.text, primary = r.primary;
+    bool light = rgb_luma(bg) > 0.5f;
+    u32 ink = light ? 0x000000 : 0xFFFFFF; // (towards more contrast)
+    u32 var = r.has_var ? r.var : (light ? rgb_mix(bg, 0x000000, 0.05f) : rgb_mix(bg, text, 0.08f));
+    u32 hdr = r.has_hdr ? r.hdr : bg;
+    u32 popup = r.has_popup ? r.popup : var;
+    u32 dim = r.has_dim ? r.dim : rgb_mix(text, bg, 0.30f);
+    u32 outline = r.has_outline ? r.outline : rgb_mix(text, bg, 0.52f);
+    u32 on_primary = r.has_on_primary ? r.on_primary : (rgb_luma(primary) > 0.55f ? 0x111111 : 0xFFFFFF);
+    u32 error = r.has_error ? r.error : (light ? g_theme_light.danger : g_theme_dark.danger);
+    Theme t = light ? g_theme_light : g_theme_dark;
+    t.bg = bg;
+    t.sidebar = var;
+    t.toolbar = hdr;
+    t.tabbar = hdr == bg ? rgb_mix(bg, var, 0.45f) : var;
+    t.preview_bg = rgb_mix(bg, var, 0.50f);
+    t.sunken = light ? rgb_mix(bg, 0x000000, 0.05f) : rgb_mix(bg, 0x000000, 0.30f);
+    t.popup = popup;
+    t.field = rgb_mix(var, text, light ? 0.04f : 0.07f);
+    t.field_hover = rgb_mix(var, text, light ? 0.09f : 0.13f);
+    t.hover = rgb_mix(bg, text, 0.06f);
+    t.border = rgb_mix(bg, outline, 0.30f);
+    t.popup_border = rgb_mix(popup, outline, 0.45f);
+    t.divider = light ? rgb_mix(bg, text, 0.14f) : rgb_mix(bg, 0x000000, 0.45f);
+    t.text = text;
+    t.text_strong = rgb_mix(text, ink, 0.50f);
+    t.text2 = rgb_mix(text, bg, 0.12f);
+    t.text_dim = dim;
+    t.text_faint = outline;
+    t.text_hidden = rgb_mix(dim, bg, 0.30f);
+    t.accent = primary;
+    t.accent_hover = rgb_mix(primary, ink, 0.12f);
+    t.on_accent = on_primary;
+    t.sel = rgb_mix(bg, primary, light ? 0.22f : 0.26f);
+    t.sel_focus = rgb_mix(bg, primary, light ? 0.34f : 0.38f);
+    t.sel_idle = rgb_mix(bg, text, 0.12f);
+    bool sel_light = rgb_luma(t.sel_focus) > 0.55f;
+    t.sel_text = sel_light ? 0x111111 : 0xFFFFFF;
+    t.sel_dim = sel_light ? rgb_mix(0x111111, t.sel_focus, 0.28f) : rgb_mix(0xFFFFFF, t.sel_focus, 0.25f);
+    t.control = rgb_mix(var, text, light ? 0.04f : 0.07f);
+    t.control_hover = rgb_mix(var, text, light ? 0.09f : 0.14f);
+    t.control_off = var;
+    t.chip = rgb_mix(var, text, light ? 0.06f : 0.10f);
+    t.tab_hover = rgb_mix(t.tabbar, text, 0.05f);
+    t.track = var;
+    t.scroll = rgb_mix(bg, outline, 0.55f);
+    t.scroll_hover = rgb_mix(outline, text, 0.20f);
+    t.alt_row = rgb_mix(bg, text, 0.025f);
+    t.group_text = rgb_mix(primary, text, 0.30f);
+    t.danger = error;
+    t.danger_text = rgb_mix(error, text, 0.20f);
+    *out = t;
+    return true;
+}
+
 // Built-ins first, then *.json files from the themes folder (sorted by name).
 static void themes_scan(void) {
     char keep[64];
@@ -450,6 +627,13 @@ static void themes_scan(void) {
         snprintf(e->name, sizeof e->name, "%s", builtin[i].name);
         e->file[0] = 0;
         e->t = *builtin[i].t;
+    }
+    Theme nt;
+    if (theme_noctalia(&nt)) { // (only listed when Noctalia's colours are present)
+        ThemeEntry *e = &g_themes[g_nthemes++];
+        snprintf(e->name, sizeof e->name, "Noctalia");
+        e->file[0] = 0;
+        e->t = nt;
     }
     int nbuiltin = g_nthemes;
     char dir[PATH_MAX];

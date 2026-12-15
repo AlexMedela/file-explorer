@@ -917,6 +917,7 @@ static bool opt_hidden(int id) {
     if (id == OPT_BADGE_BORDER_COLOR) return A.badge_border != BADGE_BORDER_CUSTOM;
     if (id == OPT_BADGE_BORDER_WIDTH) return A.badge_border == BADGE_BORDER_NONE;
     if (id == OPT_THEME_LIGHT || id == OPT_THEME_DARK) return !theme_is_system();
+    if (id == OPT_ACCENT || id == OPT_ACCENT_DESKTOP) return theme_is_noctalia();
     if (id == OPT_UPD_HOW) return !upd_how_cmd(); // (only a command to copy; the version row says how it updates)
     return (id == OPT_IG_UPDATES || id == OPT_UPD_AUTO) && !upd_can_install();
 }
