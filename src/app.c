@@ -13992,12 +13992,27 @@ static bool medv_key(SDL_KeyboardEvent *k);
 static bool medv_click(f32 x, f32 y, int button);
 static bool medv_motion(f32 x, f32 y);
 static bool medv_up(void);
+// Quick Look's PDF viewer (pdfview.c, included after render.c)
+static void pdfv_close(void);
+static void pdfv_shutdown(void);
+static bool pdfv_sync(const char *path, i64 mtime);
+static bool pdfv_active(void);
+static bool pdfv_busy(void);
+static int pdfv_pages(void);
+static void pdfv_draw(Rect b);
+static bool pdfv_key(SDL_KeyboardEvent *k);
+static bool pdfv_text(const char *text);
+static bool pdfv_wheel(SDL_MouseWheelEvent *w, f32 wy);
+static bool pdfv_click(f32 x, f32 y, int button);
+static bool pdfv_motion(f32 x, f32 y);
+static bool pdfv_up(void);
 
 // Quick Look: Space opens it over the window, Space / Esc closes it. The preview is asked for again at the window's
 // size (the panel's is too small to fill it) and once more at the panel's when it closes.
 static void ql_toggle(void) {
     A.ql_on = !A.ql_on;
     if (!A.ql_on) medv_close();
+    if (!A.ql_on) pdfv_close();
     A.ql_scroll = 0;
     A.ql_placed = NULL;
     A.ql_drag = false;
@@ -14073,6 +14088,7 @@ static bool g_caret_anim; // set by text-field drawing when caret blink/slide ne
 
 #include "render.c"
 #include "mediaview.c"
+#include "pdfview.c"
 #include "ribbon.c"
 
 // --- start at login (XDG autostart entry) and the tray icon --------------------------------------------------
@@ -14503,6 +14519,7 @@ static bool shot_ready(void) {
     for (int i = 0; i < A.ntabs; i++)
         if ((A.tabs[i]->term && !term_settled(A.tabs[i]->term)) || (A.tabs[i]->dock && !term_settled(A.tabs[i]->dock))) ready = false; // a shell prompt takes a moment
     if (git_busy() || du_busy() || snapview_busy() || (g_cmp.on && !cmp_ready()) || medv_busy()) ready = false;
+    if (git_busy() || du_busy() || snapview_busy() || (g_cmp.on && !cmp_ready()) || pdfv_busy()) ready = false;
     if ((theme_is_system() || icon_system_selected()) && !g_desktop.known) ready = false; // the desktop's look
     for (int i = 0; i < g_nsysicons; i++)
         if (g_sysicons[i].state == SYSI_PENDING) ready = false; // and its icons
@@ -15366,6 +15383,7 @@ int main(int argc, char **argv) {
     }
     if (A.trash_job) { atomic_store(&A.trash_job->cancel, 1); stats_release(A.trash_job); A.trash_job = NULL; }
     medv_shutdown(); // (the player stops first: its sound, its threads)
+    pdfv_shutdown();
     recent_save();
     if (!A.screenshot) settings_save();
     borg_shutdown();
