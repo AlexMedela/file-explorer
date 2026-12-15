@@ -369,6 +369,25 @@ static void md_run(int font, u32 col, u8 style, f32 x, f32 y, f32 w, const char 
     g_md.ntxt += len;
 }
 
+// A line of a code block, wrapped to the block's width (at a space when one is near the end, else mid-word) so a long
+// line stays inside its box; continuation lines are indented a little. Returns y under it.
+static f32 md_code_line(Font *mf, const char *s, int len, f32 x, f32 y, f32 maxw, f32 lh) {
+    f32 ind = 0;
+    while (len > 0) {
+        int n = text_fit_len(mf, s, len, MAX(maxw - ind, S(40)));
+        if (n <= 0) { n = 1; while (n < len && ((u8)s[n] & 0xC0) == 0x80) n++; } // (not even one character fits: one anyway)
+        if (n < len) { // break after the last space in the latter part of the piece, when there is one
+            for (int k = n; k > n / 2; k--)
+                if (s[k - 1] == ' ') { n = k; break; }
+        }
+        md_run(MDF_MONO, COL_TEXT2, MDS_CODE | 0x80, x + ind, y, text_width(mf, s, n), s, n, -1); // (0x80: in a block)
+        s += n, len -= n, y += lh;
+        if (len > 0 && !ind) ind = text_width(mf, "  ", 2);
+        while (len > 0 && *s == ' ') s++, len--; // (a wrapped line doesn't start with the space it broke at)
+    }
+    return y;
+}
+
 static int md_tok_font(u8 style, int base) {
     if (style & MDS_CODE) return MDF_MONO;
     if (base >= MDF_H1) return base;
@@ -542,8 +561,7 @@ static void md_layout(f32 W) {
                     if (cl[i] == '\t') for (int k = 0; k < 4; k++) exp[o++] = ' ';
                     else exp[o++] = cl[i];
                 }
-                if (o) md_run(MDF_MONO, COL_TEXT2, MDS_CODE | 0x80, x0 + pad, y, text_width(mf, exp, o), exp, o, -1); // (0x80: in a block)
-                y += lh;
+                y = o ? md_code_line(mf, exp, o, x0 + pad, y, W - x0 - pad * 2, lh) : y + lh;
                 cl = ce < end ? ce + 1 : end;
             }
             y += pad;
@@ -607,17 +625,50 @@ static void md_layout(f32 W) {
                     nr++;
                     rl = re < end ? re + 1 : end;
                 }
-                // column widths: what the cells need, shrunk to fit
-                f32 cw[MAXC] = {0}, pad = roundf(S(8)), sum = 0;
+                // column widths: what the cells need on one line (cw), and at least their longest word (cmin). Too wide:
+                // each column gets its longest word, the room left is shared evenly, a column taking no more than it needs
+                // (so a narrow column like a key's stays whole beside a long description, not squeezed into it)
+                f32 cw[MAXC] = {0}, cmin[MAXC] = {0}, pad = roundf(S(8)), sum = 0;
                 for (int r = 0; r < nr; r++)
                     for (int c = 0; c < ncol[r]; c++) {
                         md_tokens(rows_s[r][c], rows_l[r][c], r ? 0 : MDS_BOLD);
-                        f32 w = 0;
-                        for (int k = 0; k < g_mt.n; k++) w += text_width(md_font(md_tok_font(g_mt.t[k].style, MDF_BODY)), g_mt.buf + g_mt.t[k].off, g_mt.t[k].len) + (g_mt.t[k].space ? text_width(body, " ", 1) : 0);
+                        f32 w = 0, word = 0;
+                        for (int k = 0; k < g_mt.n; k++) {
+                            f32 tw = text_width(md_font(md_tok_font(g_mt.t[k].style, MDF_BODY)), g_mt.buf + g_mt.t[k].off, g_mt.t[k].len);
+                            if (g_mt.t[k].space) word = 0;
+                            word += tw;
+                            cmin[c] = MAX(cmin[c], word + pad * 2);
+                            w += tw + (g_mt.t[k].space ? text_width(body, " ", 1) : 0);
+                        }
                         cw[c] = MAX(cw[c], w + pad * 2);
                     }
                 for (int c = 0; c < cols; c++) sum += cw[c];
-                f32 avail = W - x0, k = sum > avail ? avail / sum : 1.f;
+                f32 avail = W - x0, k = 1.f;
+                if (sum > avail) {
+                    f32 smin = 0;
+                    for (int c = 0; c < cols; c++) smin += cmin[c];
+                    if (smin >= avail) { // not even the longest words fit: those, shrunk alike
+                        for (int c = 0; c < cols; c++) cw[c] = cmin[c];
+                        k = avail / smin;
+                    } else {
+                        f32 got[MAXC], left = avail - smin;
+                        bool done[MAXC] = {0};
+                        for (int c = 0; c < cols; c++) got[c] = cmin[c];
+                        for (int open = cols; open > 0 && left > 0.5f;) { // water-filling: equal shares, capped at the need
+                            f32 share = left / (f32)open;
+                            bool capped = false;
+                            for (int c = 0; c < cols; c++)
+                                if (!done[c] && cw[c] - got[c] <= share) { left -= cw[c] - got[c], got[c] = cw[c], done[c] = true, open--, capped = true; }
+                            if (!capped) {
+                                for (int c = 0; c < cols; c++) if (!done[c]) got[c] += share;
+                                left = 0;
+                            }
+                        }
+                        for (int c = 0; c < cols; c++) cw[c] = got[c];
+                    }
+                    sum = 0;
+                    for (int c = 0; c < cols; c++) sum += cw[c];
+                }
                 f32 rh = roundf(body->line_h * 1.6f), y0 = y;
                 for (int r = 0; r < nr; r++) {
                     f32 cx = x0, rowh = rh;
@@ -708,8 +759,7 @@ static void md_layout(f32 W) {
                 for (int k = 0; k < 4 && a < ce && *a == ' '; k++) a++;
                 int len = (int)(ce - a);
                 if (len && a[len - 1] == '\r') len--;
-                if (len) md_run(MDF_MONO, COL_TEXT2, MDS_CODE | 0x80, x0 + pad, y, text_width(mf, a, len), a, len, -1);
-                y += lh;
+                y = len ? md_code_line(mf, a, len, x0 + pad, y, W - x0 - pad * 2, lh) : y + lh;
                 cl = ce < end ? ce + 1 : end;
             }
             while (y - lh > y0 + pad && g_md.nruns && g_md.runs[g_md.nruns - 1].y < y - lh - 1) y -= lh; // (trailing blank lines)
