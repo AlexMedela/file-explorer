@@ -701,6 +701,8 @@ static struct {
     int ql_total, ql_vis;        //   lines in the text / on screen
     bool ql_drag;                //   the thumb held
     f32 ql_drag_off;
+    int ql_volume;               //   the player's volume, 0-100 (remembered)
+    bool ql_mute;
     f32 preview_w; // logical px
     f32 side_w;    // sidebar width, logical px (drag its edge)
     Rect r_sdiv;   // the sidebar's draggable edge
@@ -13973,6 +13975,45 @@ static void preview_toggle(void) {
     A.redraw = true;
 }
 
+// Quick Look's media player (mediaview.c, included after render.c)
+static void medv_close(void);
+static void medv_shutdown(void);
+static bool medv_sync(const char *path);
+static bool medv_active(void);
+static bool medv_busy(void);
+static bool medv_dims(int *w, int *h);
+static bool medv_audio_only(void);
+static f32 medv_bar_h(void);
+static bool medv_anim(void);
+static void medv_draw(Rect b, f32 icon_x, f32 icon_y, f32 icon_s, const char *name);
+static int medv_wait_ms(void);
+static void medv_tick(void);
+static bool medv_key(SDL_KeyboardEvent *k);
+static bool medv_click(f32 x, f32 y, int button);
+static bool medv_motion(f32 x, f32 y);
+static bool medv_up(void);
+// Quick Look's PDF viewer (pdfview.c, included after render.c)
+static void pdfv_close(void);
+static void pdfv_shutdown(void);
+static bool pdfv_sync(const char *path, i64 mtime);
+static bool pdfv_active(void);
+static bool pdfv_busy(void);
+static int pdfv_pages(void);
+static void pdfv_draw(Rect b);
+static bool pdfv_key(SDL_KeyboardEvent *k);
+static bool pdfv_text(const char *text);
+static bool pdfv_wheel(SDL_MouseWheelEvent *w, f32 wy);
+static bool pdfv_click(f32 x, f32 y, int button);
+static bool pdfv_motion(f32 x, f32 y);
+static bool pdfv_up(void);
+// Quick Look's Markdown viewer (mdview.c, included after render.c)
+static void mdv_close(void);
+static bool mdv_sync(const char *path);
+static bool mdv_busy(void);
+static void mdv_draw(Rect b, f32 icon_x, f32 icon_y, f32 icon_s, const char *name);
+static bool mdv_wheel(f32 wy);
+static bool mdv_key(SDL_KeyboardEvent *k);
+static bool mdv_click(f32 x, f32 y, int button);
 // Quick Look's archive viewer (arcview.c, included after render.c)
 static void arcv_close(void);
 static bool arcv_sync(const char *path);
@@ -13986,6 +14027,9 @@ static bool arcv_key(SDL_KeyboardEvent *k);
 // size (the panel's is too small to fill it) and once more at the panel's when it closes.
 static void ql_toggle(void) {
     A.ql_on = !A.ql_on;
+    if (!A.ql_on) medv_close();
+    if (!A.ql_on) pdfv_close();
+    if (!A.ql_on) mdv_close();
     if (!A.ql_on) arcv_close();
     A.ql_scroll = 0;
     A.ql_placed = NULL;
@@ -14061,6 +14105,9 @@ static bool g_caret_anim; // set by text-field drawing when caret blink/slide ne
 #include "input.c"
 
 #include "render.c"
+#include "mediaview.c"
+#include "pdfview.c"
+#include "mdview.c"
 #include "arcview.c"
 #include "ribbon.c"
 
@@ -14491,7 +14538,7 @@ static bool shot_ready(void) {
         if (g_thumbs[i].state == 1) ready = false; // wait for visible thumbnails
     for (int i = 0; i < A.ntabs; i++)
         if ((A.tabs[i]->term && !term_settled(A.tabs[i]->term)) || (A.tabs[i]->dock && !term_settled(A.tabs[i]->dock))) ready = false; // a shell prompt takes a moment
-    if (git_busy() || du_busy() || snapview_busy() || (g_cmp.on && !cmp_ready()) || arcv_busy()) ready = false;
+    if (git_busy() || du_busy() || snapview_busy() || (g_cmp.on && !cmp_ready()) || medv_busy() || pdfv_busy() || mdv_busy() || arcv_busy()) ready = false;
     if ((theme_is_system() || icon_system_selected()) && !g_desktop.known) ready = false; // the desktop's look
     for (int i = 0; i < g_nsysicons; i++)
         if (g_sysicons[i].state == SYSI_PENDING) ready = false; // and its icons
@@ -14940,6 +14987,9 @@ static void usage(void) {
            "  Folders open as tabs, files open their folder with the file selected. If File Explorer is already\n"
            "  running they open in that window (Options > Behaviour), unless --new-window / -n is given;\n"
            "  launched again without paths, it opens a new window.\n"
+           "       file-explorer --pick file|files|dir|save --out FILE [PATH]\n"
+           "  A file chooser window: writes the chosen path(s) to FILE, one per line, nothing on Cancel\n"
+           "  (what Options > Integration > File chooser for other apps hands to xdg-desktop-portal-termfilechooser).\n"
            "       file-explorer --bench PATH [QUERY]    time listing, sorting, repositories, folder sizes (headless)\n"
            "       file-explorer --bench-frames N [PATH] time drawing N frames while the list scrolls\n"
            "       file-explorer --screenshot OUT.bmp [PATH...]\n");
@@ -15294,11 +15344,12 @@ int main(int argc, char **argv) {
         else if (loading || A.screenshot || ops_busy() || watch_pending() || A.search_due || A.pal_pending || sheet_busy())
             got = SDL_WaitEventTimeout(&e, MIN((loading || watch_pending() || A.search_due) ? 30 : ops_moving() ? 16 : 100,
                                                tip_ms > 0 ? tip_ms : INT_MAX));
-        else if (addon_wait_ms() > 0 || git_wait_ms() > 0 || cloud_wait_ms() > 0 || borg_wait_ms() > 0 || tip_ms > 0 || disk_health_wait_ms() > 0) {
-            // add-on / cloud status, .git polls, unused Borg mounts, a tooltip
+        else if (addon_wait_ms() > 0 || git_wait_ms() > 0 || cloud_wait_ms() > 0 || borg_wait_ms() > 0 || tip_ms > 0 || disk_health_wait_ms() > 0 ||
+                 medv_wait_ms() > 0) {
+            // add-on / cloud status, .git polls, unused Borg mounts, a tooltip, Quick Look's playing time
             int t = INT_MAX;
-            int w[] = {addon_wait_ms(), git_wait_ms(), cloud_wait_ms(), borg_wait_ms(), tip_ms, disk_health_wait_ms()};
-            for (int k = 0; k < 6; k++) if (w[k] > 0) t = MIN(t, w[k]);
+            int w[] = {addon_wait_ms(), git_wait_ms(), cloud_wait_ms(), borg_wait_ms(), tip_ms, disk_health_wait_ms(), medv_wait_ms()};
+            for (int k = 0; k < (int)ARRAY_COUNT(w); k++) if (w[k] > 0) t = MIN(t, w[k]);
             got = SDL_WaitEventTimeout(&e, t);
         }
         else got = SDL_WaitEvent(&e);
@@ -15330,6 +15381,7 @@ int main(int argc, char **argv) {
         snap_tick();
         borg_tick();
         disk_health_tick();
+        medv_tick(); // (the playing time moves on: Quick Look's time and bar)
         tray_sync();
         layout();
         for (int i = 0; i < A.ntabs; i++)
@@ -15349,6 +15401,8 @@ int main(int argc, char **argv) {
         dock_free(A.tabs[i]);
     }
     if (A.trash_job) { atomic_store(&A.trash_job->cancel, 1); stats_release(A.trash_job); A.trash_job = NULL; }
+    medv_shutdown(); // (the player stops first: its sound, its threads)
+    pdfv_shutdown();
     recent_save();
     if (!A.screenshot) settings_save();
     borg_shutdown();
