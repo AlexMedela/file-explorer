@@ -4866,7 +4866,9 @@ static void draw_quicklook(void) {
     if (media || pdf || is_dir || A.pv_line || !e) mdv_sync("");
     bool arc = !media && !pdf && !md && !is_dir && e && !pane_is_archive(p) && arcv_sync(A.pv_path); // (an archive: what it holds)
     if (media || pdf || md || is_dir || !e) arcv_sync("");
-    bool special = media || pdf || md || arc;
+    bool font = !media && !pdf && !md && !arc && !is_dir && e && !pane_is_archive(p) && fontv_sync(A.pv_path); // (a font: its letters)
+    if (media || pdf || md || arc || is_dir || !e) fontv_sync("");
+    bool special = media || pdf || md || arc || font;
     bool pic = !special && pv && pv->kind == PV_IMAGE && A.pv_tex, text = !special && pv && pv->kind == PV_TEXT && pv->text && A.mono_path;
     A.r_ql_track = A.r_ql_thumb = (Rect){0};
     draw_rect(0, 0, (f32)A.W, (f32)A.H, CA(0x000000, 0.55f));
@@ -4889,7 +4891,7 @@ static void draw_quicklook(void) {
             cw = CLAMP(roundf((f32)vw * sc) + pad * 2, MIN(maxw, roundf(S(560))), maxw);
             ch = CLAMP(roundf((f32)vh * sc) + hh + pad * 2 + bar, minh, maxh);
         } else cw = MIN(maxw, roundf(S(560))), ch = minh;
-    } else if (!text && !pdf && !md && !arc) cw = minw, ch = minh;
+    } else if (!text && !pdf && !md && !arc && !font) cw = minw, ch = minh;
     Rect r = {roundf(((f32)A.W - cw) * 0.5f), roundf(((f32)A.H - ch) * 0.5f), cw, ch};
     A.r_ql = r;
     draw_rrect(r.x, r.y, r.w, r.h, S(12), C(COL_POPUP));
@@ -4911,6 +4913,7 @@ static void draw_quicklook(void) {
         if (pdf && pdfv_pages())
             snprintf(info + strlen(info), sizeof info - strlen(info), "  \xC2\xB7  %d page%s", pdfv_pages(), pdfv_pages() == 1 ? "" : "s");
         if (arc) arcv_info(info + strlen(info), sizeof info - strlen(info));
+        if (font) fontv_info(info + strlen(info), sizeof info - strlen(info));
     }
     f32 cy = r.y + hh * 0.5f, kx = r.x + r.w - pad, cap = roundf(S(22));
     if (e) { // Open (what Enter does: the default app, or into a folder), rightmost
@@ -4949,7 +4952,8 @@ static void draw_quicklook(void) {
     } else if (arc) {
         f32 is = roundf(MIN(S(128), b.h * 0.45f)), ix = roundf(b.x + (b.w - is) * 0.5f), iy = roundf(b.y + (b.h - is) * 0.35f);
         arcv_draw(b, ix, iy, is, name);
-    } else if (pic) {
+    } else if (font) fontv_draw(b);
+    else if (pic) {
         f32 iw = roundf((f32)pv->w * sc), ih = roundf((f32)pv->h * sc);
         SDL_FRect dst = {roundf(b.x + (b.w - iw) * 0.5f), roundf(b.y + (b.h - ih) * 0.5f), iw, ih};
         draw_flush();

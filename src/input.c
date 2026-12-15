@@ -86,6 +86,7 @@ static bool ql_key(SDL_KeyboardEvent *k) {
     if (pdfv_key(k)) return true; // (a PDF: pages, zoom, a typed page number)
     if (mdv_key(k)) return true;
     if (arcv_key(k)) return true;
+    if (fontv_key(k)) return true;
     switch (k->key) {
     case SDLK_ESCAPE: ql_toggle(); return true;
     case SDLK_LEFT: case SDLK_UP: step = -1; break;
@@ -1115,6 +1116,7 @@ static void wheel_route(SDL_MouseWheelEvent *w, f32 wy) {
     if (A.ql_on && pdfv_wheel(w, wy)) return; // (a PDF: scrolls in pixels, Ctrl zooms)
     if (A.ql_on && mdv_wheel(wy)) return;
     if (A.ql_on && arcv_wheel(wy)) return;
+    if (A.ql_on && fontv_wheel(wy)) return;
     if (A.ql_on) { glide_by_eps(&A.ql_scroll, -wy * 3, (f32)MAX(0, A.ql_total - A.ql_vis), 0.01f); return; } // (its text, in lines)
     if (A.menu.open) { // scroll a tall menu; don't scroll what's underneath
         if (menu_sub_shown() && in_rect(g_menu_sub.r, w->mouse_x, w->mouse_y)) glide_by(&g_menu_sub.scroll, -wy * S(28) * 2, g_menu_sub.content_h - g_menu_sub.r.h);
