@@ -701,6 +701,8 @@ static struct {
     int ql_total, ql_vis;        //   lines in the text / on screen
     bool ql_drag;                //   the thumb held
     f32 ql_drag_off;
+    int ql_volume;               //   the player's volume, 0-100 (remembered)
+    bool ql_mute;
     f32 preview_w; // logical px
     f32 side_w;    // sidebar width, logical px (drag its edge)
     Rect r_sdiv;   // the sidebar's draggable edge
@@ -13973,10 +13975,28 @@ static void preview_toggle(void) {
     A.redraw = true;
 }
 
+// Quick Look's media player (mediaview.c, included after render.c)
+static void medv_close(void);
+static void medv_shutdown(void);
+static bool medv_sync(const char *path);
+static bool medv_active(void);
+static bool medv_busy(void);
+static bool medv_dims(int *w, int *h);
+static bool medv_audio_only(void);
+static f32 medv_bar_h(void);
+static void medv_draw(Rect b, f32 icon_x, f32 icon_y, f32 icon_s, const char *name);
+static int medv_wait_ms(void);
+static void medv_tick(void);
+static bool medv_key(SDL_KeyboardEvent *k);
+static bool medv_click(f32 x, f32 y, int button);
+static bool medv_motion(f32 x, f32 y);
+static bool medv_up(void);
+
 // Quick Look: Space opens it over the window, Space / Esc closes it. The preview is asked for again at the window's
 // size (the panel's is too small to fill it) and once more at the panel's when it closes.
 static void ql_toggle(void) {
     A.ql_on = !A.ql_on;
+    if (!A.ql_on) medv_close();
     A.ql_scroll = 0;
     A.ql_placed = NULL;
     A.ql_drag = false;
@@ -14051,6 +14071,7 @@ static bool g_caret_anim; // set by text-field drawing when caret blink/slide ne
 #include "input.c"
 
 #include "render.c"
+#include "mediaview.c"
 #include "ribbon.c"
 
 // --- start at login (XDG autostart entry) and the tray icon --------------------------------------------------
@@ -14480,7 +14501,7 @@ static bool shot_ready(void) {
         if (g_thumbs[i].state == 1) ready = false; // wait for visible thumbnails
     for (int i = 0; i < A.ntabs; i++)
         if ((A.tabs[i]->term && !term_settled(A.tabs[i]->term)) || (A.tabs[i]->dock && !term_settled(A.tabs[i]->dock))) ready = false; // a shell prompt takes a moment
-    if (git_busy() || du_busy() || snapview_busy() || (g_cmp.on && !cmp_ready())) ready = false;
+    if (git_busy() || du_busy() || snapview_busy() || (g_cmp.on && !cmp_ready()) || medv_busy()) ready = false;
     if ((theme_is_system() || icon_system_selected()) && !g_desktop.known) ready = false; // the desktop's look
     for (int i = 0; i < g_nsysicons; i++)
         if (g_sysicons[i].state == SYSI_PENDING) ready = false; // and its icons
@@ -15286,11 +15307,12 @@ int main(int argc, char **argv) {
         else if (loading || A.screenshot || ops_busy() || watch_pending() || A.search_due || A.pal_pending || sheet_busy())
             got = SDL_WaitEventTimeout(&e, MIN((loading || watch_pending() || A.search_due) ? 30 : ops_moving() ? 16 : 100,
                                                tip_ms > 0 ? tip_ms : INT_MAX));
-        else if (addon_wait_ms() > 0 || git_wait_ms() > 0 || cloud_wait_ms() > 0 || borg_wait_ms() > 0 || tip_ms > 0 || disk_health_wait_ms() > 0) {
-            // add-on / cloud status, .git polls, unused Borg mounts, a tooltip
+        else if (addon_wait_ms() > 0 || git_wait_ms() > 0 || cloud_wait_ms() > 0 || borg_wait_ms() > 0 || tip_ms > 0 || disk_health_wait_ms() > 0 ||
+                 medv_wait_ms() > 0) {
+            // add-on / cloud status, .git polls, unused Borg mounts, a tooltip, Quick Look's playing time
             int t = INT_MAX;
-            int w[] = {addon_wait_ms(), git_wait_ms(), cloud_wait_ms(), borg_wait_ms(), tip_ms, disk_health_wait_ms()};
-            for (int k = 0; k < 6; k++) if (w[k] > 0) t = MIN(t, w[k]);
+            int w[] = {addon_wait_ms(), git_wait_ms(), cloud_wait_ms(), borg_wait_ms(), tip_ms, disk_health_wait_ms(), medv_wait_ms()};
+            for (int k = 0; k < (int)ARRAY_COUNT(w); k++) if (w[k] > 0) t = MIN(t, w[k]);
             got = SDL_WaitEventTimeout(&e, t);
         }
         else got = SDL_WaitEvent(&e);
@@ -15322,6 +15344,7 @@ int main(int argc, char **argv) {
         snap_tick();
         borg_tick();
         disk_health_tick();
+        medv_tick(); // (the playing time moves on: Quick Look's time and bar)
         tray_sync();
         layout();
         for (int i = 0; i < A.ntabs; i++)
@@ -15341,6 +15364,7 @@ int main(int argc, char **argv) {
         dock_free(A.tabs[i]);
     }
     if (A.trash_job) { atomic_store(&A.trash_job->cancel, 1); stats_release(A.trash_job); A.trash_job = NULL; }
+    medv_shutdown(); // (the player stops first: its sound, its threads)
     recent_save();
     if (!A.screenshot) settings_save();
     borg_shutdown();
