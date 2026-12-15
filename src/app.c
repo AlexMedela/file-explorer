@@ -13984,6 +13984,7 @@ static bool medv_busy(void);
 static bool medv_dims(int *w, int *h);
 static bool medv_audio_only(void);
 static f32 medv_bar_h(void);
+static bool medv_anim(void);
 static void medv_draw(Rect b, f32 icon_x, f32 icon_y, f32 icon_s, const char *name);
 static int medv_wait_ms(void);
 static void medv_tick(void);
