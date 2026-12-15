@@ -82,6 +82,7 @@ static bool queue_mouse(f32 x, f32 y) {
 static bool ql_key(SDL_KeyboardEvent *k) {
     Pane *p = active_pane();
     i64 step = 0;
+    if (medv_key(k)) return true; // (a video or song: K J L M, Shift+Left / Right)
     if (pdfv_key(k)) return true; // (a PDF: pages, zoom, a typed page number)
     switch (k->key) {
     case SDLK_ESCAPE: ql_toggle(); return true;
@@ -661,6 +662,7 @@ static void on_mouse_down(SDL_MouseButtonEvent *b) {
     if (A.ql_on) { // a click beside Quick Look closes it; its text's scrollbar: drag the thumb, click beside it to page
         if (!in_rect(A.r_ql, x, y)) ql_toggle();
         else if (b->button == SDL_BUTTON_LEFT && in_rect(A.r_ql_open, x, y)) { Pane *p = active_pane(); ql_toggle(); open_entry(p, pane_cur(p), false); }
+        else if (medv_click(x, y, b->button)) {}
         else if (pdfv_click(x, y, b->button)) {}
         else if (b->button == SDL_BUTTON_LEFT && in_rect(A.r_ql_thumb, x, y)) { A.ql_drag = true; A.ql_drag_off = y - A.r_ql_thumb.y; }
         else if (b->button == SDL_BUTTON_LEFT && in_rect(A.r_ql_track, x, y)) A.ql_scroll += (y < A.r_ql_thumb.y ? -1.f : 1.f) * (f32)MAX(1, A.ql_vis - 2);
@@ -886,6 +888,7 @@ static void on_mouse_down(SDL_MouseButtonEvent *b) {
 
 static void on_mouse_up(void) {
     if (A.ql_drag) { A.ql_drag = false; A.redraw = true; return; }
+    if (medv_up()) return;
     if (pdfv_up()) return;
     if (te_pointer_up()) return;
     if (dragout_owns_pointer()) return; // (Wayland) SDL lets go of the buttons when the compositor takes the drag
@@ -984,6 +987,7 @@ static void drag_items_out(Pane *p) {
 }
 
 static void on_mouse_motion(SDL_MouseMotionEvent *m) {
+    if (medv_motion(m->x, m->y)) { A.mx = m->x; A.my = m->y; return; }
     if (pdfv_motion(m->x, m->y)) { A.mx = m->x; A.my = m->y; return; } // (a PDF page held)
     if (A.ql_drag) { // Quick Look's scrollbar thumb follows the pointer
         Rect tr = A.r_ql_track;

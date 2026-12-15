@@ -4860,8 +4860,9 @@ static void draw_quicklook(void) {
     const char *name = e ? (strrchr(e->name, '/') ? strrchr(e->name, '/') + 1 : e->name) : (p->path[1] ? path_basename(p->path) : "/");
     bool is_dir = e ? (e->flags & ENT_DIR) : true;
     PreviewResult *pv = A.pv && !strcmp(A.pv->path, A.pv_want) ? A.pv : NULL;
-    bool pdf = pdfv_sync(!is_dir && e && !pane_is_archive(p) ? A.pv_want : "", A.pv_mtime); // (Poppler there: the PDF viewer instead of its thumbnail)
-    bool pic = !pdf && pv && pv->kind == PV_IMAGE && A.pv_tex, text = !pdf && pv && pv->kind == PV_TEXT && pv->text && A.mono_path;
+    bool media = medv_sync(!is_dir && e && !pane_is_archive(p) ? A.pv_path : ""); // (libmpv there: plays it)
+    bool pdf = pdfv_sync(!media && !is_dir && e && !pane_is_archive(p) ? A.pv_want : "", A.pv_mtime); // (Poppler there: the PDF viewer instead of its thumbnail)
+    bool pic = !media && !pdf && pv && pv->kind == PV_IMAGE && A.pv_tex, text = !media && !pdf && pv && pv->kind == PV_TEXT && pv->text && A.mono_path;
     A.r_ql_track = A.r_ql_thumb = (Rect){0};
     draw_rect(0, 0, (f32)A.W, (f32)A.H, CA(0x000000, 0.55f));
 
@@ -4874,6 +4875,15 @@ static void draw_quicklook(void) {
         sc = MIN(MIN((maxw - pad * 2) / tw, (maxh - hh - pad * 2) / th), 1.f);
         cw = CLAMP(roundf(tw * sc) + pad * 2, minw, maxw);
         ch = CLAMP(roundf(th * sc) + hh + pad * 2, minh, maxh);
+    } else if (media) { // sized to the picture (its thumbnail's until mpv knows), with the controls under it
+        int vw = 0, vh = 0;
+        f32 bar = medv_bar_h();
+        if (!medv_dims(&vw, &vh) && !medv_audio_only() && pv && pv->kind == PV_IMAGE && pv->w > 0) vw = pv->w, vh = pv->h;
+        if (vw > 0 && vh > 0) {
+            sc = MIN(MIN((maxw - pad * 2) / (f32)vw, (maxh - hh - pad * 2 - bar) / (f32)vh), 1.f);
+            cw = CLAMP(roundf((f32)vw * sc) + pad * 2, MIN(maxw, roundf(S(560))), maxw);
+            ch = CLAMP(roundf((f32)vh * sc) + hh + pad * 2 + bar, minh, maxh);
+        } else cw = MIN(maxw, roundf(S(560))), ch = minh;
     } else if (!text && !pdf) cw = minw, ch = minh;
     Rect r = {roundf(((f32)A.W - cw) * 0.5f), roundf(((f32)A.H - ch) * 0.5f), cw, ch};
     A.r_ql = r;
@@ -4890,6 +4900,9 @@ static void draw_quicklook(void) {
         }
         if (pic && pv->src_w)
             snprintf(info + strlen(info), sizeof info - strlen(info), "  \xC2\xB7  %d \xC3\x97 %d", pv->src_w, pv->src_h);
+        int mw, mh;
+        if (media && medv_dims(&mw, &mh))
+            snprintf(info + strlen(info), sizeof info - strlen(info), "  \xC2\xB7  %d \xC3\x97 %d%s", mw, mh, medv_anim() ? "  \xC2\xB7  animated" : "");
         if (pdf && pdfv_pages())
             snprintf(info + strlen(info), sizeof info - strlen(info), "  \xC2\xB7  %d page%s", pdfv_pages(), pdfv_pages() == 1 ? "" : "s");
     }
@@ -4920,7 +4933,10 @@ static void draw_quicklook(void) {
     Rect b = {r.x + pad, r.y + hh + pad, r.w - pad * 2, r.h - hh - pad * 2};
     ClipSave cs = draw_clip_push((SDL_Rect){(int)r.x, (int)(r.y + hh + 1), (int)r.w, (int)(r.h - hh - 2)});
 
-    if (pdf) pdfv_draw(b);
+    if (media) {
+        f32 vh = b.h - medv_bar_h(), is = roundf(MIN(S(128), vh * 0.6f)), ix = roundf(b.x + (b.w - is) * 0.5f), iy = roundf(b.y + (vh - is) * 0.4f);
+        medv_draw(b, ix, iy, is, name);
+    } else if (pdf) pdfv_draw(b);
     else if (pic) {
         f32 iw = roundf((f32)pv->w * sc), ih = roundf((f32)pv->h * sc);
         SDL_FRect dst = {roundf(b.x + (b.w - iw) * 0.5f), roundf(b.y + (b.h - ih) * 0.5f), iw, ih};

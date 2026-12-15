@@ -18,6 +18,8 @@ static const char *const g_exec_names[] = {"ask", "run", "terminal", "open"}; //
 
 static void settings_defaults(void) {
     A.zoom = 1.f;
+    A.ql_volume = 60;
+    A.ql_mute = false;
     A.show_hidden = false;
     A.folder_sizes = true;
     A.git_status = true;
@@ -225,6 +227,8 @@ static void settings_load(void) {
         const char *k = line, *v = eq + 1;
         if (!strcmp(k, "zoom")) A.zoom = CLAMP((f32)atof(v), 0.6f, 2.5f);
         else if (!strcmp(k, "show_hidden")) A.show_hidden = atoi(v);
+        else if (!strcmp(k, "quicklook_volume")) A.ql_volume = CLAMP(atoi(v), 0, 100);
+        else if (!strcmp(k, "quicklook_mute")) A.ql_mute = atoi(v);
         else if (!strcmp(k, "folder_sizes")) A.folder_sizes = atoi(v);
         else if (!strcmp(k, "git_status")) A.git_status = atoi(v);
         else if (!strcmp(k, "disk_usage_style")) A.du_style = !strcmp(v, "sunburst");
@@ -587,6 +591,7 @@ static void settings_write(FILE *f) {
     fprintf(f, "zoom=%.2f\nshow_hidden=%d\nfolder_sizes=%d\nsearch_subfolders=%d\n", A.zoom, A.show_hidden, A.folder_sizes,
             A.search_recursive);
     fprintf(f, "git_status=%d\n", A.git_status);
+    fprintf(f, "quicklook_volume=%d\nquicklook_mute=%d\n", A.ql_volume, A.ql_mute);
     fprintf(f, "disk_usage_style=%s\ndisk_usage_list=%d\n", A.du_style ? "sunburst" : "treemap", A.du_list);
     fprintf(f, "search_contents=%d\nsearch_options=%d,%d,%d\n", A.search_contents, A.cs_case, A.cs_word, A.cs_regex);
     fprintf(f, "sidebar_width=%.0f\nterminal_panel_height=%.0f\n", A.side_w, A.dock_h);
