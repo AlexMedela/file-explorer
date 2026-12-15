@@ -1,5 +1,37 @@
 # Changelog
 
+## 0.15.0
+
+**New**
+- Quick Look (Space) plays **videos and songs** with a seek bar, volume and the keys K / J / L / M, and loops **animated GIF, WebP and PNG** pictures; needs mpv's libmpv installed. Thanks to @pr83-glitch.
+
+- Quick Look shows **PDFs** page by page, with zoom, Fit width / Fit page and a page number to type; needs poppler-glib installed. Thanks to @pr83-glitch.
+
+- Quick Look shows **Markdown** formatted (headings, lists, task boxes, quotes, tables, code; web links open on a click), the contents of **archives** as a tree with sizes, and a **font** specimen for TTF, OTF, TTC and WOFF files. Thanks to @pr83-glitch.
+
+- **Syntax colours** for code in Quick Look and the preview pane: Python, JavaScript / TypeScript, C / C++, Rust, Go, shell, SQL, JSON, YAML and many more, scripts recognised by their `#!` line. Thanks to @pr83-glitch.
+
+- Quick Look has an **Open** button in its header, doing what Enter does. Thanks to @pr83-glitch.
+
+- **Noctalia** theme (Options > Theme), following the Noctalia shell's current colours. Thanks to @pr83-glitch.
+
+- Shares and clouds wear a folder for their protocol (SMB, NFS, SSH, FTP, WebDAV, cloud), FTP and WebDAV mounts count as shares, and rclone remotes that are servers look like the share of that kind while cloud services keep their own logo. Thanks to @juangiler.
+
+- Options > Badges > Border: a border round the app's own badges (the badge's colour darkened, the background, a colour you pick, outline only or none), thin to thick. Thanks to @juangiler.
+
+- A tab opened from a sidebar place wears that row's icon (drives, phones, servers, clouds, backups, Home, Trash). Thanks to @juangiler.
+
+- Git / Borg repository tags follow mounts: a drive or share mounted onto a folder in view gets its tag right away and loses it when unmounted. Thanks to @juangiler.
+
+- `--help` lists `--pick`, the file chooser mode used by xdg-desktop-portal-termfilechooser. Thanks to @ali-falah.
+
+**Fixed**
+- Wayland is used instead of XWayland on compositors without `fifo-v1` (Umbriel and others), so the display's scale is followed and files dragged out reach Wayland apps; `SDL_VIDEODRIVER=x11` still forces XWayland. Thanks to @pr83-glitch.
+- Clicking empty space hides the cursor without leaving an outline round the item clicked before, and the arrow keys go on from it; nothing unseen is opened, deleted or copied. Thanks to @zeropaulsy.
+- Right-clicking a folder and opening a terminal (external or tab) opens it in that folder, not the current one.
+- Borg 2 repositories from 2.0 beta 18 on are recognised again, and BorgFS mounts, remote mounts and shares are recognised through symbolic links to them. Thanks to @juangiler.
+- System icons: the link and share badges use the theme's own full-colour emblems, built-in badges no longer draw a ring of the background, and a badge no longer shifts the next one on the same icon. Thanks to @juangiler.
+
 ## 0.14.0
 
 **New**

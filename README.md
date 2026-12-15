@@ -75,6 +75,7 @@ To everyone who sent code, reported bugs or asked for features:
 <a href="https://github.com/teejee2008"><img src="https://github.com/teejee2008.png?size=96" width="48" height="48" alt="@teejee2008" title="@teejee2008"></a>
 <a href="https://github.com/F3llFr0mTh3Sky"><img src="https://github.com/F3llFr0mTh3Sky.png?size=96" width="48" height="48" alt="@F3llFr0mTh3Sky" title="@F3llFr0mTh3Sky"></a>
 <a href="https://github.com/ItsZariep"><img src="https://github.com/ItsZariep.png?size=96" width="48" height="48" alt="@ItsZariep" title="@ItsZariep"></a>
+<a href="https://github.com/ali-falah"><img src="https://github.com/ali-falah.png?size=96" width="48" height="48" alt="@ali-falah" title="@ali-falah"></a>
 
 ## Licence
 [MIT](LICENSE). Bundled icon sets and libraries keep their own licences, listed in [Building](docs/building.md#tools-and-self-tests).
