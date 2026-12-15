@@ -57,7 +57,7 @@ Every shortcut can be changed in Options → Keyboard (Ctrl+,).
 | Ctrl+D | Pin/unpin the folder (under the cursor, or the current one) in Quick Access |
 | Sidebar | **Quick Access groups**: drag folders to reorder or onto a group header to pin; right-click to rename, move to another group, new/delete group; click a header to collapse, double-click to rename |
 | Ctrl+Shift+E, right-click empty space → Views → Tree view | **Tree view** in Details: → expands a folder in place, ← collapses / jumps to the parent, click the chevron; Ctrl+V pastes into the selected folder (or the folder of the selected file); dragging onto any row of an expanded folder drops into that folder (its whole section is outlined); right-click a folder → **New folder inside** / **New file inside** |
-| Ctrl+, | **Options**: theme (Dark, Light, Black, Monokai, Nord, your JSON schemes), accent colour, icons, font, size, row spacing, behaviour, defaults, **keyboard shortcuts** (any command, two-step sequences like `Ctrl+K Ctrl+T`), **saved layouts** |
+| Ctrl+, | **Options**: theme (Dark, Light, Black, Monokai, Nord, Noctalia: the Noctalia shell's current colours, read at start; your JSON schemes), accent colour, icons, font, size, row spacing, behaviour, defaults, **keyboard shortcuts** (any command, two-step sequences like `Ctrl+K Ctrl+T`), **saved layouts** |
 | Ctrl+P → "Layout: …" | Switch to a saved layout (panels, splits, tabs) |
 | Ctrl+Shift+A (or `@` in the palette) | **Search tabs**: every open tab in every panel + recently closed ones |
 | Sidebar → Devices | USB drives, SD cards, unmounted partitions and discs (CD / DVD / Blu-ray): click to mount and open, ⏏ to eject (udisks2; a disc's tray opens) |
