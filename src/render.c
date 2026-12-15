@@ -86,7 +86,7 @@ static int cursor_edge(void) {
 
 static void cursor_apply(void) {
     // dragging items, a tab or a sidebar place: the grabbing hand from the start (not only once it leaves the window)
-    bool grab = A.cur_grab && (A.drag == DRAG_ITEMS || A.drag == DRAG_TAB || A.drag == DRAG_PLACE || A.drag == DRAG_RIBBON);
+    bool grab = A.cur_grab && (A.drag == DRAG_ITEMS || A.drag == DRAG_TAB || A.drag == DRAG_PLACE || A.drag == DRAG_RIBBON || imgv_panning());
     int edge = cursor_edge();
     int want = edge ? edge : A.cursor_ew ? A.cursor_ew : grab ? 5 : !A.mouse_in || A.drag != DRAG_NONE ? 0 : A.ptr_text ? 4 : A.ptr_hand ? 3 : 0;
     if (want == A.cursor_shown) return;
@@ -4870,6 +4870,7 @@ static void draw_quicklook(void) {
     if (media || pdf || md || arc || is_dir || !e) fontv_sync("");
     bool special = media || pdf || md || arc || font;
     bool pic = !special && pv && pv->kind == PV_IMAGE && A.pv_tex, text = !special && pv && pv->kind == PV_TEXT && pv->text && A.mono_path;
+    imgv_sync(pic ? pv->path : "");
     A.r_ql_track = A.r_ql_thumb = (Rect){0};
     draw_rect(0, 0, (f32)A.W, (f32)A.H, CA(0x000000, 0.55f));
 
@@ -4878,10 +4879,11 @@ static void draw_quicklook(void) {
     f32 maxw = (f32)A.W - m * 2, maxh = (f32)A.H - m * 2, minw = MIN(maxw, roundf(S(520))), minh = MIN(maxh, roundf(S(360)));
     f32 cw = maxw, ch = maxh, sc = 1;
     if (pic) {
-        f32 tw = (f32)pv->w, th = (f32)pv->h;
-        sc = MIN(MIN((maxw - pad * 2) / tw, (maxh - hh - pad * 2) / th), 1.f);
+        f32 tw = (f32)(pv->src_w > 0 ? pv->src_w : pv->w), th = (f32)(pv->src_h > 0 ? pv->src_h : pv->h);
+        f32 bar = imgv_bar_h();
+        sc = MIN(MIN((maxw - pad * 2) / tw, (maxh - hh - pad * 2 - bar) / th), 1.f);
         cw = CLAMP(roundf(tw * sc) + pad * 2, minw, maxw);
-        ch = CLAMP(roundf(th * sc) + hh + pad * 2, minh, maxh);
+        ch = CLAMP(roundf(th * sc) + hh + pad * 2 + bar, minh, maxh);
     } else if (media) { // sized to the picture (its thumbnail's until mpv knows), with the controls under it
         int vw = 0, vh = 0;
         f32 bar = medv_bar_h();
@@ -4953,12 +4955,8 @@ static void draw_quicklook(void) {
         f32 is = roundf(MIN(S(128), b.h * 0.45f)), ix = roundf(b.x + (b.w - is) * 0.5f), iy = roundf(b.y + (b.h - is) * 0.35f);
         arcv_draw(b, ix, iy, is, name);
     } else if (font) fontv_draw(b);
-    else if (pic) {
-        f32 iw = roundf((f32)pv->w * sc), ih = roundf((f32)pv->h * sc);
-        SDL_FRect dst = {roundf(b.x + (b.w - iw) * 0.5f), roundf(b.y + (b.h - ih) * 0.5f), iw, ih};
-        draw_flush();
-        SDL_RenderTexture(A.ren, A.pv_tex, NULL, &dst);
-    } else if (text) {
+    else if (pic) imgv_draw(r, hh, pad, pv);
+    else if (text) {
         Font *fm = &A.font_mono;
         f32 lh = roundf(fm->line_h * 1.2f), gw = text_width(fm, "00000", 5), sbw = roundf(S(10));
         int total = 1, vis = MAX(1, (int)((b.h - S(8)) / lh));
