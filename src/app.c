@@ -14029,6 +14029,18 @@ static void fontv_info(char *out, size_t cap);
 static void fontv_draw(Rect b);
 static bool fontv_wheel(f32 wy);
 static bool fontv_key(SDL_KeyboardEvent *k);
+// Quick Look's image viewer (imgview.c, included after render.c)
+static f32 imgv_bar_h(void);
+static void imgv_close(void);
+static void imgv_sync(const char *path);
+static bool imgv_active(void);
+static bool imgv_panning(void);
+static void imgv_draw(Rect r, f32 hh, f32 pad, const PreviewResult *pv);
+static bool imgv_key(SDL_KeyboardEvent *k);
+static bool imgv_wheel(SDL_MouseWheelEvent *w, f32 wy);
+static bool imgv_click(f32 x, f32 y, int button, int clicks);
+static bool imgv_motion(f32 x, f32 y);
+static bool imgv_up(void);
 
 // Quick Look: Space opens it over the window, Space / Esc closes it. The preview is asked for again at the window's
 // size (the panel's is too small to fill it) and once more at the panel's when it closes.
@@ -14039,6 +14051,7 @@ static void ql_toggle(void) {
     if (!A.ql_on) mdv_close();
     if (!A.ql_on) arcv_close();
     if (!A.ql_on) fontv_close();
+    if (!A.ql_on) imgv_close();
     A.ql_scroll = 0;
     A.ql_placed = NULL;
     A.ql_drag = false;
@@ -14122,6 +14135,7 @@ static bool g_caret_anim; // set by text-field drawing when caret blink/slide ne
 #include "mdview.c"
 #include "arcview.c"
 #include "fontview.c"
+#include "imgview.c"
 #include "ribbon.c"
 
 // --- start at login (XDG autostart entry) and the tray icon --------------------------------------------------
