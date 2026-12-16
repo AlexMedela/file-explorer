@@ -755,7 +755,7 @@ static void te_draw(TextEdit *t, Font *f, Rect r, f32 pad, Color tc) {
     Color caret_color = C(COL_ACCENT);
     caret_color.a *= alpha;
     f32 caret_width = MAX(1.f, roundf(S(1.2f)));
-    f32 caret_x = CLAMP(roundf(x + cursor), r.x + 1, MAX(r.x + 1, r.x + r.w - caret_width - 1));
+    f32 caret_x = CLAMP(roundf(r.x + pad + cursor), r.x + 1, MAX(r.x + 1, r.x + r.w - caret_width - 1));
     draw_rect(caret_x, r.y + roundf(S(5)), caret_width, r.h - roundf(S(10)), caret_color);
     draw_clip_pop(cs);
 }
