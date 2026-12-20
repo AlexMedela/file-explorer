@@ -584,6 +584,7 @@ static void draw_place_icon_source(f32 x, f32 y, f32 s, int kind, const char *pa
         draw_network_place_icon(x, y, s, name, dim ? 0.5f : 1.f);
     else if (kind == PK_BORG) draw_net_icon(x, y, s, name, dim ? 0.5f : 1.f);
     else if (kind == PK_CLOUD) draw_cloud_place_type(x, y, s, cloud_type, name, dim ? 0.5f : 1.f);
+    else if (kind == PK_LOCALSHARE) draw_share_folder_icon(x, y, s, path, false);
     else if (kind == PK_TRASH) draw_path_icon(x, y, s, path);
     else draw_dir_icon(x, y, s, path_basename(path), false);
 }
@@ -1575,7 +1576,7 @@ static void draw_sidebar(void) {
         bool cloud_off = cl && !pl->path[0];
         if (pl->kind == PK_HOME || pl->kind == PK_DRIVE || pl->kind == PK_UNMOUNTED
             || pl->kind == PK_PHONE || pl->kind == PK_NETWORK || pl->kind == PK_NETSAVED || pl->kind == PK_BORG
-            || pl->kind == PK_TRASH) {
+            || pl->kind == PK_LOCALSHARE || pl->kind == PK_TRASH) {
             PlaceIcon pi = place_icon_of(pl);
             draw_place_icon(ix, iy, is, &pi, pl->path, phone_off);
         } else if (cl) { // the service's icon (not connected: faded) + a status dot while connecting / failing

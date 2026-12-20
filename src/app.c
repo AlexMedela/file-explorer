@@ -416,7 +416,7 @@ typedef struct { char label[64]; char path[PATH_MAX]; } QaItem; // label "" = fo
 typedef struct { char name[64]; bool collapsed; QaItem *items; int n; } QaGroup;
 
 enum { PK_FOLDER, PK_HOME, PK_DRIVE, PK_PINNED, PK_TRASH, PK_GROUP, PK_DEVICES, PK_UNMOUNTED, PK_NETWORK, PK_NETHDR, PK_NETSAVED, PK_NETEMPTY,
-       PK_PHONE, PK_CLOUDHDR, PK_CLOUD, PK_CLOUDEMPTY, PK_ADDONHDR, PK_ADDON, PK_ADDONEMPTY, PK_BORGHDR, PK_BORG };
+       PK_LOCALSHARE, PK_PHONE, PK_CLOUDHDR, PK_CLOUD, PK_CLOUDEMPTY, PK_ADDONHDR, PK_ADDON, PK_ADDONEMPTY, PK_BORGHDR, PK_BORG };
 typedef struct { // one sidebar row
     char label[64];
     char path[PATH_MAX]; // "" for headers
@@ -517,7 +517,7 @@ enum {
     ACT_QA_GROUP_UP, ACT_QA_GROUP_DOWN, ACT_QA_GROUP_DELETE, ACT_QA_GROUP_TOGGLE,
     ACT_QA_MOVE_BASE = 480, // + group index (up to 16)
     ACT_DEV_MOUNT = 500, ACT_DEV_UNMOUNT, ACT_DEV_EJECT, ACT_NET_DISCONNECT, ACT_DEV_OPEN_TAB,
-    ACT_DEV_RENAME, ACT_DEV_RESET_NAME, ACT_DEV_SECTION_TOGGLE, ACT_NET_CONNECT_SAVED, ACT_NET_FORGET, ACT_NET_EDIT_SAVED, ACT_NET_NEW,
+    ACT_DEV_RENAME, ACT_DEV_RESET_NAME, ACT_DEV_SECTION_TOGGLE, ACT_NET_CONNECT_SAVED, ACT_NET_FORGET, ACT_NET_EDIT_SAVED, ACT_NET_NEW, ACT_NET_REFRESH,
     ACT_IMG_MOUNT, ACT_IMG_BROWSE, // a disc / disk image file (.iso, .img): open it as a drive / an ISO's files like an archive's
     ACT_OW_APP_BASE = 520, // + index of an app in the Open with submenu (up to OW_MENU_APPS, below 540)
     ACT_CMP_DIALOG = 560,    // "Compare with...": the dialog with both folders
@@ -2325,12 +2325,23 @@ static bool dirsize_skip(const char *path) {
     return false;
 }
 
+static bool local_shares_equal(const LocalShares *a, const LocalShares *b) {
+    if (!a || !b) return a == b;
+    if (a->count != b->count) return false;
+    for (int i = 0; i < a->count; i++)
+        if (a->kinds[i] != b->kinds[i] || strcmp(a->paths[i], b->paths[i]) != 0) return false;
+    return true;
+}
+
 // The configured share roots (Samba, NFS, WebDAV), scanned on a worker every ten seconds; the folder badges look
 // them up while drawing.
 static void local_shares_done(void *arg) {
+    LocalShares *next = arg;
+    bool changed = !local_shares_equal(g_local_shares, next);
     free(g_local_shares);
-    g_local_shares = arg;
+    g_local_shares = next;
     g_local_shares_busy = false;
+    if (changed) init_places();
     A.redraw = true;
 }
 static void local_shares_job(void *arg) {
@@ -2343,6 +2354,11 @@ static void local_shares_tick(void) {
     g_local_shares_checked = now;
     g_local_shares_busy = true;
     pool_submit(local_shares_job, xcalloc(1, sizeof(LocalShares)));
+}
+
+static void local_shares_refresh_now(void) {
+    g_local_shares_checked = 0;
+    local_shares_tick();
 }
 
 static bool path_in_cloud(const char *path); // rclone.c
@@ -2929,7 +2945,7 @@ static const char *place_dev_key(const Place *p) {
 }
 
 static bool place_is_device(const Place *p) {
-    return p->kind == PK_DRIVE || p->kind == PK_UNMOUNTED || p->kind == PK_NETWORK || p->kind == PK_PHONE;
+    return p->kind == PK_DRIVE || p->kind == PK_UNMOUNTED || p->kind == PK_NETWORK || p->kind == PK_PHONE || p->kind == PK_LOCALSHARE;
 }
 
 static const char *dev_name_get(const char *key) {
@@ -3311,6 +3327,16 @@ static void pins_check(void) {
 }
 
 // Rebuild the sidebar rows from the Quick Access groups + mounted drives (no syscalls on the folders: see pins_check).
+static void local_share_label(char *out, size_t cap, const char *path, unsigned kind) {
+    const char *base = path_basename(path);
+    char prot[48] = "";
+    if (kind & LOCAL_SHARE_SMB) snprintf(prot, sizeof prot, "SMB");
+    if (kind & LOCAL_SHARE_NFS) snprintf(prot + strlen(prot), sizeof prot - strlen(prot), "%sNFS", prot[0] ? ", " : "");
+    if (kind & LOCAL_SHARE_OTHER) snprintf(prot + strlen(prot), sizeof prot - strlen(prot), "%sWebDAV", prot[0] ? ", " : "");
+    if (prot[0]) snprintf(out, cap, "%s (%s)", base && base[0] ? base : path, prot);
+    else snprintf(out, cap, "%s", base && base[0] ? base : path);
+}
+
 static void init_places(void) {
     remote_mounts_load();
     if (!g_pins_quiet) pins_check();
@@ -3444,6 +3470,54 @@ static void init_places(void) {
             p->item = k;
             p->server = k;
             snprintf(p->label, sizeof p->label, "%s", A.servers[k].name);
+        }
+        if (g_local_shares && !A.nets_collapsed) { // configured local export roots (SMB/NFS/Apache WebDAV)
+            for (int k = 0; k < g_local_shares->count; k++) {
+                const char *path = g_local_shares->paths[k];
+                unsigned kind = g_local_shares->kinds[k];
+                if (!path[0]) continue;
+                if (path_in_cloud(path) || cloud_for_mount(path)) continue;
+                char rpath[PATH_MAX];
+                const char *canon = realpath(path, rpath) ? rpath : path;
+                bool dup = false;
+                for (int r = first_net; r < A.nplaces; r++) {
+                    if (!A.places[r].path[0]) continue;
+                    char rr[PATH_MAX];
+                    const char *rc = realpath(A.places[r].path, rr) ? rr : A.places[r].path;
+                    if (!strcmp(rc, canon) || path_identity_matches(A.places[r].path, path, true)) { dup = true; break; }
+                }
+                if (dup) continue;
+                for (int j = 0; j < k; j++) {
+                    char rj[PATH_MAX];
+                    const char *cj = realpath(g_local_shares->paths[j], rj) ? rj : g_local_shares->paths[j];
+                    if (!strcmp(cj, canon) || path_identity_matches(g_local_shares->paths[j], path, true)) {
+                        if (strlen(g_local_shares->paths[j]) > strlen(path)) {
+                            for (int r = first_net; r < A.nplaces; r++) { // prefer the shorter/cleaner alias
+                                if (A.places[r].kind != PK_LOCALSHARE) continue;
+                                char rp[PATH_MAX];
+                                const char *cp = realpath(A.places[r].path, rp) ? rp : A.places[r].path;
+                                if (!strcmp(cp, canon) || path_identity_matches(A.places[r].path, g_local_shares->paths[j], true)) {
+                                    snprintf(A.places[r].path, sizeof A.places[r].path, "%s", path);
+                                    local_share_label(A.places[r].label, sizeof A.places[r].label, path, g_local_shares->kinds[j] | kind);
+                                    const char *nm = dev_name_get(place_dev_key(&A.places[r]));
+                                    if (nm) snprintf(A.places[r].label, sizeof A.places[r].label, "%s", nm);
+                                    break;
+                                }
+                            }
+                        }
+                        dup = true;
+                        break;
+                    }
+                }
+                if (dup) continue;
+                Place *p = place_row();
+                if (!p) break;
+                p->kind = PK_LOCALSHARE;
+                snprintf(p->path, sizeof p->path, "%s", path);
+                local_share_label(p->label, sizeof p->label, path, kind);
+                const char *nm = dev_name_get(place_dev_key(p));
+                if (nm) snprintf(p->label, sizeof p->label, "%s", nm);
+            }
         }
         if (A.nplaces == first_net && !A.nets_collapsed) { // nothing yet: say so
             Place *p = place_row();
@@ -4604,6 +4678,8 @@ static PlaceIcon place_icon_of(const Place *place) {
         const Cloud *c = &g_cloud[place->item];
         snprintf(pi.name, sizeof pi.name, "%s", cloud_icon(c));
         snprintf(pi.cloud_type, sizeof pi.cloud_type, "%s", c->type);
+    } else if (place->kind == PK_LOCALSHARE) {
+        pi.kind = PK_LOCALSHARE;
     }
     return pi;
 }
@@ -6854,6 +6930,7 @@ static void do_action(Pane *p, int act) {
         if (A.menu_place >= 0 && A.menu_place < A.nplaces) net_connect_saved(A.places[A.menu_place].item);
         break;
     case ACT_NET_NEW: connect_open(-1); break;
+    case ACT_NET_REFRESH: local_shares_refresh_now(); devices_refresh(); break;
     case ACT_CLOUD_NEW: cloud_config_terminal(); break;
     case ACT_CLOUD_REFRESH: g_cloud_relist = true; cloud_poll_now(); break;
     case ACT_CLOUD_SECTION_TOGGLE: g_cloud_collapsed = !g_cloud_collapsed; init_places(); A.settings_dirty = true; break;
@@ -9019,7 +9096,10 @@ static void menu_open_place(int idx, f32 x, f32 y) {
     } else if (pl->kind == PK_DEVICES || pl->kind == PK_NETHDR) {
         bool col = pl->kind == PK_DEVICES ? A.devs_collapsed : A.nets_collapsed;
         menu_add(col ? "Expand" : "Collapse", "Click", ACT_DEV_SECTION_TOGGLE, true);
-        if (pl->kind == PK_NETHDR) menu_add("Connect to server\xE2\x80\xA6", "", ACT_NET_NEW, true);
+        if (pl->kind == PK_NETHDR) {
+            menu_add("Connect to server\xE2\x80\xA6", "", ACT_NET_NEW, true);
+            menu_add("Refresh network locations", "", ACT_NET_REFRESH, true);
+        }
     } else if (pl->kind == PK_NETSAVED) {
         NetAddr na;
         bool sftp = pl->item < A.nservers && net_parse(A.servers[pl->item].uri, &na) && !strcmp(g_net_protos[na.proto].scheme, "sftp");
@@ -9058,6 +9138,13 @@ static void menu_open_place(int idx, f32 x, f32 y) {
         if (dev_name_get(place_dev_key(pl))) menu_add("Reset name", "", ACT_DEV_RESET_NAME, true);
         menu_sep();
         menu_add("Disconnect", "", ACT_NET_DISCONNECT, true);
+    } else if (pl->kind == PK_LOCALSHARE) {
+        menu_add("Open in new tab", "Middle-click", ACT_PLACE_NEW_TAB, true);
+        menu_add("Disk usage\xE2\x80\xA6", "", ACT_DU_PLACE, true);
+        menu_add("Pin to Quick Access", "", ACT_PIN, true);
+        menu_sep();
+        menu_add("Rename", "", ACT_DEV_RENAME, true);
+        if (dev_name_get(place_dev_key(pl))) menu_add("Reset name", "", ACT_DEV_RESET_NAME, true);
     } else {
         menu_add("Open in new tab", "Middle-click", ACT_PLACE_NEW_TAB, true);
         if (pl->kind == PK_TRASH) menu_add("Empty Trash", "", ACT_TRASH_EMPTY, !(A.trash_known && A.trash_empty));
@@ -9313,7 +9400,7 @@ static int menu_action_icon(const MenuItem *it) {
     case ACT_HIDDEN: return !it->checkable && A.show_hidden ? UI_EYE_OFF : UI_EYE;
     case ACT_PREVIEW: return UI_PANEL_RIGHT; // the panel on the right
     case ACT_DU_SHOW: return UI_EYE;
-    case ACT_REFRESH: case ACT_CLOUD_REFRESH: case ACT_GIT_REFRESH: case ACT_SNAP_REFRESH: case ACT_DU_RESCAN:
+    case ACT_REFRESH: case ACT_CLOUD_REFRESH: case ACT_NET_REFRESH: case ACT_GIT_REFRESH: case ACT_SNAP_REFRESH: case ACT_DU_RESCAN:
     case ACT_CMP_AGAIN: return UI_REFRESH_CW;
     case ACT_SELECT_ALL: return UI_SQUARE_CHECK_BIG;
     case ACT_PIN: return UI_PIN;

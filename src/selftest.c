@@ -2934,6 +2934,26 @@ static int run_selftest_m7(void) {
             g_ncloud = saved_clouds;
         }
         st_m7_builtin_share_fallbacks();
+        { // a local share Network row uses the same protocol folder icon as the file pane and keeps it via PlaceIcon
+            memset(&st_m7_shares, 0, sizeof st_m7_shares);
+            LocalShares *saved = g_local_shares;
+            share_add(&st_m7_shares, "/tmp/fe-m7-localshare", LOCAL_SHARE_SMB);
+            g_local_shares = &st_m7_shares;
+            Place p = {0};
+            p.kind = PK_LOCALSHARE;
+            snprintf(p.path, sizeof p.path, "%s", "/tmp/fe-m7-localshare");
+            snprintf(p.label, sizeof p.label, "%s", "localshare (SMB)");
+            PlaceIcon pi = place_icon_of(&p);
+            ST_CHECK(pi.valid && pi.kind == PK_LOCALSHARE);
+            icon_shown_reset();
+            draw_place_icon(16, 16, 16, &pi, p.path, false);
+            ST_CHECK(g_icon_shown.id >= 0);
+            int row_icon = g_icon_shown.id;
+            icon_shown_reset();
+            draw_share_folder_icon(16, 16, 16, p.path, false);
+            ST_CHECK(g_icon_shown.id == row_icon);
+            g_local_shares = saved;
+        }
         int sys = icon_theme_find("System");
         ST_CHECK(sys == icon_theme_count() - 1 && !strcmp(icon_theme_name(sys), "System"));
         opt_choice_set(OPT_ICON_THEME, sys);
@@ -9938,6 +9958,64 @@ static int run_selftest_m10(void) {
         // an update replaced the binary while running: the old process notices
         char l1[] = "/usr/bin/file-explorer (deleted)", l2[] = "/usr/bin/file-explorer";
         ST_CHECK(exe_link_replaced(l1) && !strcmp(l1, "/usr/bin/file-explorer") && !exe_link_replaced(l2));
+    }
+
+    // local share roots appear as Network rows (configured shares, not cloud/rclone remotes)
+    {
+        LocalShares ls = {0};
+        LocalShares *saved = g_local_shares;
+        char smb[PATH_MAX], nfs[PATH_MAX], dav[PATH_MAX], both[PATH_MAX], cloudhit[PATH_MAX];
+        snprintf(smb, sizeof smb, "%s/local-smb", M10_BASE);
+        snprintf(nfs, sizeof nfs, "%s/local-nfs", M10_BASE);
+        snprintf(dav, sizeof dav, "%s/local-dav", M10_BASE);
+        snprintf(both, sizeof both, "%s/local-both", M10_BASE);
+        snprintf(cloudhit, sizeof cloudhit, "%s", g_cloud[0].mount); // same path as cloud mount: must be skipped
+        mkdir(smb, 0755); mkdir(nfs, 0755); mkdir(dav, 0755); mkdir(both, 0755);
+        share_add(&ls, smb, LOCAL_SHARE_SMB);
+        share_add(&ls, nfs, LOCAL_SHARE_NFS);
+        share_add(&ls, dav, LOCAL_SHARE_OTHER);
+        share_add(&ls, both, LOCAL_SHARE_SMB);
+        share_add(&ls, both, LOCAL_SHARE_NFS);
+        share_add(&ls, cloudhit, LOCAL_SHARE_SMB);
+        { // symlink alias to same real path: keep one row (prefer shorter/cleaner path)
+            char reald[PATH_MAX], linkd[PATH_MAX], via[PATH_MAX];
+            snprintf(reald, sizeof reald, "%s/local-real", M10_BASE);
+            snprintf(linkd, sizeof linkd, "%s/local-link", M10_BASE);
+            mkdir(reald, 0755);
+            unlink(linkd);
+            if (symlink(reald, linkd) == 0) {
+                share_add(&ls, reald, LOCAL_SHARE_NFS);
+                share_add(&ls, linkd, LOCAL_SHARE_NFS);
+            }
+            (void)via;
+        }
+        g_local_shares = &ls;
+        A.nets_collapsed = false;
+        init_places();
+        ST_CHECK(st_place_row(PK_LOCALSHARE, "local-smb (SMB)") >= 0);
+        ST_CHECK(st_place_row(PK_LOCALSHARE, "local-nfs (NFS)") >= 0);
+        ST_CHECK(st_place_row(PK_LOCALSHARE, "local-dav (WebDAV)") >= 0);
+        ST_CHECK(st_place_row(PK_LOCALSHARE, "local-both (SMB, NFS)") >= 0);
+        {
+            bool found = false;
+            for (int i = 0; i < A.nplaces; i++)
+                if (A.places[i].kind == PK_LOCALSHARE && !strcmp(A.places[i].path, cloudhit)) found = true;
+            ST_CHECK(!found);
+        }
+        { // symlink alias duplicate: one row only
+            int n = 0; char reald[PATH_MAX];
+            snprintf(reald, sizeof reald, "%s/local-real", M10_BASE);
+            for (int i = 0; i < A.nplaces; i++)
+                if (A.places[i].kind == PK_LOCALSHARE && path_identity_matches(A.places[i].path, reald, true)) n++;
+            ST_CHECK(n == 1);
+        }
+        {
+            A.nets_collapsed = true; init_places();
+            ST_CHECK(st_place_row(PK_LOCALSHARE, "local-smb (SMB)") < 0);
+            A.nets_collapsed = false; init_places();
+        }
+        g_local_shares = saved;
+        init_places();
     }
 
     fprintf(stderr, "selftest-m10: %s (%d failures)\n", st_fail ? "FAIL" : "ok", st_fail);
