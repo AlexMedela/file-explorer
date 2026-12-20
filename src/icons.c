@@ -45,11 +45,14 @@ static const char *g_borg_badge_alt[] = {"backup", "emblem-mounted", "emblem-syn
 enum { EXTRA_FOLDER_REMOTE, EXTRA_FOLDER_PUBLICSHARE, EXTRA_FOLDER_NETWORK,
        EXTRA_DRIVE_HARDDISK, EXTRA_DRIVE_REMOVABLE, EXTRA_DRIVE_OPTICAL,
        EXTRA_FOLDER_CLOUD, EXTRA_NETWORK_SERVER, EXTRA_FOLDER_REMOTE_SMB, EXTRA_FOLDER_REMOTE_NFS,
-       EXTRA_FOLDER_REMOTE_SSH, EXTRA_FOLDER_REMOTE_FTP, EXTRA_COUNT };
+       EXTRA_FOLDER_REMOTE_SSH, EXTRA_FOLDER_REMOTE_FTP,
+       EXTRA_CLOUD_FOLDER, // System-only: cloud row/tab folder-remote -> folder-cloud fallback
+       EXTRA_COUNT };
 static const char *g_extra_names[EXTRA_COUNT] = {
     "folder-remote", "folder-publicshare", "folder-network",
     "drive-harddisk", "drive-removable-media", "drive-optical",
     "folder-cloud", "network-server", "folder-remote-smb", "folder-remote-nfs", "folder-remote-ssh", "folder-remote-ftp",
+    "", // EXTRA_CLOUD_FOLDER is internal to the System desktop lookup
 };
 #define FOLDER_EXTRA_REMOTE EXTRA_FOLDER_REMOTE
 #define FOLDER_EXTRA_PUBLICSHARE EXTRA_FOLDER_PUBLICSHARE

@@ -36,6 +36,8 @@ GENERIC = {
                     '<path d="M8.8 14.4H22l-3.4 5.9H5.4Z" fill="#4285F4"/>'),
     "onedrive": svg24('<path d="' + CLOUD + '" fill="#0078D4"/><path d="M9.6 19a3.6 3.6 0 0 1-.4-7.17A4.8 4.8 0 0 1 18 11.2a3.9 3.9 0 0 1-.5 7.8Z" fill="#28A8EA"/>'),
     "dropbox": svg24('<path d="M7 3.5 2 6.75 7 10l5-3.25ZM17 3.5l-5 3.25L17 10l5-3.25ZM2 13.25 7 16.5l5-3.25L7 10ZM17 10l-5 3.25 5 3.25 5-3.25ZM7 17.6l5 3.25 5-3.25-5-3.25Z" fill="#0061FF"/>'),
+    "icloud": svg24('<defs><linearGradient id="a" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#64D2FF"/><stop offset="1" stop-color="#0A84FF"/></linearGradient></defs>'
+                    '<path d="' + CLOUD + '" fill="url(#a)"/>'),
     "oracle": svg24('<rect x="2.5" y="7" width="19" height="10" rx="5" fill="none" stroke="#F80000" stroke-width="2.6"/>'),
 }
 BRAND = {"akamai": "0096D6", "apple": "MARK", "archlinux": "1793D1", "cloudflare": "F38020", "debian": "D70A53",
@@ -50,7 +52,7 @@ GROUPS = [
     ("Cloud & hosting", [("aws", "AWS"), ("azure", "Azure"), ("gcp", "Google Cloud"), ("digitalocean", "DigitalOcean"),
                          ("hetzner", "Hetzner"), ("akamai", "Akamai / Linode"), ("vultr", "Vultr"), ("oracle", "Oracle Cloud"),
                          ("ovh", "OVHcloud"), ("cloudflare", "Cloudflare"),
-                         ("gdrive", "Google Drive"), ("onedrive", "OneDrive"), ("dropbox", "Dropbox")]),
+                         ("gdrive", "Google Drive"), ("onedrive", "OneDrive"), ("dropbox", "Dropbox"), ("icloud", "iCloud Drive")]),
     ("Systems", [("linux", "Linux"), ("ubuntu", "Ubuntu"), ("debian", "Debian"), ("archlinux", "Arch Linux"),
                  ("fedora", "Fedora"), ("redhat", "Red Hat"), ("nixos", "NixOS"), ("freebsd", "FreeBSD"),
                  ("windows", "Windows"), ("apple", "macOS"), ("raspberrypi", "Raspberry Pi"), ("proxmox", "Proxmox"),

@@ -2373,6 +2373,54 @@ static void st_m7_builtin_share_fallbacks(void) {
     }
 }
 
+// Draw a cloud row in the sidebar and a tab on its mount, waiting for System desktop icons to settle.
+static int st_m7_cloud_icon_pair(const char *type, int *tab_id) {
+    const char *mount = "/tmp/fe-m7-cloud-system";
+    Cloud saved_cloud = g_cloud[0];
+    Place saved_place = A.places[0];
+    int saved_places = A.nplaces, saved_clouds = g_ncloud;
+    A.nplaces = g_ncloud = 1;
+    g_cloud[0] = (Cloud){.name = "remote", .listed = true};
+    snprintf(g_cloud[0].type, sizeof g_cloud[0].type, "%s", type);
+    snprintf(g_cloud[0].mount, sizeof g_cloud[0].mount, "%s", mount);
+    A.places[0] = (Place){.kind = PK_CLOUD, .item = 0, .server = -1, .h = 36};
+    snprintf(A.places[0].path, sizeof A.places[0].path, "%s", mount);
+    Pane tab = {0};
+    snprintf(tab.path, sizeof tab.path, "%s", mount);
+    icon_shown_reset();
+    draw_sidebar();
+    icon_shown_reset();
+    draw_tab_icon(16, 16, 16, &tab);
+    ST_CHECK(st_wait_cond(c_sysi_settled, 5000));
+    icon_shown_reset();
+    draw_sidebar();
+    int sidebar = g_icon_shown.id;
+    icon_shown_reset();
+    draw_tab_icon(16, 16, 16, &tab);
+    int tab_icon = g_icon_shown.id;
+    if (tab_id) *tab_id = tab_icon;
+    Pane owned = {0}; // a tab opened from the row carries the cloud type in its PlaceIcon
+    snprintf(owned.path, sizeof owned.path, "%s", mount);
+    pane_set_place_icon(&owned, place_icon_of(&A.places[0]));
+    g_cloud[0].listed = false;
+    icon_shown_reset();
+    draw_tab_icon(16, 16, 16, &owned);
+    ST_CHECK(g_icon_shown.id == tab_icon);
+    g_cloud[0].listed = true;
+    A.places[0] = saved_place;
+    g_cloud[0] = saved_cloud;
+    A.nplaces = saved_places;
+    g_ncloud = saved_clouds;
+    return sidebar;
+}
+
+static bool st_m7_icon_solid_rgb(int id, u8 r, u8 g, u8 b) {
+    u8 *px = id >= 0 ? icon_raster(id, 16, 16) : NULL;
+    bool ok = px && px[(8 * 16 + 8) * 4] == r && px[(8 * 16 + 8) * 4 + 1] == g && px[(8 * 16 + 8) * 4 + 2] == b;
+    free(px);
+    return ok;
+}
+
 static int run_selftest_m7(void) {
     st_make_bmp(M7_BASE "/photo.bmp", 300, 200);
     pane_refresh(active_pane());
@@ -2872,6 +2920,9 @@ static int run_selftest_m7(void) {
             icon_shown_reset();
             draw_net_icon(16, 16, 16, cloud_icon(&g_cloud[0]), 1.f);
             ST_CHECK(drive_tab == g_icon_shown.id && drive_tab != icon_find("folder-public")); // the service's own logo
+            g_cloud[0] = (Cloud){.name = "icloud", .type = "iclouddrive", .listed = true, .mount = "/tmp/fe-m7-cloud-builtin"};
+            ST_CHECK(!strcmp(cloud_icon(&g_cloud[0]), "icloud") && !strcmp(cloud_type_label(&g_cloud[0]), "iCloud Drive") &&
+                     net_icon_find("icloud") >= 0);
             g_cloud[0] = (Cloud){.name = "box", .type = "sftp", .listed = true, .mount = "/tmp/fe-m7-cloud-builtin"};
             icon_shown_reset();
             draw_tab_icon(16, 16, 16, &tab); // a server through rclone: as a network place
@@ -3047,6 +3098,53 @@ static int run_selftest_m7(void) {
             ST_CHECK(!sysi_pixels(ln, 16));
             ST_CHECK(!link_badge_from_desktop(16));
             ST_CHECK(badge_is_bundled(BADGE_LINK, 16));
+        }
+        { // rclone rows/tabs in System: service logos, network-server, and folder-remote -> folder-cloud fallback
+            const char *remote_svg = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"16\" height=\"16\"><rect width=\"16\" height=\"16\" fill=\"#aa0000\"/></svg>";
+            const char *gdrive_svg = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"16\" height=\"16\"><rect width=\"16\" height=\"16\" fill=\"#00aa00\"/></svg>";
+            const char *server_svg = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"16\" height=\"16\"><rect width=\"16\" height=\"16\" fill=\"#0000aa\"/></svg>";
+            snprintf(path, sizeof path, "%s/data/icons/FETheme/scalable/places/folder-remote.svg", base);
+            st_write_text(path, remote_svg);
+            snprintf(path, sizeof path, "%s/data/icons/FETheme/scalable/places/folder-gdrive.svg", base);
+            st_write_text(path, gdrive_svg);
+            snprintf(path, sizeof path, "%s/data/icons/FETheme/scalable/places/network-server.svg", base);
+            st_write_text(path, server_svg);
+            sysi_reset();
+            icons_flush();
+            static const struct { const char *type, *icon; } mapped[] = {
+                {"drive", "gdrive"}, {"crypt", "cloud"}, {"local", "disk"}, {"iclouddrive", "icloud"},
+            };
+            for (size_t i = 0; i < ARRAY_COUNT(mapped); i++) {
+                int tab = -1;
+                int side = st_m7_cloud_icon_pair(mapped[i].type, &tab);
+                int want = ICON_NET_BASE + net_icon_find(mapped[i].icon);
+                ST_CHECK(side == want && tab == side && side != extra_icon(EXTRA_FOLDER_CLOUD));
+            }
+            static const char *servers[] = {"sftp", "ftp", "http", "smb"};
+            for (size_t i = 0; i < ARRAY_COUNT(servers); i++) {
+                int tab = -1;
+                int side = st_m7_cloud_icon_pair(servers[i], &tab);
+                ST_CHECK(side == extra_icon(EXTRA_NETWORK_SERVER) && tab == side);
+            }
+            int tab = -1;
+            int side = st_m7_cloud_icon_pair("webdav", &tab);
+            ST_CHECK(side == tab && st_m7_icon_solid_rgb(side, 0xaa, 0x00, 0x00)); // folder-remote before folder-cloud
+            side = st_m7_cloud_icon_pair("box", &tab);
+            ST_CHECK(side == tab && st_m7_icon_solid_rgb(side, 0xaa, 0x00, 0x00)); // unknown types too
+            snprintf(path, sizeof path, "%s/data/icons/FETheme/scalable/places/folder-remote.svg", base);
+            unlink(path);
+            sysi_reset();
+            icons_flush();
+            side = st_m7_cloud_icon_pair("webdav", &tab);
+            ST_CHECK(side == tab && st_m7_icon_solid_rgb(side, 0x12, 0x34, 0x56)); // then folder-cloud, never folder-gdrive
+            side = st_m7_cloud_icon_pair("box", &tab);
+            ST_CHECK(side == tab && st_m7_icon_solid_rgb(side, 0x12, 0x34, 0x56));
+            snprintf(path, sizeof path, "%s/data/icons/FETheme/scalable/places/folder-cloud.svg", base);
+            unlink(path);
+            sysi_reset();
+            icons_flush();
+            side = st_m7_cloud_icon_pair("box", &tab);
+            ST_CHECK(side == tab && !st_m7_icon_solid_rgb(side, 0x00, 0xaa, 0x00)); // folder-gdrive is not in the chain
         }
         d = xcalloc(1, sizeof *d);
         *d = (DesktopLook){.icons = "FEBad"}; // another desktop theme: asked again

@@ -490,19 +490,42 @@ static bool draw_network_place_icon(f32 x, f32 y, f32 s, const char *icon, f32 a
     return draw_net_icon(x, y, s, icon, alpha);
 }
 
-// A cloud service's place (sidebar row, tab): the theme's cloud folder when it has one (System: then its shared-folder
-// cascade), else the service's own logo.
-static bool draw_cloud_service_icon(f32 x, f32 y, f32 s, const char *icon, f32 alpha) {
-    if (icon_system_selected()) {
-        if (draw_folder_icon_cascade(x, y, s, EXTRA_FOLDER_CLOUD, -1, alpha < 1.f)) return true;
-    } else if (draw_extra_themed_icon(x, y, s, EXTRA_FOLDER_CLOUD, alpha < 1.f)) return true;
-    return draw_net_icon(x, y, s, icon, alpha);
+// System cloud rows/tabs without a service logo: the desktop's network folder, then its cloud folder.
+static bool draw_system_cloud_folder_fallback(f32 x, f32 y, f32 s, bool hidden) {
+    if (draw_extra_themed_icon(x, y, s, EXTRA_CLOUD_FOLDER, hidden)) return true;
+    return draw_folder_icon_cascade(x, y, s, -1, -1, hidden);
 }
 
-// An rclone remote's place: a server reached through rclone (SFTP, FTP, SMB, WebDAV) looks like a network place.
+// A cloud service's place in built-in/custom themes: the theme's cloud folder when it has one, else its own logo.
+static bool draw_cloud_service_icon(f32 x, f32 y, f32 s, const char *icon, f32 alpha) {
+    if (!icon_system_selected() && draw_extra_themed_icon(x, y, s, EXTRA_FOLDER_CLOUD, alpha < 1.f)) return true;
+    return draw_net_icon(x, y, s, icon && icon[0] ? icon : "cloud", alpha);
+}
+
+// An rclone remote's place (row and tab): servers look like network places, cloud services keep their logos in
+// System too, and types without a logo use the System folder fallback chain.
+static bool draw_cloud_place_type(f32 x, f32 y, f32 s, const char *type, const char *icon, f32 alpha) {
+    const char *ic = icon && icon[0] ? icon : "cloud";
+    bool hidden = alpha < 1.f;
+    if (icon_system_selected()) {
+        if (type && !strcmp(type, "webdav")) {
+            if (draw_system_cloud_folder_fallback(x, y, s, hidden)) return true;
+            return draw_net_icon(x, y, s, "cloud", alpha);
+        }
+        if (cloud_type_share_protocol(type) >= 0) { // sftp, ftp, smb, http: a generic network server
+            if (draw_extra_themed_icon(x, y, s, EXTRA_NETWORK_SERVER, hidden)) return true;
+            return draw_net_icon(x, y, s, ic, alpha);
+        }
+        if (cloud_type_mapped(type)) return draw_net_icon(x, y, s, ic, alpha);
+        if (draw_system_cloud_folder_fallback(x, y, s, hidden)) return true;
+        return draw_net_icon(x, y, s, "cloud", alpha);
+    }
+    if (cloud_type_share_protocol(type) >= 0) return draw_network_place_icon(x, y, s, ic, alpha);
+    return draw_cloud_service_icon(x, y, s, ic, alpha);
+}
+
 static bool draw_cloud_place_icon(f32 x, f32 y, f32 s, const Cloud *c, f32 alpha) {
-    if (cloud_share_protocol(c) >= 0) return draw_network_place_icon(x, y, s, cloud_icon(c), alpha);
-    return draw_cloud_service_icon(x, y, s, c ? cloud_icon(c) : "cloud", alpha);
+    return draw_cloud_place_type(x, y, s, c ? c->type : NULL, c ? cloud_icon(c) : "cloud", alpha);
 }
 
 // Drive: themed icon when the selected icon theme (or desktop theme) provides one, else the built-in drawing.
@@ -552,7 +575,7 @@ static void draw_phone_icon(f32 x, f32 y, f32 s, bool camera, bool dim) {
 }
 
 static void draw_place_icon_source(f32 x, f32 y, f32 s, int kind, const char *path,
-                                  const char *name, int extra, bool dim) {
+                                  const char *name, const char *cloud_type, int extra, bool dim) {
     if (kind == PK_HOME) draw_dir_icon(x, y, s, "home", false);
     else if (kind == PK_DRIVE || kind == PK_UNMOUNTED)
         draw_drive_icon_ex(x, y, s, dim, extra >= 0 ? extra : EXTRA_DRIVE_HARDDISK);
@@ -560,13 +583,13 @@ static void draw_place_icon_source(f32 x, f32 y, f32 s, int kind, const char *pa
     else if (kind == PK_NETWORK || kind == PK_NETSAVED)
         draw_network_place_icon(x, y, s, name, dim ? 0.5f : 1.f);
     else if (kind == PK_BORG) draw_net_icon(x, y, s, name, dim ? 0.5f : 1.f);
-    else if (kind == PK_CLOUD) draw_cloud_service_icon(x, y, s, name, dim ? 0.5f : 1.f);
+    else if (kind == PK_CLOUD) draw_cloud_place_type(x, y, s, cloud_type, name, dim ? 0.5f : 1.f);
     else if (kind == PK_TRASH) draw_path_icon(x, y, s, path);
     else draw_dir_icon(x, y, s, path_basename(path), false);
 }
 
 static void draw_place_icon(f32 x, f32 y, f32 s, const PlaceIcon *pi, const char *path, bool dim) {
-    draw_place_icon_source(x, y, s, pi->kind, path, pi->name, pi->extra, pi->dim || dim);
+    draw_place_icon_source(x, y, s, pi->kind, path, pi->name, pi->cloud_type, pi->extra, pi->dim || dim);
 }
 
 // Disk usage, as a tab's icon: a solid pie in the map's category colours, every slice round the same centre with
@@ -629,7 +652,7 @@ static void draw_tab_icon(f32 x, f32 y, f32 s, const Pane *p) {
     }
     for (int i = 0; i < g_ncloud; i++)
         if (g_cloud[i].listed && path_under(path, g_cloud[i].mount) && draw_cloud_place_icon(x, y, s, &g_cloud[i], 1.f)) return;
-    if (path_in_cloud(path) && draw_cloud_service_icon(x, y, s, "cloud", 1.f)) return; // a remote not listed (yet): still a cloud
+    if (path_in_cloud(path) && draw_cloud_place_type(x, y, s, NULL, "cloud", 1.f)) return; // a remote not listed (yet): still a cloud
     for (int i = 0; i < A.nnets; i++) {
         if (!path_under(path, A.nets[i].path)) continue;
         const char *ic = ""; // the server's chosen icon; a share not saved as a server: the default one, as in the sidebar
@@ -1559,7 +1582,7 @@ static void draw_sidebar(void) {
             f32 alpha = cloud_off && cl->state != CS_FAILED && cl->state != CS_RETRY ? 0.5f : 1.f;
             draw_cloud_place_icon(ix, iy, is, cl, alpha);
             draw_status_dot(ix, iy, is, cloud_busy(cl) && cl->state != CS_RETRY ? 0xE8B04B : cl->state == CS_RETRY || cl->state == CS_FAILED ? 0xE5534B : 0, hover);
-        } else draw_place_icon_source(ix, iy, is, pl->kind, pl->path, "", -1, false);
+        } else draw_place_icon_source(ix, iy, is, pl->kind, pl->path, "", "", -1, false);
         f32 lx = ix + is + S(10), lmax = r.x + r.w - lx - S(6);
         f32 bar_end = r.x + r.w - S(8); // usage bar's right end (shortened when the eject button shows)
         if (show_eject) { // eject / disconnect button: takes the free-space text's place, nothing else moves
