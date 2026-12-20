@@ -1028,8 +1028,6 @@ static void draw_toolbar_content(Pane *p, bool active, bool split) {
     if (pb.w <= 0) { ly->has_gitchip = false; return; }
     bool editing = A.edit_pane == p;
     bool hover = A.mouse_in && in_rect(pb, A.mx, A.my);
-    bool on_btn = in_rect(ly->copypath, A.mx, A.my) || (ly->has_gitchip && in_rect(ly->gitchip, A.mx, A.my)); // (buttons: a hand)
-    if (hover && !on_btn) A.ptr_text = true; // a click outside the crumbs (anywhere, with Path as text) edits the path
     draw_rrect(pb.x, pb.y, pb.w, pb.h, S(7), CA(editing ? COL_FIELD_HOVER : pathbar_field_color(), editing || !g_transparent_pathbar ? 1.f : 0.f));
     if (g_transparent_pathbar && !editing)
         draw_rrect_outline(pb.x, pb.y, pb.w, pb.h, S(7), MAX(1.f, S(1.f)), CA(COL_BORDER, 0.7f));
@@ -1046,10 +1044,13 @@ static void draw_toolbar_content(Pane *p, bool active, bool split) {
     if (A.path_text) draw_path_text(p, f, ty);
     else layout_crumbs(p);
     f32 sep_w = roundf(S(16));
+    bool on_crumb = false;
     for (int i = 0; !A.path_text && i < ly->ncrumbs; i++) {
         Crumb *c = &ly->crumbs[i];
         bool last = i == ly->ncrumbs - 1;
-        bool h = hand_if(hover && in_rect(c->r, A.mx, A.my));
+        bool in = hover && in_rect(c->r, A.mx, A.my);
+        on_crumb = on_crumb || in;
+        bool h = hand_if(in);
         if (h) draw_rrect(c->r.x, c->r.y, c->r.w, c->r.h, S(5), C(COL_CHIP));
         if (i == 0 && ly->crumbs_trash) {
             f32 s = roundf(S(16)), ix = roundf(c->r.x + S(8));
@@ -1106,6 +1107,8 @@ static void draw_toolbar_content(Pane *p, bool active, bool split) {
         draw_ui_icon(UI_COPY, roundf(cb.x + (cb.w - is) * 0.5f), roundf(cb.y + (cb.h - is) * 0.5f), is, C(ch ? COL_TEXT : COL_TEXT_FAINT));
         fit_tip_offer_box(cb.x, cb.y, cb.w, cb.h, "Copy path", 9);
     }
+    bool on_btn = in_rect(ly->copypath, A.mx, A.my) || (ly->has_gitchip && in_rect(ly->gitchip, A.mx, A.my));
+    if (hover && !on_btn && (A.path_text || !on_crumb)) A.ptr_text = true; // only empty path text/crumbs edit
     draw_clip(NULL);
 }
 
