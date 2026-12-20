@@ -2201,6 +2201,22 @@ static int run_selftest_m6(void) {
         ST_CHECK(A.cursor_shown == 0);
         A.single_click = false;
     }
+    {   // pointer shape on the path bar: crumbs are clickable (a hand), Path as text edits (an I-beam)
+        Panel *pn = A.ap;
+        PaneLayout *ly = &pn->cur->pane[0].ly;
+        Pane *cp = &pn->cur->pane[0];
+        layout_crumbs(cp);
+        ST_CHECK(ly->ncrumbs > 0);
+        Crumb cr = ly->crumbs[ly->ncrumbs - 1];
+        st_mouse(SDL_EVENT_MOUSE_MOTION, cr.r.x + cr.r.w * 0.5f, cr.r.y + cr.r.h * 0.5f, 0, 0, 0);
+        ST_CHECK(A.cursor_shown == 3 && A.ptr_hand && !A.ptr_text);
+        A.path_text = true;
+        st_frames(1);
+        st_mouse(SDL_EVENT_MOUSE_MOTION, ly->pathbar.x + S(20), ly->pathbar.y + ly->pathbar.h * 0.5f, 0, 0, 0);
+        ST_CHECK(A.cursor_shown == 4);
+        A.path_text = false;
+        st_frames(1);
+    }
 
     st_rmrf(M6_BASE);
     if (st_fail) { fprintf(stderr, "SELFTEST-M6: %d failure(s)\n", st_fail); return 1; }
