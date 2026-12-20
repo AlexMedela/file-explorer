@@ -1699,6 +1699,52 @@ static int run_selftest_m5(void) {
     ST_CHECK(st_wait_cond(c_pv_ready, 3000) && A.pv->kind == PV_IMAGE && A.pv->w == 640 && A.pv->h == 480 && A.pv_tex);
     st_frames(2);
     st_shot("quicklook-image");
+    // Quick Look image zoom & pan: +/-/0/1 keys, toolbar buttons, wheel at pointer, drag & Shift+arrow pan, double-click
+    ST_CHECK(imgv_active() && g_imgv.fit && fabsf(imgv_scale() - 1.f) < 0.01f && !imgv_can_pan());
+    st_key(SDLK_EQUALS, SDL_KMOD_NONE);
+    st_key(SDLK_EQUALS, SDL_KMOD_NONE);
+    st_key(SDLK_EQUALS, SDL_KMOD_NONE);
+    st_frames(1);
+    ST_CHECK(!g_imgv.fit && fabsf(imgv_scale() - 2.f) < 0.01f && imgv_can_pan());
+    // drag pan moves and clamps inside the viewport
+    {
+        f32 vx = g_imgv.r_view.x + g_imgv.r_view.w * 0.5f, vy = g_imgv.r_view.y + g_imgv.r_view.h * 0.5f;
+        st_mouse(SDL_EVENT_MOUSE_BUTTON_DOWN, vx, vy, SDL_BUTTON_LEFT, 1, 0);
+        ST_CHECK(imgv_panning());
+        st_mouse(SDL_EVENT_MOUSE_MOTION, vx + 40.f, vy - 30.f, 0, 0, 0);
+        st_mouse(SDL_EVENT_MOUSE_BUTTON_UP, vx + 40.f, vy - 30.f, SDL_BUTTON_LEFT, 1, 0);
+        ST_CHECK(!imgv_panning() && fabsf(g_imgv.pan_x - 40.f) < 1.f && fabsf(g_imgv.pan_y + 30.f) < 1.f);
+        // Shift+arrow pans without switching files
+        i64 cur_before = p->cursor;
+        f32 px0 = g_imgv.pan_x;
+        st_key(SDLK_RIGHT, SDL_KMOD_SHIFT);
+        ST_CHECK(p->cursor == cur_before && g_imgv.pan_x < px0);
+        // 0 resets to fit & centers; 1 sets 1:1
+        st_key(SDLK_0, SDL_KMOD_NONE);
+        ST_CHECK(g_imgv.fit && g_imgv.pan_x == 0.f && g_imgv.pan_y == 0.f);
+        // double-click toggles zoomed (200% when fit is 100%) anchored at click, then back to fit
+        st_mouse(SDL_EVENT_MOUSE_BUTTON_DOWN, vx + 50.f, vy, SDL_BUTTON_LEFT, 2, 0);
+        st_mouse(SDL_EVENT_MOUSE_BUTTON_UP, vx + 50.f, vy, SDL_BUTTON_LEFT, 2, 0);
+        ST_CHECK(!g_imgv.fit && fabsf(imgv_scale() - 2.f) < 0.01f && g_imgv.pan_x < -10.f);
+        st_mouse(SDL_EVENT_MOUSE_BUTTON_DOWN, vx, vy, SDL_BUTTON_LEFT, 2, 0);
+        st_mouse(SDL_EVENT_MOUSE_BUTTON_UP, vx, vy, SDL_BUTTON_LEFT, 2, 0);
+        ST_CHECK(g_imgv.fit && g_imgv.pan_x == 0.f);
+        // wheel zooms at cursor; toolbar buttons (+, -, 1:1, Fit) work
+        SDL_MouseWheelEvent mw = {0};
+        mw.y = 1.f; mw.mouse_x = vx + 60.f; mw.mouse_y = vy;
+        wheel_route(&mw, 1.f);
+        ST_CHECK(!g_imgv.fit && imgv_scale() > 1.1f && g_imgv.pan_x < 0.f);
+        f32 z1 = imgv_scale();
+        st_mouse(SDL_EVENT_MOUSE_BUTTON_DOWN, g_imgv.r_in.x + 4.f, g_imgv.r_in.y + 4.f, SDL_BUTTON_LEFT, 1, 0);
+        st_mouse(SDL_EVENT_MOUSE_BUTTON_UP, g_imgv.r_in.x + 4.f, g_imgv.r_in.y + 4.f, SDL_BUTTON_LEFT, 1, 0);
+        ST_CHECK(imgv_scale() > z1);
+        st_mouse(SDL_EVENT_MOUSE_BUTTON_DOWN, g_imgv.r_actual.x + 4.f, g_imgv.r_actual.y + 4.f, SDL_BUTTON_LEFT, 1, 0);
+        st_mouse(SDL_EVENT_MOUSE_BUTTON_UP, g_imgv.r_actual.x + 4.f, g_imgv.r_actual.y + 4.f, SDL_BUTTON_LEFT, 1, 0);
+        ST_CHECK(!g_imgv.fit && fabsf(imgv_scale() - 1.f) < 0.01f);
+        st_mouse(SDL_EVENT_MOUSE_BUTTON_DOWN, g_imgv.r_fit.x + 4.f, g_imgv.r_fit.y + 4.f, SDL_BUTTON_LEFT, 1, 0);
+        st_mouse(SDL_EVENT_MOUSE_BUTTON_UP, g_imgv.r_fit.x + 4.f, g_imgv.r_fit.y + 4.f, SDL_BUTTON_LEFT, 1, 0);
+        ST_CHECK(g_imgv.fit);
+    }
     i64 c0 = p->cursor;
     st_key(SDLK_LEFT, SDL_KMOD_NONE);
     ST_CHECK(A.ql_on && p->cursor == c0 - 1);
