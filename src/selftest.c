@@ -3145,6 +3145,52 @@ static int run_selftest_m7(void) {
             icons_flush();
             side = st_m7_cloud_icon_pair("box", &tab);
             ST_CHECK(side == tab && !st_m7_icon_solid_rgb(side, 0x00, 0xaa, 0x00)); // folder-gdrive is not in the chain
+            { // a file-pane cloud mount root: folder-cloud -> folder-remote, never folder-gdrive
+                snprintf(path, sizeof path, "%s/data/icons/FETheme/scalable/places/folder-cloud.svg", base);
+                st_write_text(path, svg16);
+                snprintf(path, sizeof path, "%s/data/icons/FETheme/scalable/places/folder-remote.svg", base);
+                st_write_text(path, remote_svg);
+                sysi_reset();
+                icons_flush();
+                char cb[PATH_MAX], cp[PATH_MAX + 32];
+                cloud_base(cb, sizeof cb);
+                snprintf(cp, sizeof cp, "%s/FEIconCloudRoot", cb);
+                Cloud saved_cloud = g_cloud[0];
+                int saved_clouds = g_ncloud;
+                g_cloud[0] = (Cloud){.name = "FEIconCloudRoot", .type = "drive", .listed = true};
+                snprintf(g_cloud[0].mount, sizeof g_cloud[0].mount, "%s", cp);
+                g_ncloud = 1;
+                icon_shown_reset();
+                ST_CHECK(draw_share_folder_icon(16, 16, 16, cp, false)); // the bundled fallback while the desktop is asked
+                ST_CHECK(st_wait_cond(c_sysi_settled, 5000));
+                icon_shown_reset();
+                ST_CHECK(draw_share_folder_icon(16, 16, 16, cp, false));
+                ST_CHECK(g_icon_shown.id == extra_icon(EXTRA_FOLDER_CLOUD) &&
+                         st_m7_icon_solid_rgb(g_icon_shown.id, 0x12, 0x34, 0x56)); // folder-cloud first
+                snprintf(path, sizeof path, "%s/data/icons/FETheme/scalable/places/folder-cloud.svg", base);
+                unlink(path);
+                sysi_reset();
+                icons_flush();
+                icon_shown_reset();
+                ST_CHECK(draw_share_folder_icon(16, 16, 16, cp, false));
+                ST_CHECK(st_wait_cond(c_sysi_settled, 5000));
+                icon_shown_reset();
+                ST_CHECK(draw_share_folder_icon(16, 16, 16, cp, false));
+                ST_CHECK(g_icon_shown.id == extra_icon(EXTRA_FOLDER_CLOUD) &&
+                         st_m7_icon_solid_rgb(g_icon_shown.id, 0xaa, 0x00, 0x00)); // folder-remote, not folder-gdrive
+                snprintf(path, sizeof path, "%s/data/icons/FETheme/scalable/places/folder-remote.svg", base);
+                unlink(path);
+                sysi_reset();
+                icons_flush();
+                icon_shown_reset();
+                ST_CHECK(draw_share_folder_icon(16, 16, 16, cp, false));
+                ST_CHECK(st_wait_cond(c_sysi_settled, 5000));
+                icon_shown_reset();
+                ST_CHECK(draw_share_folder_icon(16, 16, 16, cp, false));
+                ST_CHECK(!st_m7_icon_solid_rgb(g_icon_shown.id, 0x00, 0xaa, 0x00)); // folder-gdrive is not a fallback
+                g_cloud[0] = saved_cloud;
+                g_ncloud = saved_clouds;
+            }
         }
         d = xcalloc(1, sizeof *d);
         *d = (DesktopLook){.icons = "FEBad"}; // another desktop theme: asked again
