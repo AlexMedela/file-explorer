@@ -4797,6 +4797,31 @@ static int run_selftest_m9(void) {
         ST_CHECK(e.animation.input > 1 && e.caret == 5 && !strcmp(e.buf, "helXYlo"));
         e.animation.input = 1;
         ST_CHECK(te_key(&e, SDLK_LEFT, SDL_KMOD_NONE) && e.animation.input > 1);
+        // scrolled text field: caret at the end must stay on the right edge (t->scroll must not be subtracted twice)
+        {
+            const char *long_name = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+            int ln = (int)strlen(long_name);
+            te_set(&e, long_name, ln, ln);
+            Rect fr = {20.f, 20.f, 120.f, 32.f};
+            f32 pad = 6.f;
+            draw_rect(fr.x, fr.y, fr.w, fr.h, (Color){0, 0, 0, 1});
+            te_draw(&e, &A.font, fr, pad, (Color){0, 0, 0, 0});
+            draw_flush();
+            ST_CHECK(e.scroll > 40.f);
+            SDL_Surface *shot = SDL_RenderReadPixels(A.ren, &(SDL_Rect){(int)fr.x, (int)fr.y, (int)fr.w, (int)fr.h});
+            ST_CHECK(shot != NULL);
+            if (shot) {
+                int mid_y = shot->h / 2, lit_x = -1;
+                const u8 *row = (const u8 *)shot->pixels + mid_y * shot->pitch;
+                for (int ix = 0; ix < shot->w; ix++) {
+                    if (row[ix * 4] + row[ix * 4 + 1] + row[ix * 4 + 2] > 40) { lit_x = ix; break; }
+                }
+                int want_x = (int)roundf(pad + text_caret_x(&A.font, e.buf, ln, e.caret) - e.scroll);
+                ST_CHECK(lit_x >= 0 && abs(lit_x - want_x) <= 1);
+                SDL_DestroySurface(shot);
+            }
+            st_frames(1); // clear temporary drawing and te_register pointer to stack TextEdit
+        }
     }
 
     // --- Date accessed, Group, Link target columns: filled with the metadata, sorted by, drawn ---
