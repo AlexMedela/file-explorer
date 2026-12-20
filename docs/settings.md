@@ -195,7 +195,11 @@ systemd user service (`~/.config/systemd/user/file-explorer-cloud-*.service`, `-
 (right-click), comes up without the app. The eject button disconnects; the dot shows connecting / retrying. When a
 sign-in has expired the app offers `rclone config reconnect` in a terminal. A remote you mounted yourself shows up
 here as connected, at its own folder. Needs FUSE (`fuse3`). A remote that is really a server (rclone's SFTP, FTP,
-SMB, WebDAV or HTTP) wears the icons of a network share of that kind; a cloud service keeps its own logo.
+SMB, WebDAV or HTTP) wears the icons of a network share of that kind, and a cloud service keeps its own logo.
+Google Drive, iCloud Drive, OneDrive, Dropbox, S3, Azure, Google Cloud, crypt, and local remotes have
+app-generated logos; iCloud Drive uses the rclone `iclouddrive` backend. Under File icons > System, mapped cloud
+services keep those logos, SFTP/FTP/SMB/HTTP server remotes use the desktop's `network-server` icon, and WebDAV or
+unmapped backend types try the desktop's `folder-remote`, then `folder-cloud`, before the cloud fallback.
 
 Options → Behaviour has "Start Explorer at login" (XDG autostart, starts in the background) and "Keep running in
 the tray when closed" (needs a tray in your panel).
@@ -229,7 +233,11 @@ badges stay the app's own. A Samba or NFS
 share configured on this machine wears the theme's `folder-remote-smb` / `folder-remote-nfs` when it has one. A
 built-in theme without those names uses `folder-server` for SMB/NFS/SSH/FTP shares, `folder-public` for WebDAV,
 and `folder-shared` for cloud services and any other share. Symbols and Monokai draw `folder-server` as an ordinary
-folder, so server shares keep `folder-shared` there.
+folder, so server shares keep `folder-shared` there. System cloud rows and tabs draw mapped cloud service logos
+directly instead of using `folder-cloud`; rclone SFTP, FTP, SMB, and HTTP remotes use `network-server` when available;
+WebDAV and unmapped rclone types try `folder-remote`, then `folder-cloud`, then the generic folder cascade and never
+`folder-gdrive`. File-pane mount-root folder icons are unchanged; their `folder-cloud` System cascade remains
+`folder-cloud` -> `folder-gdrive` -> `folder-remote` -> `folder-network`.
 
 `app_icon_mode=custom|file_icon|default` (Options -> Appearance -> App icon, directly under File icons) selects
 the window and launcher icon. `app_icon` (empty by default) remembers the absolute `.svg`/`.png` path typed in that

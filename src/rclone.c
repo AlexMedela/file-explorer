@@ -87,6 +87,7 @@ static bool cloud_name_ok(const char *s) {
 
 static const struct { const char *type, *label, *icon; } g_cloud_types[] = {
     {"drive", "Google Drive", "gdrive"}, {"onedrive", "OneDrive", "onedrive"}, {"dropbox", "Dropbox", "dropbox"},
+    {"iclouddrive", "iCloud Drive", "icloud"},
     {"s3", "S3", "aws"}, {"azureblob", "Azure Blob", "azure"}, {"azurefiles", "Azure Files", "azure"},
     {"google cloud storage", "Google Cloud Storage", "gcp"}, {"gphotos", "Google Photos", "gdrive"},
     {"sftp", "SFTP", "server"}, {"webdav", "WebDAV", "network"}, {"smb", "SMB", "nas"}, {"ftp", "FTP", "network"}, {"http", "HTTP", "network"},
@@ -94,11 +95,17 @@ static const struct { const char *type, *label, *icon; } g_cloud_types[] = {
 };
 
 static int cloud_type_find(const char *type) {
+    if (!type) return -1;
     for (size_t i = 0; i < ARRAY_COUNT(g_cloud_types); i++)
         if (!strcmp(type, g_cloud_types[i].type)) return (int)i;
     return -1;
 }
-static const char *cloud_icon(const Cloud *c) { int k = cloud_type_find(c->type); return k >= 0 ? g_cloud_types[k].icon : "cloud"; }
+static bool cloud_type_mapped(const char *type) { return cloud_type_find(type) >= 0; }
+static const char *cloud_type_icon(const char *type) {
+    int k = cloud_type_find(type);
+    return k >= 0 ? g_cloud_types[k].icon : "cloud";
+}
+static const char *cloud_icon(const Cloud *c) { return cloud_type_icon(c ? c->type : NULL); }
 static const char *cloud_type_label(const Cloud *c) { int k = cloud_type_find(c->type); return k >= 0 ? g_cloud_types[k].label : c->type; }
 
 static Cloud *cloud_find(const char *name) {
@@ -132,14 +139,16 @@ static Cloud *cloud_at(const char *path) {
 
 // What a remote really is: a server reached through rclone (its share protocol, so it looks like a network share of
 // that kind), or -1 for a cloud service, which keeps its own logo.
-static int cloud_share_protocol(const Cloud *c) {
-    if (!c) return -1;
-    if (!strcmp(c->type, "sftp")) return SHARE_PROTOCOL_SSH;
-    if (!strcmp(c->type, "ftp")) return SHARE_PROTOCOL_FTP;
-    if (!strcmp(c->type, "smb")) return SHARE_PROTOCOL_SMB;
-    if (!strcmp(c->type, "webdav") || !strcmp(c->type, "http")) return SHARE_PROTOCOL_WEBDAV;
+static int cloud_type_share_protocol(const char *type) {
+    if (!type) return -1;
+    if (!strcmp(type, "sftp")) return SHARE_PROTOCOL_SSH;
+    if (!strcmp(type, "ftp")) return SHARE_PROTOCOL_FTP;
+    if (!strcmp(type, "smb")) return SHARE_PROTOCOL_SMB;
+    if (!strcmp(type, "webdav") || !strcmp(type, "http")) return SHARE_PROTOCOL_WEBDAV;
     return -1;
 }
+
+static int cloud_share_protocol(const Cloud *c) { return cloud_type_share_protocol(c ? c->type : NULL); }
 
 static bool cloud_busy(const Cloud *c) { return c->state == CS_STARTING || c->state == CS_RETRY; }
 

@@ -296,6 +296,7 @@ static int sysi_names(int id, const char **out) {
             {"folder-remote-nfs", NULL, NULL, NULL, NULL, NULL},
             {"folder-remote-ssh", NULL, NULL, NULL, NULL, NULL},
             {"folder-remote-ftp", NULL, NULL, NULL, NULL, NULL},
+            {"folder-remote", "folder-cloud", NULL, NULL, NULL, NULL},
         };
         int e = id - ICON_EXTRA_BASE, n = 0;
         for (int i = 0; i < 6 && extra_names[e][i]; i++) out[n++] = extra_names[e][i];

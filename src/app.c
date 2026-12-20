@@ -247,6 +247,7 @@ typedef struct {
     bool valid, dim;
     u64 at;           // hash of the folder it was opened at (the pane is somewhere else: not used)
     char name[128];   // a server's, backup's or cloud's icon name
+    char cloud_type[32]; // an rclone remote's backend type (for System cloud icon selection)
 } PlaceIcon;
 
 static u64 place_icon_key(const char *path) { // FNV-1a
@@ -4602,7 +4603,7 @@ static PlaceIcon place_icon_of(const Place *place) {
     } else if (place->kind == PK_CLOUD && place->item >= 0 && place->item < g_ncloud) {
         const Cloud *c = &g_cloud[place->item];
         snprintf(pi.name, sizeof pi.name, "%s", cloud_icon(c));
-        if (cloud_share_protocol(c) >= 0) pi.kind = PK_NETWORK; // a server through rclone: as in Network
+        snprintf(pi.cloud_type, sizeof pi.cloud_type, "%s", c->type);
     }
     return pi;
 }
