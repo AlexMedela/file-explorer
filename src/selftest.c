@@ -1753,9 +1753,21 @@ static int run_selftest_m5(void) {
     ST_CHECK(A.ql_on && p->cursor == c0 - 1);
     st_key(SDLK_RIGHT, SDL_KMOD_NONE);
     ST_CHECK(A.ql_on && p->cursor == c0);
-    st_key(SDLK_DELETE, SDL_KMOD_NONE); // (nothing happens to the file while it's up)
+    st_key(SDLK_C, SDL_KMOD_CTRL); // copies the previewed file while Quick Look is up
+    {
+        int cn = 0; bool cut = false;
+        char **cp = clip_get(&cn, &cut);
+        ST_CHECK(cn == 1 && !cut && !strcmp(cp[0], M5_BASE "/photo.bmp"));
+        strv_free(cp, cn);
+        clip_clear();
+    }
+    st_key(SDLK_DELETE, SDL_KMOD_NONE); // moves the previewed file to Trash while Quick Look stays open
     st_wait_ops();
-    ST_CHECK(A.ql_on && st_exists(M5_BASE "/photo.bmp"));
+    ST_CHECK(A.ql_on && !st_exists(M5_BASE "/photo.bmp"));
+    do_action(p, ACT_UNDO); // restore it for the rest of the suite
+    st_wait_ops();
+    st_wait();
+    ST_CHECK(st_exists(M5_BASE "/photo.bmp"));
     st_key(SDLK_SPACE, SDL_KMOD_NONE);
     on_text(" ");
     ST_CHECK(!A.ql_on && A.preview_on);

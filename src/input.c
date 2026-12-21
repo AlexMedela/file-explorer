@@ -89,6 +89,21 @@ static bool ql_key(SDL_KeyboardEvent *k) {
     if (fontv_key(k)) return true;
     if (imgv_key(k)) return true; // (an image: + / - / 0 / 1 zoom, Shift+arrows pan)
     if (qlt_key(k)) return true;  // (text / code: Ctrl+A, Ctrl+C selection, W word wrap)
+    if (key_is(k, ACT_COPY) && pane_cur(p) >= 0) {
+        if (!p->sel[p->order[p->cursor]]) move_cursor(p, p->cursor, false, false);
+        do_action(p, ACT_COPY);
+        return true;
+    }
+    if (key_is(k, ACT_COPY_PATH) && pane_cur(p) >= 0) {
+        if (!p->sel[p->order[p->cursor]]) move_cursor(p, p->cursor, false, false);
+        do_action(p, ACT_COPY_PATH);
+        return true;
+    }
+    if ((key_is(k, ACT_TRASH) || key_is(k, ACT_DELETE)) && pane_cur(p) >= 0 && !pane_is_archive(p) && !snap_in(p->path)) {
+        if (!p->sel[p->order[p->cursor]]) move_cursor(p, p->cursor, false, false);
+        do_action(p, key_is(k, ACT_DELETE) || pane_is_trash(p) ? ACT_DELETE : ACT_TRASH);
+        return true;
+    }
     switch (k->key) {
     case SDLK_ESCAPE: ql_toggle(); return true;
     case SDLK_LEFT: case SDLK_UP: step = -1; break;
