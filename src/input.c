@@ -101,7 +101,9 @@ static bool ql_key(SDL_KeyboardEvent *k) {
     }
     if ((key_is(k, ACT_TRASH) || key_is(k, ACT_DELETE)) && pane_cur(p) >= 0 && !pane_is_archive(p) && !snap_in(p->path)) {
         if (!p->sel[p->order[p->cursor]]) move_cursor(p, p->cursor, false, false);
-        do_action(p, key_is(k, ACT_DELETE) || pane_is_trash(p) ? ACT_DELETE : ACT_TRASH);
+        bool perm = key_is(k, ACT_DELETE) || pane_is_trash(p);
+        ql_toggle(); // closes first: the file it showed is going away (and Shift+Del's question shows on the folder)
+        do_action(p, perm ? ACT_DELETE : ACT_TRASH);
         return true;
     }
     switch (k->key) {
