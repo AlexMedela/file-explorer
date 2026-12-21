@@ -8251,6 +8251,15 @@ static int run_selftest_m11(void) {
         st_frames(1);
         ST_CHECK(A.side_w == 216 && fabsf(A.r_sidebar.w - roundf(S(216))) < 1);
     }
+    { // a pinned terminal tab still closes when its shell ends (term_tick must not retry it forever)
+        int nt0 = A.ntabs;
+        char *av[] = {"/bin/sh", "-c", "sleep 0.2", NULL};
+        Tab *pt = term_tab_open(M11_BASE, av);
+        ST_CHECK(pt && pt->term && A.ntabs == nt0 + 1);
+        if (pt) tab_set_pinned(pt, true);
+        for (int k = 0; k < 400 && A.ntabs > nt0; k++) { st_frames(1); SDL_Delay(5); }
+        ST_CHECK(A.ntabs == nt0);
+    }
     fprintf(stderr, "selftest-m11: %s (%d failures)\n", st_fail ? "FAIL" : "ok", st_fail);
     return st_fail ? 1 : 0;
 }
