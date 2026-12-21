@@ -1763,6 +1763,39 @@ static int run_selftest_m5(void) {
     st_shot("quicklook-text");
     st_key(SDLK_ESCAPE, SDL_KMOD_NONE);
     ST_CHECK(!A.ql_on);
+    if (medv_lib()) { // Quick Look audio loop toggle (R key + Loop button in controls bar)
+        FILE *wf = fopen(M5_BASE "/tone.wav", "wb");
+        if (wf) {
+            u8 hdr[44] = {'R','I','F','F', 0x64,0x06,0,0, 'W','A','V','E', 'f','m','t',' ', 16,0,0,0,
+                          1,0, 1,0, 0x40,0x1F,0,0, 0x80,0x3E,0,0, 2,0, 16,0, 'd','a','t','a', 0x40,0x06,0,0};
+            u8 zeros[1600] = {0};
+            fwrite(hdr, 1, sizeof hdr, wf);
+            fwrite(zeros, 1, sizeof zeros, wf);
+            fclose(wf);
+        }
+        bool old_mute = A.ql_mute;
+        A.ql_mute = true;
+        A.ql_loop = false;
+        pane_reload(p, NULL, 0, NULL);
+        st_wait();
+        st_select(p, "tone.wav");
+        st_key(SDLK_SPACE, SDL_KMOD_NONE);
+        on_text(" ");
+        st_frames(3);
+        ST_CHECK(A.ql_on && medv_active() && g_mv.r_loop.w > 0);
+        st_key(SDLK_R, SDL_KMOD_NONE);
+        ST_CHECK(A.ql_loop);
+        st_frames(1);
+        st_mouse(SDL_EVENT_MOUSE_BUTTON_DOWN, g_mv.r_loop.x + g_mv.r_loop.w * 0.5f, g_mv.r_loop.y + g_mv.r_loop.h * 0.5f, SDL_BUTTON_LEFT, 1, 0);
+        st_mouse(SDL_EVENT_MOUSE_BUTTON_UP, g_mv.r_loop.x + g_mv.r_loop.w * 0.5f, g_mv.r_loop.y + g_mv.r_loop.h * 0.5f, SDL_BUTTON_LEFT, 1, 0);
+        ST_CHECK(!A.ql_loop);
+        st_key(SDLK_ESCAPE, SDL_KMOD_NONE);
+        ST_CHECK(!A.ql_on);
+        A.ql_mute = old_mute;
+        unlink(M5_BASE "/tone.wav");
+        pane_reload(p, NULL, 0, NULL);
+        st_wait();
+    }
     st_key(SDLK_I, SDL_KMOD_CTRL);
     ST_CHECK(!A.preview_on && !A.pv_media);
 
@@ -1814,10 +1847,12 @@ static int run_selftest_m5(void) {
     A.badge_border = BADGE_BORDER_CUSTOM;
     A.badge_border_color = 0x01123456u;
     A.badge_border_width = BORDER_W_THICK;
+    A.ql_loop = true;
     settings_save();
     int ntabs0 = A.ntabs;
     settings_load(); // resets to defaults first, then reads the file
-    ST_CHECK(A.show_hidden && !A.folder_sizes && A.search_recursive && A.preview_on);
+    ST_CHECK(A.show_hidden && !A.folder_sizes && A.search_recursive && A.preview_on && A.ql_loop);
+    A.ql_loop = false;
     ST_CHECK(!A.window_buttons && !A.brand_logo && A.brand_name == BRAND_CUSTOM && !strcmp(A.brand_text, "My files"));
     ST_CHECK(A.badge_color[BADGE_SHARE] == 0x01C0FFEEu && !A.badge_color[BADGE_GIT]); // badge_color_share=#C0FFEE
     ST_CHECK(A.badge_border == BADGE_BORDER_CUSTOM && A.badge_border_color == 0x01123456u && A.badge_border_width == BORDER_W_THICK);

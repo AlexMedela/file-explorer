@@ -2,7 +2,7 @@
 // to build against; without it Quick Look shows the thumbnail or icon as before). mpv decodes, plays the sound and
 // keeps them in step; it draws each frame into memory (its software renderer) on a thread of ours at the size it's
 // shown at, and the main thread puts the newest one on screen. Under the picture: play / pause, the time, a bar to
-// seek, mute and the volume (remembered). K plays / pauses, J / L and Shift+Left / Right seek, M mutes.
+// seek, loop, mute and the volume (remembered). K plays / pauses, J / L and Shift+Left / Right seek, R loops, M mutes.
 // Animated pictures (GIF, WebP, APNG with more than one frame) play the same way, looping, silent, without the bar.
 
 #include <locale.h>
@@ -54,7 +54,7 @@ static struct {
     bool paused, eof, muted;
     i64 vw, vh;
     // the controls
-    Rect r_video, r_play, r_bar, r_mute, r_vol;
+    Rect r_video, r_play, r_bar, r_loop, r_mute, r_vol;
     int drag;              // 1 the seek bar, 2 the volume
     f64 drag_pos;
 } g_mv = {.mtx = PTHREAD_MUTEX_INITIALIZER, .cv = PTHREAD_COND_INITIALIZER};
@@ -301,6 +301,8 @@ static void mv_open(const char *path, bool anim) {
         g_mpl.set_option_string(h, "loop-playlist", "inf"); // (opens it again each time: animated WebP can't seek back)
         g_mpl.set_option_string(h, "audio", "no");
         g_mpl.set_option_string(h, "hwdec", "no");
+    } else {
+        g_mpl.set_option_string(h, "loop-file", A.ql_loop ? "inf" : "no");
     }
     if (shot) { if (!anim) g_mpl.set_option_string(h, "start", shot); // (animated WebP can't seek)
                 g_mpl.set_option_string(h, "pause", "yes"); g_mpl.set_option_string(h, "ao", "null"); }
@@ -411,6 +413,19 @@ static void mv_toggle_mute(void) {
     A.redraw = true;
 }
 
+static void mv_toggle_loop(void) {
+    A.ql_loop = !A.ql_loop;
+    if (g_mv.mpv) {
+        g_mpl.set_property_string(g_mv.mpv, "loop-file", A.ql_loop ? "inf" : "no");
+        if (A.ql_loop && (g_mv.eof || (g_mv.dur > 0 && g_mv.pos >= g_mv.dur - 0.05))) {
+            mv_cmd("seek", "0", "absolute");
+            g_mpl.set_property_string(g_mv.mpv, "pause", "no");
+        }
+    }
+    A.settings_dirty = true;
+    A.redraw = true;
+}
+
 static void mv_fmt_time(f64 t, char *out, size_t cap) {
     int s = (int)MAX(0.0, t), h = s / 3600, m = s / 60 % 60;
     if (h) snprintf(out, cap, "%d:%02d:%02d", h, m, s % 60);
@@ -438,6 +453,23 @@ static void mv_icon_speaker(f32 x, f32 y, f32 s, bool muted, int level, Color c)
     if (level >= 1) draw_line(x + s * 0.64f, y + s * 0.38f, x + s * 0.64f, y + s * 0.62f, t, c);
     if (level >= 2) draw_line(x + s * 0.78f, y + s * 0.28f, x + s * 0.78f, y + s * 0.72f, t, c);
     if (level >= 3) draw_line(x + s * 0.92f, y + s * 0.18f, x + s * 0.92f, y + s * 0.82f, t, c);
+}
+
+static void mv_icon_loop(f32 x, f32 y, f32 s, Color c) {
+    f32 t = MAX(1.5f, S(1.6f));
+    f32 x1 = x + s * 0.17f, x2 = x + s * 0.83f;
+    f32 y1 = y + s * 0.30f, y2 = y + s * 0.70f;
+    f32 ah = s * 0.16f;
+    // top right-pointing arrow with left up-leg
+    draw_line(x1, y + s * 0.45f, x1, y1, t, c);
+    draw_line(x1, y1, x2 - ah * 0.25f, y1, t, c);
+    draw_line(x2 - ah, y1 - ah, x2, y1, t, c);
+    draw_line(x2 - ah, y1 + ah, x2, y1, t, c);
+    // bottom left-pointing arrow with right down-leg
+    draw_line(x2, y + s * 0.55f, x2, y2, t, c);
+    draw_line(x2, y2, x1 + ah * 0.25f, y2, t, c);
+    draw_line(x1 + ah, y2 - ah, x1, y2, t, c);
+    draw_line(x1 + ah, y2 + ah, x1, y2, t, c);
 }
 
 static void mv_slider(Rect r, f32 frac, bool hot, Color fill) { // a thin track, its filled part and a knob
@@ -490,9 +522,9 @@ static void medv_draw(Rect b, f32 icon_x, f32 icon_y, f32 icon_s, const char *na
         }
     }
 
-    if (g_mv.anim) { g_mv.r_play = g_mv.r_bar = g_mv.r_mute = g_mv.r_vol = (Rect){0}; return; } // (no bar: a click pauses it)
+    if (g_mv.anim) { g_mv.r_play = g_mv.r_bar = g_mv.r_loop = g_mv.r_mute = g_mv.r_vol = (Rect){0}; return; } // (no bar: a click pauses it)
 
-    // the controls: play / pause, time, seek bar, mute, volume
+    // the controls: play / pause, time, seek bar, loop, mute, volume
     Font *fs = &A.font_small;
     f32 h = roundf(S(30)), y = roundf(v.y + v.h + (bar - h) * 0.5f + S(4)), x = b.x;
     g_mv.r_play = (Rect){x, y, h, h};
@@ -501,6 +533,10 @@ static void medv_draw(Rect b, f32 icon_x, f32 icon_y, f32 icon_s, const char *na
     f32 is = roundf(S(14));
     if (g_mv.paused || g_mv.eof) draw_ui_icon(UI_PLAY, roundf(x + (h - is) * 0.5f + S(1)), roundf(y + (h - is) * 0.5f), is, C(COL_ON_ACCENT));
     else mv_icon_pause(roundf(x + (h - is) * 0.5f), roundf(y + (h - is) * 0.5f), is, C(COL_ON_ACCENT));
+    {
+        const char *pt = (g_mv.paused || g_mv.eof) ? "Play (K)" : "Pause (K)";
+        fit_tip_offer_box(g_mv.r_play.x, g_mv.r_play.y, h, h, pt, (int)strlen(pt));
+    }
     x += h + S(12);
     char t1[32], t2[32], tt[72];
     f64 shown = g_mv.drag == 1 ? g_mv.drag_pos : g_mv.pos;
@@ -512,16 +548,33 @@ static void medv_draw(Rect b, f32 icon_x, f32 icon_y, f32 icon_s, const char *na
     x += roundf(tw * (g_mv.dur >= 3600 ? 1.f : 0.72f)) + S(12);
     f32 volw = roundf(S(90)), right = b.x + b.w;
     g_mv.r_vol = (Rect){right - volw, y, volw, h};
-    g_mv.r_mute = (Rect){right - volw - S(8) - h, y, h, h};
-    g_mv.r_bar = (Rect){x, y, MAX(S(40), g_mv.r_mute.x - S(16) - x), h};
+    g_mv.r_mute = (Rect){g_mv.r_vol.x - S(8) - h, y, h, h};
+    g_mv.r_loop = (Rect){g_mv.r_mute.x - S(6) - h, y, h, h};
+    g_mv.r_bar = (Rect){x, y, MAX(S(40), g_mv.r_loop.x - S(16) - x), h};
     bool bh = g_mv.drag == 1 || (A.mouse_in && in_rect(g_mv.r_bar, A.mx, A.my));
     hand_if(bh);
     mv_slider(g_mv.r_bar, g_mv.dur > 0 ? (f32)(shown / g_mv.dur) : 0.f, bh, C(COL_ACCENT));
+    bool lh = hand_if(A.mouse_in && in_rect(g_mv.r_loop, A.mx, A.my));
+    if (A.ql_loop) {
+        draw_rrect(g_mv.r_loop.x, y, h, h, S(6), CA(COL_ACCENT, lh ? 0.30f : 0.20f));
+        draw_rrect_outline(g_mv.r_loop.x, y, h, h, S(6), 1, CA(COL_ACCENT, 0.55f));
+    } else if (lh) {
+        draw_rrect(g_mv.r_loop.x, y, h, h, S(6), C(COL_CONTROL_HOVER));
+    }
+    f32 ss = roundf(S(18));
+    mv_icon_loop(roundf(g_mv.r_loop.x + (h - ss) * 0.5f), roundf(y + (h - ss) * 0.5f), ss, C(A.ql_loop ? COL_ACCENT : COL_TEXT));
+    {
+        const char *lt = A.ql_loop ? "Loop: On (R)" : "Loop: Off (R)";
+        fit_tip_offer_box(g_mv.r_loop.x, g_mv.r_loop.y, h, h, lt, (int)strlen(lt));
+    }
     bool mh = hand_if(A.mouse_in && in_rect(g_mv.r_mute, A.mx, A.my));
     if (mh) draw_rrect(g_mv.r_mute.x, y, h, h, S(6), C(COL_CONTROL_HOVER));
     int lvl = A.ql_volume == 0 ? 0 : A.ql_volume < 34 ? 1 : A.ql_volume < 67 ? 2 : 3;
-    f32 ss = roundf(S(18));
     mv_icon_speaker(roundf(g_mv.r_mute.x + (h - ss) * 0.5f), roundf(y + (h - ss) * 0.5f), ss, A.ql_mute || !A.ql_volume, lvl, C(COL_TEXT));
+    {
+        const char *mt = A.ql_mute ? "Unmute (M)" : "Mute (M)";
+        fit_tip_offer_box(g_mv.r_mute.x, g_mv.r_mute.y, h, h, mt, (int)strlen(mt));
+    }
     bool vh = g_mv.drag == 2 || (A.mouse_in && in_rect(g_mv.r_vol, A.mx, A.my));
     hand_if(vh);
     mv_slider(g_mv.r_vol, A.ql_mute ? 0.f : (f32)A.ql_volume / 100.f, vh, C(COL_TEXT2));
@@ -556,6 +609,7 @@ static bool medv_key(SDL_KeyboardEvent *k) {
     case SDLK_J: mv_seek_rel(-10); return true;
     case SDLK_L: mv_seek_rel(10); return true;
     case SDLK_M: mv_toggle_mute(); return true;
+    case SDLK_R: if (!(k->mod & (SDL_KMOD_CTRL | SDL_KMOD_ALT | SDL_KMOD_GUI))) { mv_toggle_loop(); return true; } return false;
     case SDLK_LEFT: if (shift) { mv_seek_rel(-5); return true; } return false;
     case SDLK_RIGHT: if (shift) { mv_seek_rel(5); return true; } return false;
     default: return false;
@@ -569,6 +623,7 @@ static bool medv_click(f32 x, f32 y, int button) {
     if (!medv_active() || !g_mv.mpv || button != SDL_BUTTON_LEFT) return false;
     if (in_rect(g_mv.r_play, x, y)) mv_toggle();
     else if (in_rect(g_mv.r_bar, x, y) && g_mv.dur > 0) { g_mv.drag = 1; g_mv.drag_pos = mv_bar_time(x); mv_seek_abs(g_mv.drag_pos, false); }
+    else if (in_rect(g_mv.r_loop, x, y)) mv_toggle_loop();
     else if (in_rect(g_mv.r_mute, x, y)) mv_toggle_mute();
     else if (in_rect(g_mv.r_vol, x, y)) { g_mv.drag = 2; mv_set_volume(mv_vol_at(x)); }
     else if (in_rect(g_mv.r_video, x, y) && g_mv.video) mv_toggle();
