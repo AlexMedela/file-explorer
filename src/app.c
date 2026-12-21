@@ -539,10 +539,12 @@ enum {
     CMD_RESTORE_SESSION, CMD_OPEN_SETTINGS, CMD_SPLIT_DOWN, CMD_COPY_OTHER, CMD_MOVE_OTHER, CMD_NEW_WINDOW,
     CMD_CLOSE_PANEL, CMD_OPTIONS, CMD_NEXT_TAB, CMD_PREV_TAB, CMD_GOTO, CMD_PALETTE, CMD_PREV_PANE,
     CMD_SAVE_LAYOUT, CMD_NEW_QA_GROUP, CMD_TREE_VIEW, CMD_TABS_POPUP, CMD_CONNECT, CMD_GIT_STATUS, CMD_SEARCH_CONTENTS, CMD_CS_TOGGLE,
-    CMD_DISK_USAGE, CMD_COMPARE, CMD_SNAPSHOTS, CMD_TRANSFERS,
-    CMD_ICON_THEME_BASE = 150, // + theme index
+    CMD_DISK_USAGE, CMD_COMPARE, CMD_SNAPSHOTS, CMD_TRANSFERS, CMD_VIEW_DETAILS, CMD_VIEW_LIST, CMD_VIEW_GRID,
+    CMD_FIRST_FREE_,
+    CMD_ICON_THEME_BASE = 180, // + theme index
     CMD_LAYOUT_BASE = 600,     // + saved layout index
 };
+_Static_assert(CMD_FIRST_FREE_ <= CMD_ICON_THEME_BASE, "CMD_* ids must stay below CMD_ICON_THEME_BASE");
 typedef struct {
     const char *label, *shortcut;
     int act;
@@ -13102,6 +13104,9 @@ static const CmdDef g_cmds[] = {
     {"Terminal panel: focus / back to the folder", "Ctrl+Shift+F4", ACT_TERM_FOCUS},
     {"Toggle hidden files", "Ctrl+H", ACT_HIDDEN},
     {"Tree view", "Ctrl+Shift+E", CMD_TREE_VIEW},
+    {"View: Details", "Alt+1", CMD_VIEW_DETAILS},
+    {"View: List", "Alt+2", CMD_VIEW_LIST},
+    {"View: Grid", "Alt+3", CMD_VIEW_GRID},
     {"Empty Trash", "", ACT_TRASH_EMPTY},
     {"Show all file types", "", ACT_TF_RESET},
     {"Toggle folder sizes", "", CMD_FOLDER_SIZES},
@@ -13145,6 +13150,7 @@ static void pal_open_tabs(void);
 static bool is_dir_path(const char *p);
 static void search_toggle_recursive(Pane *p);
 static void set_zoom(f32 z);
+static void pane_set_view(Pane *p, int view);
 static void settings_save(void);
 static void settings_file(char *out, size_t cap, bool dir_only);
 static void desktop_look_sync(void); // integration.c
@@ -13229,6 +13235,9 @@ static void run_command(int id) {
     case CMD_TRANSFERS: queue_toggle(); break;
     case CMD_SAVE_LAYOUT: options_open_page(OC_LAYOUTS); break;
     case CMD_TREE_VIEW: tree_toggle_mode(p); break;
+    case CMD_VIEW_DETAILS: pane_set_view(p, VIEW_DETAILS); break;
+    case CMD_VIEW_LIST: pane_set_view(p, VIEW_LIST); break;
+    case CMD_VIEW_GRID: pane_set_view(p, VIEW_GRID); break;
     case CMD_TABS_POPUP: pal_open_tabs(); break;
     case CMD_CONNECT: connect_open(-1); break;
     case CMD_QUICK_LOOK: ql_toggle(); break;

@@ -3472,7 +3472,12 @@ static int run_selftest_m7(void) {
         SDL_SetModState(SDL_KMOD_NONE);
         ST_CHECK(p->listv_px == 20 && p->list_px == 16 && A.def_listv_icon == 20);
         ST_CHECK(A.def_icon == 80 && A.def_list_icon == 16); // (what pane_init gives new tabs)
-        pane_set_view(p, VIEW_DETAILS);
+        st_key(SDLK_3, SDL_KMOD_ALT);
+        ST_CHECK(p->view == VIEW_GRID && p->icon_px == 80);
+        st_key(SDLK_2, SDL_KMOD_ALT);
+        ST_CHECK(p->view == VIEW_LIST && p->listv_px == 20);
+        st_key(SDLK_1, SDL_KMOD_ALT);
+        ST_CHECK(p->view == VIEW_DETAILS && p->list_px == 16);
         st_wait();
     }
 
