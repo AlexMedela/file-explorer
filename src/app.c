@@ -5,7 +5,7 @@ extern char **environ;
 #define S(x) ((x) * A.scale)
 #define APP_NAME "File Explorer" // system-facing name: window title, launcher, tray
 #define APP_LABEL "Explorer"   // shown next to the logo inside the app
-#define APP_VERSION "0.15.0"    // bumped with each tagged release
+#define APP_VERSION "0.16.0"    // bumped with each tagged release
 #define PAL_VIS 10              // command palette: rows shown at most (more scroll)
 
 typedef struct { f32 x, y, w, h; } Rect;
