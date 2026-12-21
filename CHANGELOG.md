@@ -1,5 +1,45 @@
 # Changelog
 
+## 0.16.0
+
+**New**
+- **Pin tabs** (right-click a tab > Pin tab): a pinned tab stays on the left with a pin instead of a close button, Ctrl+W, middle-click and "Close other tabs" leave it alone, and it stays pinned after a restart. Thanks to @pr83-glitch.
+
+- **Paste as symlink** (Ctrl+M, or right-click > Paste as symlink) links the copied files into the folder; Ctrl+Shift+drag also makes links within the same folder. Undo removes them. Thanks to @pr83-glitch.
+
+- Quick Look **text and code**: word wrap (W or the Wrap button), select with the mouse, Ctrl+A / Ctrl+C to copy; in formatted Markdown too. Thanks to @pr83-glitch.
+
+- Quick Look **pictures** zoom with + / - or the wheel (at the pointer), 0 fits, 1 shows 1:1, double-click toggles; drag or Shift+arrows pan. Thanks to @pr83-glitch.
+
+- Quick Look **video and audio** can **loop** (R or the loop button, remembered). Thanks to @pr83-glitch.
+
+- While Quick Look is open, Ctrl+C / Ctrl+Shift+C copy the file / its path, and Del / Shift+Del move it to the Trash / delete it and close Quick Look. Thanks to @pr83-glitch.
+
+- **Alt+1 / Alt+2 / Alt+3** switch to Details / List / Grid (rebindable in Options > Keyboard). Thanks to @pr83-glitch.
+
+- **Tooltips** on the icon buttons (navigation, tabs, split, toolbar, search options, sidebar, status bar), with their current shortcut. Thanks to @pr83-glitch.
+
+- The **preview panel** (Ctrl+I) has a header with Quick Look, Open and Close buttons, a scrollbar you can drag, the wheel over a text scrolls the text, and a double-click on its edge resets its width. Thanks to @pr83-glitch.
+
+- The **Command Palette** has a scrollbar and a "3 / 120" count; the wheel scrolls the list and the highlight follows the pointer. Thanks to @pr83-glitch.
+
+- **Network** in the sidebar lists this machine's own SMB, NFS and WebDAV shares (one row per folder, its protocols in the name); "Refresh network locations" in the header's menu rescans. Thanks to @juangiler.
+
+- File icons > System: cloud remotes keep their service logos in the sidebar and tabs, and **iCloud Drive** remotes get theirs. Thanks to @juangiler.
+
+**Fixed**
+- Typing a few letters to jump to a file no longer keeps Space (Quick Look) and / or ~ (edit the path) from working a moment later. Thanks to @pr83-glitch.
+- Status bar: the - / + beside the size slider are clickable, a type filter shows ("files only"), the texts no longer overlap in a narrow window, and an empty result says it's the type filter. Thanks to @pr83-glitch.
+- Long folder names in the path bar no longer run under the Git chip and the Copy path button; the crumbs show the hand pointer. Thanks to @pr83-glitch and @juangiler.
+- Menus in the Trash, archives and snapshots no longer offer Cut, Paste, Rename, Delete or New where they can't work, and the Trash's menu has no duplicate entries. Thanks to @pr83-glitch.
+- Ctrl+Shift+click and Ctrl+Shift+arrows add a range to the selection instead of replacing it. Thanks to @pr83-glitch.
+- Renaming to a name that's taken or not allowed keeps the field open with what you typed. Thanks to @pr83-glitch.
+- Batch rename: its options no longer run off a narrow window, and its list scrolls with a scrollbar and Page Up / Down. Thanks to @pr83-glitch.
+- Quick Look keeps its size while stepping through files instead of flickering, and the pointer no longer changes for things under it. Thanks to @pr83-glitch.
+- Ctrl+F in a normal folder goes back to a name search after a contents search. Thanks to @pr83-glitch.
+- The caret in a text field scrolled sideways (a long name or path) is drawn where it really is. Thanks to @pr83-glitch.
+- File icons > System: cloud mount folders no longer borrow the Google Drive folder icon. Thanks to @juangiler.
+
 ## 0.15.0
 
 **New**
