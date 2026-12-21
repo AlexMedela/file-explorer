@@ -883,17 +883,20 @@ static void draw_panel_bar(Panel *pn) {
             draw_line(ix + is * 0.42f, iy + is * 0.5f, ix + is * 0.25f, iy + is * 0.65f, lt, tcc);
             draw_rect(roundf(ix + is * 0.5f), roundf(iy + is * 0.62f), roundf(is * 0.26f), lt, tcc);
         } else draw_tab_icon(ix, iy, is, p);
-        f32 csz = roundf(S(18));
-        bool show_close = A.ntabs > 1 && (cur || hover) && r.w > S(90);
+        f32 csz = roundf(S(18)), ps = roundf(S(12));
+        bool show_close = A.ntabs > 1 && !t->pinned && (cur || hover) && r.w > S(90);
         f32 tx = ix + is + roundf(S(8));
-        f32 maxw = r.x + r.w - tx - (show_close ? csz + S(12) : S(10));
+        f32 right_pad = show_close ? csz + S(12) : t->pinned ? ps + S(12) : S(10);
+        f32 maxw = r.x + r.w - tx - right_pad;
         u32 tab_bg = pills ? (cur || hover ? tab_surface_color(cur, active_panel || !multi) : tab_container_color()) : (cur ? (t->term ? term_bg_color() : COL_TOOLBAR) : COL_TABBAR);
         u32 tc_u = cur ? (active_panel || !multi ? COL_TEXT : COL_TEXT2) : COL_TEXT_FAINT;
         if (on_term) tc_u = active_panel || !multi ? tfg : rgb_mix(tfg, tbg, 0.25f);
         else if (cur) tc_u = surface_foreground_color(tc_u, tab_bg);
         Color tc = C(tc_u);
         draw_text_fit(f, tx, text_y(f, r.y, r.h), maxw, label, (int)strlen(label), tc, 0);
-        if (show_close) {
+        if (t->pinned) {
+            draw_ui_icon(UI_PIN, roundf(r.x + r.w - ps - S(9)), roundf(r.y + (r.h - ps) * 0.5f), ps, C(cur ? COL_ACCENT : COL_TEXT_DIM));
+        } else if (show_close) {
             Rect c = {r.x + r.w - csz - roundf(S(8)), r.y + (r.h - csz) * 0.5f, csz, csz};
             bool ch = A.mouse_in && in_rect(c, A.mx, A.my);
             if (ch) draw_rrect(c.x, c.y, c.w, c.h, S(4), on_term ? C(rgb_mix(tbg, tfg, 0.14f)) : C(COL_CHIP));

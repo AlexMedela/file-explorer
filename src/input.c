@@ -379,12 +379,12 @@ static void on_mouse_down_tabbar(Panel *pn, SDL_MouseButtonEvent *b, f32 x, f32 
     for (int i = 0; i < A.ntabs; i++) {
         Tab *t = A.tabs[i];
         if (t->panel != pn || !in_rect(t->r, x, y)) continue;
-        if (b->button == SDL_BUTTON_MIDDLE) { tab_close(i); return; }
+        if (b->button == SDL_BUTTON_MIDDLE) { if (!t->pinned) tab_close(i); return; }
         if (b->button == SDL_BUTTON_RIGHT) { tab_select(i); menu_open_tab(t, x, y); return; }
         if (b->button != SDL_BUTTON_LEFT) return;
         f32 cs = roundf(S(18));
         Rect close = {t->r.x + t->r.w - cs - roundf(S(8)), t->r.y + (t->r.h - cs) * 0.5f, cs, cs};
-        if (A.ntabs > 1 && t->r.w > S(90) && in_rect(close, x, y)) { tab_close(i); return; }
+        if (A.ntabs > 1 && !t->pinned && t->r.w > S(90) && in_rect(close, x, y)) { tab_close(i); return; }
         if (b->clicks >= 2 && pn->cur == t) { tab_new_fit(pn, t->pane[0].path, i + 1, true); return; } // duplicate
         tab_select(i);
         A.drag = DRAG_TAB_PENDING; // may become a tab drag (reorder / move / split)
