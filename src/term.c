@@ -1369,7 +1369,7 @@ static void term_tick(void) {
         any |= tb->dock != NULL;
         if (!tb->term) continue;
         any = true;
-        if (!term_pump(tb->term)) { tab_close(i); i--; }
+        if (!term_pump(tb->term)) { tab_close_ex(i, true); i--; } // (the shell ended: pinned or not, the tab goes)
     }
     dock_tick();
     if (!any || now_ns() - g_tc_checked < 1000000000ull) return;

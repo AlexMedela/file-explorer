@@ -688,17 +688,37 @@ static int run_selftest_ops(void) {
     st_wait();
     ST_CHECK(st_exists(ST_BASE "/renamed.txt") && !st_exists(ST_BASE "/a.txt"));
     ST_CHECK(!strcmp(st_cursor_name(p), "renamed.txt"));
-    // rename onto an existing name is refused
+    // rename onto an existing name is refused (keeps editor open so the user can fix it)
     st_key(SDLK_F2, SDL_KMOD_NONE);
     st_key(SDLK_A, SDL_KMOD_CTRL);
     on_text("b.txt");
     st_key(SDLK_RETURN, SDL_KMOD_NONE);
     st_wait();
+    ST_CHECK(A.ren_pane == p && !strcmp(A.ren_te.buf, "b.txt"));
     ST_CHECK(st_exists(ST_BASE "/renamed.txt") && st_size(ST_BASE "/b.txt") == 10);
+    st_key(SDLK_ESCAPE, SDL_KMOD_NONE);
+    ST_CHECK(!A.ren_pane);
     // undo rename
     st_key(SDLK_Z, SDL_KMOD_CTRL);
     st_wait();
     ST_CHECK(st_exists(ST_BASE "/a.txt") && !st_exists(ST_BASE "/renamed.txt"));
+
+    // Ctrl+M: paste copied file as symlink
+    st_select(p, "a.txt");
+    st_key(SDLK_C, SDL_KMOD_CTRL);
+    pane_navigate(p, ST_BASE "/dst", true);
+    st_wait();
+    st_key(SDLK_M, SDL_KMOD_CTRL);
+    st_wait();
+    {
+        struct stat lst;
+        ST_CHECK(lstat(ST_BASE "/dst/a.txt", &lst) == 0 && S_ISLNK(lst.st_mode));
+    }
+    st_key(SDLK_Z, SDL_KMOD_CTRL); // undo removes the symlink
+    st_wait_ops();
+    ST_CHECK(!st_exists(ST_BASE "/dst/a.txt"));
+    pane_navigate(p, ST_BASE, true);
+    st_wait();
 
     // cut folder, paste into dst
     st_select(p, "sub");
@@ -1750,9 +1770,21 @@ static int run_selftest_m5(void) {
     ST_CHECK(A.ql_on && p->cursor == c0 - 1);
     st_key(SDLK_RIGHT, SDL_KMOD_NONE);
     ST_CHECK(A.ql_on && p->cursor == c0);
-    st_key(SDLK_DELETE, SDL_KMOD_NONE); // (nothing happens to the file while it's up)
+    st_key(SDLK_C, SDL_KMOD_CTRL); // copies the previewed file while Quick Look is up
+    {
+        int cn = 0; bool cut = false;
+        char **cp = clip_get(&cn, &cut);
+        ST_CHECK(cn == 1 && !cut && !strcmp(cp[0], M5_BASE "/photo.bmp"));
+        strv_free(cp, cn);
+        clip_clear();
+    }
+    st_key(SDLK_DELETE, SDL_KMOD_NONE); // moves the previewed file to Trash while Quick Look stays open
     st_wait_ops();
-    ST_CHECK(A.ql_on && st_exists(M5_BASE "/photo.bmp"));
+    ST_CHECK(A.ql_on && !st_exists(M5_BASE "/photo.bmp"));
+    do_action(p, ACT_UNDO); // restore it for the rest of the suite
+    st_wait_ops();
+    st_wait();
+    ST_CHECK(st_exists(M5_BASE "/photo.bmp"));
     st_key(SDLK_SPACE, SDL_KMOD_NONE);
     on_text(" ");
     ST_CHECK(!A.ql_on && A.preview_on);
@@ -1761,6 +1793,17 @@ static int run_selftest_m5(void) {
     ST_CHECK(A.ql_on && st_wait_cond(c_pv_ready, 3000) && A.pv->kind == PV_TEXT);
     st_frames(2);
     st_shot("quicklook-text");
+    st_key(SDLK_A, SDL_KMOD_CTRL); // select all text and copy
+    st_key(SDLK_C, SDL_KMOD_CTRL);
+    {
+        char *cb = SDL_GetClipboardText();
+        ST_CHECK(cb && cb[0] != 0);
+        SDL_free(cb);
+    }
+    st_key(SDLK_W, SDL_KMOD_NONE); // toggle word wrap off and back on
+    ST_CHECK(!g_qlt.wrap);
+    st_key(SDLK_W, SDL_KMOD_NONE);
+    ST_CHECK(g_qlt.wrap);
     st_key(SDLK_ESCAPE, SDL_KMOD_NONE);
     ST_CHECK(!A.ql_on);
     st_key(SDLK_I, SDL_KMOD_CTRL);
@@ -2934,6 +2977,26 @@ static int run_selftest_m7(void) {
             g_ncloud = saved_clouds;
         }
         st_m7_builtin_share_fallbacks();
+        { // a local share Network row uses the same protocol folder icon as the file pane and keeps it via PlaceIcon
+            memset(&st_m7_shares, 0, sizeof st_m7_shares);
+            LocalShares *saved = g_local_shares;
+            share_add(&st_m7_shares, "/tmp/fe-m7-localshare", LOCAL_SHARE_SMB);
+            g_local_shares = &st_m7_shares;
+            Place p = {0};
+            p.kind = PK_LOCALSHARE;
+            snprintf(p.path, sizeof p.path, "%s", "/tmp/fe-m7-localshare");
+            snprintf(p.label, sizeof p.label, "%s", "localshare (SMB)");
+            PlaceIcon pi = place_icon_of(&p);
+            ST_CHECK(pi.valid && pi.kind == PK_LOCALSHARE);
+            icon_shown_reset();
+            draw_place_icon(16, 16, 16, &pi, p.path, false);
+            ST_CHECK(g_icon_shown.id >= 0);
+            int row_icon = g_icon_shown.id;
+            icon_shown_reset();
+            draw_share_folder_icon(16, 16, 16, p.path, false);
+            ST_CHECK(g_icon_shown.id == row_icon);
+            g_local_shares = saved;
+        }
         int sys = icon_theme_find("System");
         ST_CHECK(sys == icon_theme_count() - 1 && !strcmp(icon_theme_name(sys), "System"));
         opt_choice_set(OPT_ICON_THEME, sys);
@@ -3145,6 +3208,52 @@ static int run_selftest_m7(void) {
             icons_flush();
             side = st_m7_cloud_icon_pair("box", &tab);
             ST_CHECK(side == tab && !st_m7_icon_solid_rgb(side, 0x00, 0xaa, 0x00)); // folder-gdrive is not in the chain
+            { // a file-pane cloud mount root: folder-cloud -> folder-remote, never folder-gdrive
+                snprintf(path, sizeof path, "%s/data/icons/FETheme/scalable/places/folder-cloud.svg", base);
+                st_write_text(path, svg16);
+                snprintf(path, sizeof path, "%s/data/icons/FETheme/scalable/places/folder-remote.svg", base);
+                st_write_text(path, remote_svg);
+                sysi_reset();
+                icons_flush();
+                char cb[PATH_MAX], cp[PATH_MAX + 32];
+                cloud_base(cb, sizeof cb);
+                snprintf(cp, sizeof cp, "%s/FEIconCloudRoot", cb);
+                Cloud saved_cloud = g_cloud[0];
+                int saved_clouds = g_ncloud;
+                g_cloud[0] = (Cloud){.name = "FEIconCloudRoot", .type = "drive", .listed = true};
+                snprintf(g_cloud[0].mount, sizeof g_cloud[0].mount, "%s", cp);
+                g_ncloud = 1;
+                icon_shown_reset();
+                ST_CHECK(draw_share_folder_icon(16, 16, 16, cp, false)); // the bundled fallback while the desktop is asked
+                ST_CHECK(st_wait_cond(c_sysi_settled, 5000));
+                icon_shown_reset();
+                ST_CHECK(draw_share_folder_icon(16, 16, 16, cp, false));
+                ST_CHECK(g_icon_shown.id == extra_icon(EXTRA_FOLDER_CLOUD) &&
+                         st_m7_icon_solid_rgb(g_icon_shown.id, 0x12, 0x34, 0x56)); // folder-cloud first
+                snprintf(path, sizeof path, "%s/data/icons/FETheme/scalable/places/folder-cloud.svg", base);
+                unlink(path);
+                sysi_reset();
+                icons_flush();
+                icon_shown_reset();
+                ST_CHECK(draw_share_folder_icon(16, 16, 16, cp, false));
+                ST_CHECK(st_wait_cond(c_sysi_settled, 5000));
+                icon_shown_reset();
+                ST_CHECK(draw_share_folder_icon(16, 16, 16, cp, false));
+                ST_CHECK(g_icon_shown.id == extra_icon(EXTRA_FOLDER_CLOUD) &&
+                         st_m7_icon_solid_rgb(g_icon_shown.id, 0xaa, 0x00, 0x00)); // folder-remote, not folder-gdrive
+                snprintf(path, sizeof path, "%s/data/icons/FETheme/scalable/places/folder-remote.svg", base);
+                unlink(path);
+                sysi_reset();
+                icons_flush();
+                icon_shown_reset();
+                ST_CHECK(draw_share_folder_icon(16, 16, 16, cp, false));
+                ST_CHECK(st_wait_cond(c_sysi_settled, 5000));
+                icon_shown_reset();
+                ST_CHECK(draw_share_folder_icon(16, 16, 16, cp, false));
+                ST_CHECK(!st_m7_icon_solid_rgb(g_icon_shown.id, 0x00, 0xaa, 0x00)); // folder-gdrive is not a fallback
+                g_cloud[0] = saved_cloud;
+                g_ncloud = saved_clouds;
+            }
         }
         d = xcalloc(1, sizeof *d);
         *d = (DesktopLook){.icons = "FEBad"}; // another desktop theme: asked again
@@ -3406,7 +3515,12 @@ static int run_selftest_m7(void) {
         SDL_SetModState(SDL_KMOD_NONE);
         ST_CHECK(p->listv_px == 20 && p->list_px == 16 && A.def_listv_icon == 20);
         ST_CHECK(A.def_icon == 80 && A.def_list_icon == 16); // (what pane_init gives new tabs)
-        pane_set_view(p, VIEW_DETAILS);
+        st_key(SDLK_3, SDL_KMOD_ALT);
+        ST_CHECK(p->view == VIEW_GRID && p->icon_px == 80);
+        st_key(SDLK_2, SDL_KMOD_ALT);
+        ST_CHECK(p->view == VIEW_LIST && p->listv_px == 20);
+        st_key(SDLK_1, SDL_KMOD_ALT);
+        ST_CHECK(p->view == VIEW_DETAILS && p->list_px == 16);
         st_wait();
     }
 
@@ -7647,6 +7761,24 @@ static int run_selftest_m9(void) {
         free(old_dh);
     }
 
+    // Tab pinning: full-width tab kept on the left, protected from closing until unpinned
+    {
+        int nt0 = A.ntabs;
+        st_key(SDLK_T, SDL_KMOD_CTRL);
+        ST_CHECK(A.ntabs == nt0 + 1);
+        Tab *pt = cur_tab();
+        tab_set_pinned(pt, true);
+        st_frames(1);
+        ST_CHECK(pt->pinned && pt->r.w >= S(60));
+        st_key(SDLK_W, SDL_KMOD_CTRL); // pinned tab refuses to close
+        ST_CHECK(A.ntabs == nt0 + 1 && pt->pinned);
+        tab_set_pinned(pt, false);
+        st_frames(1);
+        ST_CHECK(!pt->pinned);
+        st_key(SDLK_W, SDL_KMOD_CTRL);
+        ST_CHECK(A.ntabs == nt0);
+    }
+
     g_theme_cur = 0;
     theme_apply();
     st_frames(2);
@@ -8118,6 +8250,15 @@ static int run_selftest_m11(void) {
         st_mouse(SDL_EVENT_MOUSE_BUTTON_UP, e.x + e.w * 0.5f, e.y + S(200), SDL_BUTTON_LEFT, 2, 0);
         st_frames(1);
         ST_CHECK(A.side_w == 216 && fabsf(A.r_sidebar.w - roundf(S(216))) < 1);
+    }
+    { // a pinned terminal tab still closes when its shell ends (term_tick must not retry it forever)
+        int nt0 = A.ntabs;
+        char *av[] = {"/bin/sh", "-c", "sleep 0.2", NULL};
+        Tab *pt = term_tab_open(M11_BASE, av);
+        ST_CHECK(pt && pt->term && A.ntabs == nt0 + 1);
+        if (pt) tab_set_pinned(pt, true);
+        for (int k = 0; k < 400 && A.ntabs > nt0; k++) { st_frames(1); SDL_Delay(5); }
+        ST_CHECK(A.ntabs == nt0);
     }
     fprintf(stderr, "selftest-m11: %s (%d failures)\n", st_fail ? "FAIL" : "ok", st_fail);
     return st_fail ? 1 : 0;
@@ -9938,6 +10079,64 @@ static int run_selftest_m10(void) {
         // an update replaced the binary while running: the old process notices
         char l1[] = "/usr/bin/file-explorer (deleted)", l2[] = "/usr/bin/file-explorer";
         ST_CHECK(exe_link_replaced(l1) && !strcmp(l1, "/usr/bin/file-explorer") && !exe_link_replaced(l2));
+    }
+
+    // local share roots appear as Network rows (configured shares, not cloud/rclone remotes)
+    {
+        LocalShares ls = {0};
+        LocalShares *saved = g_local_shares;
+        char smb[PATH_MAX], nfs[PATH_MAX], dav[PATH_MAX], both[PATH_MAX], cloudhit[PATH_MAX];
+        snprintf(smb, sizeof smb, "%s/local-smb", M10_BASE);
+        snprintf(nfs, sizeof nfs, "%s/local-nfs", M10_BASE);
+        snprintf(dav, sizeof dav, "%s/local-dav", M10_BASE);
+        snprintf(both, sizeof both, "%s/local-both", M10_BASE);
+        snprintf(cloudhit, sizeof cloudhit, "%s", g_cloud[0].mount); // same path as cloud mount: must be skipped
+        mkdir(smb, 0755); mkdir(nfs, 0755); mkdir(dav, 0755); mkdir(both, 0755);
+        share_add(&ls, smb, LOCAL_SHARE_SMB);
+        share_add(&ls, nfs, LOCAL_SHARE_NFS);
+        share_add(&ls, dav, LOCAL_SHARE_OTHER);
+        share_add(&ls, both, LOCAL_SHARE_SMB);
+        share_add(&ls, both, LOCAL_SHARE_NFS);
+        share_add(&ls, cloudhit, LOCAL_SHARE_SMB);
+        { // symlink alias to same real path: keep one row (prefer shorter/cleaner path)
+            char reald[PATH_MAX], linkd[PATH_MAX], via[PATH_MAX];
+            snprintf(reald, sizeof reald, "%s/local-real", M10_BASE);
+            snprintf(linkd, sizeof linkd, "%s/local-link", M10_BASE);
+            mkdir(reald, 0755);
+            unlink(linkd);
+            if (symlink(reald, linkd) == 0) {
+                share_add(&ls, reald, LOCAL_SHARE_NFS);
+                share_add(&ls, linkd, LOCAL_SHARE_NFS);
+            }
+            (void)via;
+        }
+        g_local_shares = &ls;
+        A.nets_collapsed = false;
+        init_places();
+        ST_CHECK(st_place_row(PK_LOCALSHARE, "local-smb (SMB)") >= 0);
+        ST_CHECK(st_place_row(PK_LOCALSHARE, "local-nfs (NFS)") >= 0);
+        ST_CHECK(st_place_row(PK_LOCALSHARE, "local-dav (WebDAV)") >= 0);
+        ST_CHECK(st_place_row(PK_LOCALSHARE, "local-both (SMB, NFS)") >= 0);
+        {
+            bool found = false;
+            for (int i = 0; i < A.nplaces; i++)
+                if (A.places[i].kind == PK_LOCALSHARE && !strcmp(A.places[i].path, cloudhit)) found = true;
+            ST_CHECK(!found);
+        }
+        { // symlink alias duplicate: one row only
+            int n = 0; char reald[PATH_MAX];
+            snprintf(reald, sizeof reald, "%s/local-real", M10_BASE);
+            for (int i = 0; i < A.nplaces; i++)
+                if (A.places[i].kind == PK_LOCALSHARE && path_identity_matches(A.places[i].path, reald, true)) n++;
+            ST_CHECK(n == 1);
+        }
+        {
+            A.nets_collapsed = true; init_places();
+            ST_CHECK(st_place_row(PK_LOCALSHARE, "local-smb (SMB)") < 0);
+            A.nets_collapsed = false; init_places();
+        }
+        g_local_shares = saved;
+        init_places();
     }
 
     fprintf(stderr, "selftest-m10: %s (%d failures)\n", st_fail ? "FAIL" : "ok", st_fail);

@@ -351,6 +351,7 @@ typedef struct Tab {
     int npanes, active;
     Panel *panel; // the panel whose tab bar shows this tab
     Rect r;       // rect in the panel's tab bar
+    bool pinned;  // kept on the left, protected from closing
     Term *term;   // a terminal tab (its pane just tracks the start folder)
     // the terminal panel under the folder (F4, like Dolphin): lives as long as the tab, shown or not
     Term *dock;
@@ -416,7 +417,7 @@ typedef struct { char label[64]; char path[PATH_MAX]; } QaItem; // label "" = fo
 typedef struct { char name[64]; bool collapsed; QaItem *items; int n; } QaGroup;
 
 enum { PK_FOLDER, PK_HOME, PK_DRIVE, PK_PINNED, PK_TRASH, PK_GROUP, PK_DEVICES, PK_UNMOUNTED, PK_NETWORK, PK_NETHDR, PK_NETSAVED, PK_NETEMPTY,
-       PK_PHONE, PK_CLOUDHDR, PK_CLOUD, PK_CLOUDEMPTY, PK_ADDONHDR, PK_ADDON, PK_ADDONEMPTY, PK_BORGHDR, PK_BORG };
+       PK_LOCALSHARE, PK_PHONE, PK_CLOUDHDR, PK_CLOUD, PK_CLOUDEMPTY, PK_ADDONHDR, PK_ADDON, PK_ADDONEMPTY, PK_BORGHDR, PK_BORG };
 typedef struct { // one sidebar row
     char label[64];
     char path[PATH_MAX]; // "" for headers
@@ -481,12 +482,12 @@ static int g_dlg_opt; // the choice picked in the dialog that just closed
 
 #define OW_MENU_APPS 15 // apps in the Open with submenu (ACT_OW_APP_BASE + index)
 enum {
-    ACT_OPEN, ACT_OPEN_TAB, ACT_CUT, ACT_COPY, ACT_PASTE, ACT_RENAME, ACT_TRASH, ACT_DELETE, ACT_COPY_PATH,
+    ACT_OPEN, ACT_OPEN_TAB, ACT_CUT, ACT_COPY, ACT_PASTE, ACT_PASTE_LINK, ACT_RENAME, ACT_TRASH, ACT_DELETE, ACT_COPY_PATH,
     ACT_TERMINAL, ACT_TERMINAL_LOCAL, ACT_SSH_TERMINAL, ACT_TERMINAL_EXTERNAL, ACT_TERM_COPY, ACT_TERM_PASTE, ACT_TERM_CLEAR,
     ACT_NEW_FOLDER, ACT_NEW_FILE, ACT_REFRESH, ACT_HIDDEN, ACT_SELECT_ALL, ACT_UNDO,
     ACT_PIN, ACT_UNPIN_PLACE, ACT_PLACE_NEW_TAB, ACT_PREVIEW,
     ACT_OPEN_SPLIT_RIGHT, ACT_OPEN_SPLIT_DOWN, ACT_TAB_NEW, ACT_TAB_DUP, ACT_TAB_CLOSE, ACT_TAB_CLOSE_OTHERS,
-    ACT_TAB_CLOSE_LEFT, ACT_TAB_CLOSE_RIGHT, ACT_TAB_REOPEN, ACT_TAB_SPLIT_RIGHT, ACT_TAB_SPLIT_DOWN, ACT_TAB_WINDOW,
+    ACT_TAB_CLOSE_LEFT, ACT_TAB_CLOSE_RIGHT, ACT_TAB_REOPEN, ACT_TAB_SPLIT_RIGHT, ACT_TAB_SPLIT_DOWN, ACT_TAB_PIN, ACT_TAB_WINDOW,
     ACT_COL_RESET, ACT_ALT_ROWS, ACT_SIZE_BARS, ACT_LOAD_TIMES, ACT_OPEN_WITH, ACT_PROPERTIES, ACT_BATCH_RENAME, ACT_TREE_VIEW,
     ACT_FOLDER_SIZES, ACT_GIT_STATUS, ACT_GIT_OPEN_REMOTE, ACT_GIT_COPY_REMOTE, ACT_GIT_COPY_BRANCH, ACT_GIT_ROOT, ACT_GIT_REFRESH,
     ACT_CS_HERE, ACT_CS_FOLD_ALL, ACT_CS_UNFOLD_ALL, ACT_CS_OPEN_LINE,
@@ -517,7 +518,7 @@ enum {
     ACT_QA_GROUP_UP, ACT_QA_GROUP_DOWN, ACT_QA_GROUP_DELETE, ACT_QA_GROUP_TOGGLE,
     ACT_QA_MOVE_BASE = 480, // + group index (up to 16)
     ACT_DEV_MOUNT = 500, ACT_DEV_UNMOUNT, ACT_DEV_EJECT, ACT_NET_DISCONNECT, ACT_DEV_OPEN_TAB,
-    ACT_DEV_RENAME, ACT_DEV_RESET_NAME, ACT_DEV_SECTION_TOGGLE, ACT_NET_CONNECT_SAVED, ACT_NET_FORGET, ACT_NET_EDIT_SAVED, ACT_NET_NEW,
+    ACT_DEV_RENAME, ACT_DEV_RESET_NAME, ACT_DEV_SECTION_TOGGLE, ACT_NET_CONNECT_SAVED, ACT_NET_FORGET, ACT_NET_EDIT_SAVED, ACT_NET_NEW, ACT_NET_REFRESH,
     ACT_IMG_MOUNT, ACT_IMG_BROWSE, // a disc / disk image file (.iso, .img): open it as a drive / an ISO's files like an archive's
     ACT_OW_APP_BASE = 520, // + index of an app in the Open with submenu (up to OW_MENU_APPS, below 540)
     ACT_CMP_DIALOG = 560,    // "Compare with...": the dialog with both folders
@@ -529,20 +530,22 @@ enum {
     ACT_EXTRACT_HERE = ACT_ARC_BASE, ACT_EXTRACT_SEL, ACT_EXTRACT_ALL, ACT_COMPRESS_MENU, ACT_COMPRESS_CUSTOM,
     ACT_COMPRESS_BASE, // + ARC_FMT_*: Compress to that format at its usual level (below 460)
 };
-_Static_assert(ACT_FIRST_FREE_ <= 100, "ACT_* ids must stay below the CMD_* ids");
+_Static_assert(ACT_FIRST_FREE_ <= 120, "ACT_* ids must stay below the CMD_* ids");
 _Static_assert(ACT_SORT_BASE + SORT_COUNT <= ACT_SORT_ASC && ACT_FOLDERS_FIRST < ACT_GROUP_BASE, "sort ids overlap");
 _Static_assert(ACT_COMPRESS_BASE + ARC_NFMT <= ACT_QA_RENAME, "archive actions must stay below the Quick access ones");
 enum {
-    CMD_NEW_TAB = 100, CMD_CLOSE_TAB, CMD_SPLIT, CMD_SWITCH_PANE, CMD_BACK, CMD_FORWARD, CMD_UP, CMD_SEARCH,
+    CMD_NEW_TAB = 120, CMD_CLOSE_TAB, CMD_SPLIT, CMD_SWITCH_PANE, CMD_BACK, CMD_FORWARD, CMD_UP, CMD_SEARCH,
     CMD_SORT_NAME, CMD_SORT_DATE, CMD_SORT_TYPE, CMD_SORT_SIZE, CMD_FOLDER_SIZES, CMD_EDIT_PATH, CMD_OVERLAY,
     CMD_REINDEX, CMD_QUICK_LOOK, CMD_QUIT, CMD_HOME, CMD_SEARCH_SUBFOLDERS, CMD_ZOOM_IN, CMD_ZOOM_OUT, CMD_ZOOM_RESET,
     CMD_RESTORE_SESSION, CMD_OPEN_SETTINGS, CMD_SPLIT_DOWN, CMD_COPY_OTHER, CMD_MOVE_OTHER, CMD_NEW_WINDOW,
     CMD_CLOSE_PANEL, CMD_OPTIONS, CMD_NEXT_TAB, CMD_PREV_TAB, CMD_GOTO, CMD_PALETTE, CMD_PREV_PANE,
     CMD_SAVE_LAYOUT, CMD_NEW_QA_GROUP, CMD_TREE_VIEW, CMD_TABS_POPUP, CMD_CONNECT, CMD_GIT_STATUS, CMD_SEARCH_CONTENTS, CMD_CS_TOGGLE,
-    CMD_DISK_USAGE, CMD_COMPARE, CMD_SNAPSHOTS, CMD_TRANSFERS,
-    CMD_ICON_THEME_BASE = 150, // + theme index
+    CMD_DISK_USAGE, CMD_COMPARE, CMD_SNAPSHOTS, CMD_TRANSFERS, CMD_VIEW_DETAILS, CMD_VIEW_LIST, CMD_VIEW_GRID,
+    CMD_FIRST_FREE_,
+    CMD_ICON_THEME_BASE = 180, // + theme index
     CMD_LAYOUT_BASE = 600,     // + saved layout index
 };
+_Static_assert(CMD_FIRST_FREE_ <= CMD_ICON_THEME_BASE, "CMD_* ids must stay below CMD_ICON_THEME_BASE");
 typedef struct {
     const char *label, *shortcut;
     int act;
@@ -663,7 +666,7 @@ static struct {
     bool view_per_folder; // off: a tab keeps its view (layout, icon size) while browsing; new tabs start in def_view
     char icon_theme_name[64]; // from settings, applied once the renderer exists (custom themes are scanned first)
     Rect r_viewbtn[3], r_gear, r_feat, r_xfer;
-    Rect r_size;          // the size slider next to them (track; w 0: not shown)
+    Rect r_size, r_size_dec, r_size_inc; // the size slider and its -/+ buttons (w 0: not shown)
     // columns (shared by all panes)
     int cols[COL_COUNT], ncols;
     f32 colw[COL_COUNT];
@@ -697,7 +700,9 @@ static struct {
     f32 ql_scroll;   // its text, lines scrolled
     const void *ql_placed; // the preview it was scrolled to the matching line for (contents search)
     Rect r_ql;       // its card (a click outside closes it)
+    f32 ql_last_w, ql_last_h; // steady card size while stepping to the next file
     Rect r_ql_open;  // its Open button (what Enter does)
+    Rect r_ql_wrap;  // its Wrap toggle button (text / code previews)
     Rect r_ql_track, r_ql_thumb; // its text's scrollbar
     int ql_total, ql_vis;        //   lines in the text / on screen
     bool ql_drag;                //   the thumb held
@@ -2209,14 +2214,18 @@ static void layout_crumbs(Pane *p) {
     }
     ly->crumbs_elided = first > 1;
     ly->ncrumbs = 0;
-    f32 x = x0;
-    ly->crumbs[ly->ncrumbs++] = (Crumb){{x, ly->pathbar.y + 3, widths[0], ly->pathbar.h - 6}, ly->crumbs_trash ? (int)tl : 1};
-    x += widths[0];
+    f32 x = x0, max_x = x0 + avail;
+    f32 w0 = MIN(widths[0], MAX(S(24), max_x - x));
+    ly->crumbs[ly->ncrumbs++] = (Crumb){{x, ly->pathbar.y + 3, w0, ly->pathbar.h - 6}, ly->crumbs_trash ? (int)tl : 1};
+    x += w0;
     if (first > 1) x += sep + ell;
     for (int i = first; i < n; i++) {
         x += sep;
-        ly->crumbs[ly->ncrumbs++] = (Crumb){{x, ly->pathbar.y + 3, widths[i], ly->pathbar.h - 6}, ends[i]};
-        x += widths[i];
+        f32 rem = max_x - x;
+        if (rem < S(12)) break;
+        f32 wi = MIN(widths[i], rem);
+        ly->crumbs[ly->ncrumbs++] = (Crumb){{x, ly->pathbar.y + 3, wi, ly->pathbar.h - 6}, ends[i]};
+        x += wi;
     }
 }
 
@@ -2325,12 +2334,27 @@ static bool dirsize_skip(const char *path) {
     return false;
 }
 
+static bool local_shares_equal(const LocalShares *a, const LocalShares *b) {
+    if (!a || !b) return a == b;
+    if (a->count != b->count) return false;
+    for (int i = 0; i < a->count; i++)
+        if (a->kinds[i] != b->kinds[i] || strcmp(a->paths[i], b->paths[i]) != 0) return false;
+    if (a->nroots != b->nroots) return false;
+    for (int i = 0; i < a->nroots; i++)
+        if (a->root_kinds[i] != b->root_kinds[i] || a->roots[i] != b->roots[i]) return false;
+    return true;
+}
+
 // The configured share roots (Samba, NFS, WebDAV), scanned on a worker every ten seconds; the folder badges look
 // them up while drawing.
 static void local_shares_done(void *arg) {
+    LocalShares *next = arg;
+    bool changed = !local_shares_equal(g_local_shares, next);
     free(g_local_shares);
-    g_local_shares = arg;
+    g_local_shares = next;
     g_local_shares_busy = false;
+    if (g_local_shares_again) { g_local_shares_again = false; g_local_shares_checked = 0; } // the next tick rescans
+    if (changed) init_places();
     A.redraw = true;
 }
 static void local_shares_job(void *arg) {
@@ -2343,6 +2367,12 @@ static void local_shares_tick(void) {
     g_local_shares_checked = now;
     g_local_shares_busy = true;
     pool_submit(local_shares_job, xcalloc(1, sizeof(LocalShares)));
+}
+
+static void local_shares_refresh_now(void) {
+    if (g_local_shares_busy) { g_local_shares_again = true; return; }
+    g_local_shares_checked = 0;
+    local_shares_tick();
 }
 
 static bool path_in_cloud(const char *path); // rclone.c
@@ -2929,7 +2959,7 @@ static const char *place_dev_key(const Place *p) {
 }
 
 static bool place_is_device(const Place *p) {
-    return p->kind == PK_DRIVE || p->kind == PK_UNMOUNTED || p->kind == PK_NETWORK || p->kind == PK_PHONE;
+    return p->kind == PK_DRIVE || p->kind == PK_UNMOUNTED || p->kind == PK_NETWORK || p->kind == PK_PHONE || p->kind == PK_LOCALSHARE;
 }
 
 static const char *dev_name_get(const char *key) {
@@ -3310,6 +3340,17 @@ static void pins_check(void) {
     pool_submit(pins_check_job, c);
 }
 
+// "name (SMB, NFS)": the folder's name and the protocols it is shared over.
+static void local_share_label(char *out, size_t cap, const char *path, unsigned kind) {
+    const char *base = path_basename(path);
+    char prot[48] = "";
+    if (kind & LOCAL_SHARE_SMB) snprintf(prot, sizeof prot, "SMB");
+    if (kind & LOCAL_SHARE_NFS) snprintf(prot + strlen(prot), sizeof prot - strlen(prot), "%sNFS", prot[0] ? ", " : "");
+    if (kind & LOCAL_SHARE_OTHER) snprintf(prot + strlen(prot), sizeof prot - strlen(prot), "%sWebDAV", prot[0] ? ", " : "");
+    if (prot[0]) snprintf(out, cap, "%s (%s)", base && base[0] ? base : path, prot);
+    else snprintf(out, cap, "%s", base && base[0] ? base : path);
+}
+
 // Rebuild the sidebar rows from the Quick Access groups + mounted drives (no syscalls on the folders: see pins_check).
 static void init_places(void) {
     remote_mounts_load();
@@ -3444,6 +3485,26 @@ static void init_places(void) {
             p->item = k;
             p->server = k;
             snprintf(p->label, sizeof p->label, "%s", A.servers[k].name);
+        }
+        if (g_local_shares && !A.nets_collapsed) { // configured local export roots (SMB/NFS/Apache WebDAV)
+            // The scanner resolved and merged the roots on its worker: string compares only here, a hung network
+            // mount among the rows above must not stall the UI.
+            for (int k = 0; k < g_local_shares->nroots; k++) {
+                const char *path = g_local_shares->paths[g_local_shares->roots[k]], *real = g_local_shares->paths[g_local_shares->root_real[k]];
+                if (path_in_cloud(path) || path_in_cloud(real) || cloud_for_mount(path) || cloud_for_mount(real)) continue;
+                bool dup = false;
+                for (int r = first_net; r < A.nplaces && !dup; r++)
+                    dup = A.places[r].path[0] && (!strcmp(A.places[r].path, path) || !strcmp(A.places[r].path, real)
+                                                  || path_identity_matches(A.places[r].path, path, true));
+                if (dup) continue;
+                Place *p = place_row();
+                if (!p) break;
+                p->kind = PK_LOCALSHARE;
+                snprintf(p->path, sizeof p->path, "%s", path);
+                local_share_label(p->label, sizeof p->label, path, g_local_shares->root_kinds[k]);
+                const char *nm = dev_name_get(place_dev_key(p));
+                if (nm) snprintf(p->label, sizeof p->label, "%s", nm);
+            }
         }
         if (A.nplaces == first_net && !A.nets_collapsed) { // nothing yet: say so
             Place *p = place_row();
@@ -4033,7 +4094,7 @@ static void move_cursor(Pane *p, i64 pos, bool shift, bool ctrl) {
     if (!p->order || !p->count) return;
     pos = CLAMP(pos, 0, (i64)p->count - 1);
     if (shift && p->anchor >= 0) {
-        sel_clear(p);
+        if (!ctrl) sel_clear(p);
         i64 a = MIN(p->anchor, pos), b = MAX(p->anchor, pos);
         for (i64 i = a; i <= b; i++) sel_set(p, i, true);
     } else {
@@ -4517,6 +4578,17 @@ static int panel_end_index(const Panel *pn) {
     return last < 0 ? A.ntabs : last + 1;
 }
 
+static int panel_pinned_end(const Panel *pn) {
+    int last_pin = -1, first_any = -1;
+    for (int i = 0; i < A.ntabs; i++) {
+        if (A.tabs[i]->panel != pn) continue;
+        if (first_any < 0) first_any = i;
+        if (A.tabs[i]->pinned) last_pin = i;
+    }
+    if (last_pin >= 0) return last_pin + 1;
+    return first_any >= 0 ? first_any : A.ntabs;
+}
+
 static Tab *tab_new_in(Panel *pn, const char *path, int at, bool activate) {
     A.settings_dirty = true;
     if (A.ntabs >= MAX_TABS) { toast("Too many tabs"); return NULL; }
@@ -4528,6 +4600,7 @@ static Tab *tab_new_in(Panel *pn, const char *path, int at, bool activate) {
     Tab *t = xcalloc(1, sizeof *t);
     t->npanes = 1;
     t->panel = pn;
+    at = MAX(at, panel_pinned_end(pn));
     tabs_insert(t, at);
     if (!pn->cur || activate) pn->cur = t;
     if (activate || !A.ap || !A.ap->cur) panel_activate(pn);
@@ -4664,11 +4737,12 @@ static void closed_push(const char *path) {
 
 static void dock_free(Tab *t);
 
-static void tab_close(int i) {
+static void tab_close_ex(int i, bool force) {
     A.settings_dirty = true;
     if (i < 0 || i >= A.ntabs) return;
-    if (A.ntabs == 1) { A.quit = true; return; }
     Tab *t = A.tabs[i];
+    if (t->pinned && !force) { toast("Unpin tab to close it"); return; }
+    if (A.ntabs == 1) { A.quit = true; return; }
     Panel *pn = t->panel;
     if (t->term) { // a terminal: its session ends with the tab
         if (A.term_mouse == t->term) A.term_mouse = NULL;
@@ -4692,6 +4766,21 @@ static void tab_close(int i) {
     A.redraw = true;
 }
 
+static void tab_close(int i) { tab_close_ex(i, false); }
+
+static void tab_set_pinned(Tab *t, bool pinned) {
+    if (!t || t->pinned == pinned) return;
+    Panel *pn = t->panel;
+    tabs_remove(t);
+    t->pinned = pinned;
+    int at = panel_pinned_end(pn);
+    tabs_insert(t, at);
+    if (A.ap && A.ap->cur) A.cur = tab_index(A.ap->cur);
+    A.settings_dirty = true;
+    layout();
+    A.redraw = true;
+}
+
 static void tab_select(int i) {
     if (i < 0 || i >= A.ntabs) return;
     Tab *t = A.tabs[i];
@@ -4710,6 +4799,9 @@ static void tab_move(Tab *t, Panel *dst, Tab *before) {
     Tab *nb = src != dst ? panel_neighbor(src, t) : NULL;
     tabs_remove(t);
     int at = before ? tab_index(before) : panel_end_index(dst);
+    int pe = panel_pinned_end(dst);
+    if (t->pinned) { if (at > pe) at = pe; }
+    else { if (at < pe) at = pe; }
     tabs_insert(t, at);
     t->panel = dst;
     dst->cur = t;
@@ -6186,14 +6278,13 @@ static void begin_rename(Pane *p, i64 pos) {
 
 static void commit_rename(void) {
     Pane *p = A.ren_pane;
-    A.ren_pane = NULL;
     A.redraw = true;
-    if (!p || p->L != A.ren_L || !pane_exists(p)) return;
+    if (!p || p->L != A.ren_L || !pane_exists(p)) { A.ren_pane = NULL; return; }
     Entry *e = &p->L->entries[A.ren_entry];
     char nn[PATH_MAX];
     snprintf(nn, sizeof nn, "%s", A.ren_te.buf);
     const char *base = rel_base(e->name);
-    if (!strcmp(nn, base)) return;
+    if (!strcmp(nn, base)) { A.ren_pane = NULL; return; }
     if (!nn[0] || strchr(nn, '/') || !strcmp(nn, ".") || !strcmp(nn, "..") || strlen(nn) > NAME_MAX) {
         toast("\xE2\x80\x9C%s\xE2\x80\x9D isn't a valid name", nn);
         return;
@@ -6203,13 +6294,18 @@ static void commit_rename(void) {
     parent_of(from, dir, sizeof dir);
     path_join(to, sizeof to, dir, nn);
     if (rename_noreplace(AT_FDCWD, from, AT_FDCWD, to)) {
-        int e = errno;
+        int err = errno;
         char what[NAME_MAX * 2 + 64];
         snprintf(what, sizeof what, "Can't rename \xE2\x80\x9C%s\xE2\x80\x9D", base);
-        if (e == EACCES || e == EPERM) admin_offer(OP_RENAME, from, to, what, e);
-        else toast("Can't rename: %s", e == EEXIST ? "an item with that name already exists" : strerror(e));
+        if (err == EACCES || err == EPERM) {
+            A.ren_pane = NULL;
+            admin_offer(OP_RENAME, from, to, what, err);
+        } else {
+            toast("Can't rename: %s", err == EEXIST ? "an item with that name already exists" : strerror(err));
+        }
         return;
     }
+    A.ren_pane = NULL;
     char *a[1] = {from}, *b[1] = {to};
     undo_push(U_RENAME, a, b, NULL, 1);
     refresh_after(b, 1, NULL, 0);
@@ -6643,13 +6739,15 @@ static bool link_target(const Pane *p, u32 ei, const char *full, char *out, size
     return true;
 }
 
+static void drop_link_items(char **paths, int n, const char *dst);
+
 static void do_action(Pane *p, int act) {
     int n = 0;
     char **paths = NULL;
     char bmp[PATH_MAX];
     if (borg_mount_of(p->path, bmp, sizeof bmp)) {
         switch (act) {
-        case ACT_CUT: case ACT_PASTE: case ACT_RENAME: case ACT_TRASH: case ACT_DELETE: case ACT_NEW_FOLDER: case ACT_NEW_FILE:
+        case ACT_CUT: case ACT_PASTE: case ACT_PASTE_LINK: case ACT_RENAME: case ACT_TRASH: case ACT_DELETE: case ACT_NEW_FOLDER: case ACT_NEW_FILE:
         case ACT_BATCH_RENAME:
             toast("Backups are read-only \xE2\x80\x94 copy items out or use Restore");
             return;
@@ -6658,7 +6756,7 @@ static void do_action(Pane *p, int act) {
     }
     if (pane_is_archive(p)) {
         switch (act) {
-        case ACT_CUT: case ACT_COPY: case ACT_PASTE: case ACT_RENAME: case ACT_TRASH: case ACT_DELETE:
+        case ACT_CUT: case ACT_COPY: case ACT_PASTE: case ACT_PASTE_LINK: case ACT_RENAME: case ACT_TRASH: case ACT_DELETE:
         case ACT_NEW_FOLDER: case ACT_NEW_FILE: case ACT_BATCH_RENAME: case ACT_OPEN_WITH: case ACT_PROPERTIES:
         case ACT_OW_APP_BASE ... ACT_OW_APP_BASE + OW_MENU_APPS - 1:
         case ACT_COMPRESS_CUSTOM: case ACT_COMPRESS_BASE + ARC_ZIP ... ACT_COMPRESS_BASE + ARC_NFMT - 1:
@@ -6712,6 +6810,16 @@ static void do_action(Pane *p, int act) {
             if (!strcmp(paths[i], dst) && strcmp(dst, p->path)) { *strrchr(dst, '/') = 0; break; }
         if (n) start_transfer(paths, n, dst, cut, cut);
         else if (!clip_paste_image(dst)) toast("Nothing to paste");
+        break;
+    }
+    case ACT_PASTE_LINK: {
+        if (pane_is_trash(p) || snap_in(p->path)) { toast("Can't create links here"); break; }
+        bool cut;
+        char dst[PATH_MAX];
+        paste_dir(p, dst, sizeof dst);
+        paths = clip_get(&n, &cut);
+        if (n) drop_link_items(paths, n, dst);
+        else toast("Nothing to link");
         break;
     }
     case ACT_RENAME:
@@ -6854,6 +6962,7 @@ static void do_action(Pane *p, int act) {
         if (A.menu_place >= 0 && A.menu_place < A.nplaces) net_connect_saved(A.places[A.menu_place].item);
         break;
     case ACT_NET_NEW: connect_open(-1); break;
+    case ACT_NET_REFRESH: local_shares_refresh_now(); devices_refresh(); break;
     case ACT_CLOUD_NEW: cloud_config_terminal(); break;
     case ACT_CLOUD_REFRESH: g_cloud_relist = true; cloud_poll_now(); break;
     case ACT_CLOUD_SECTION_TOGGLE: g_cloud_collapsed = !g_cloud_collapsed; init_places(); A.settings_dirty = true; break;
@@ -7040,13 +7149,14 @@ static void do_action(Pane *p, int act) {
         case ACT_TAB_NEW: tab_new_fit(pn, path, panel_end_index(pn), true); break;
         case ACT_TAB_DUP: tab_new_fit(pn, path, tab_index(mt) + 1, true); break;
         case ACT_TAB_CLOSE: tab_close(tab_index(mt)); break;
+        case ACT_TAB_PIN: tab_set_pinned(mt, !mt->pinned); break;
         case ACT_TAB_CLOSE_OTHERS:
         case ACT_TAB_CLOSE_LEFT:
         case ACT_TAB_CLOSE_RIGHT: {
             int mi = tab_index(mt);
             for (int i = A.ntabs - 1; i >= 0; i--) {
                 Tab *o = A.tabs[i];
-                if (o == mt || o->panel != pn) continue;
+                if (o == mt || o->panel != pn || o->pinned) continue;
                 if (act == ACT_TAB_CLOSE_LEFT && i > mi) continue;
                 if (act == ACT_TAB_CLOSE_RIGHT && i < mi) continue;
                 tab_close(i);
@@ -8180,7 +8290,8 @@ static void menu_open(Pane *p, f32 x, f32 y, bool on_item) {
     m->n = 0;
     m->hover = -1;
     m->pane = p;
-    bool has_clip = clip_has_files() || clip_image_type() >= 0;
+    bool has_clip_files = clip_has_files();
+    bool has_clip = has_clip_files || clip_image_type() >= 0;
     if (on_item && p->cursor >= 0) {
         Entry *e = &p->L->entries[p->order[p->cursor]];
         bool dir = e->flags & ENT_DIR;
@@ -8239,14 +8350,19 @@ static void menu_open(Pane *p, f32 x, f32 y, bool on_item) {
                 menu_add("New file inside", "", ACT_NEW_FILE_IN, true);
             }
         }
+        bool ro = pane_is_archive(p) || snap_in(p->path);
+        bool trash = pane_is_trash(p);
         menu_sep();
-        menu_add("Cut", "Ctrl+X", ACT_CUT, true);
+        menu_add("Cut", "Ctrl+X", ACT_CUT, !ro && !trash);
         menu_add("Copy", "Ctrl+C", ACT_COPY, true);
-        menu_add("Paste", "Ctrl+V", ACT_PASTE, has_clip);
+        menu_add("Paste", "Ctrl+V", ACT_PASTE, has_clip && !ro && !trash);
+        menu_add("Paste as symlink", "Ctrl+M", ACT_PASTE_LINK, has_clip_files && !ro && !trash);
         menu_sep();
-        menu_add(p->sel_count > 1 ? "Batch rename\xE2\x80\xA6" : "Rename", "F2", ACT_RENAME, true);
-        menu_add("Move to Trash", "Del", ACT_TRASH, true);
-        menu_add("Delete permanently", "Shift+Del", ACT_DELETE, true);
+        menu_add(p->sel_count > 1 ? "Batch rename\xE2\x80\xA6" : "Rename", "F2", ACT_RENAME, !ro && !trash);
+        if (!trash) {
+            menu_add("Move to Trash", "Del", ACT_TRASH, !ro);
+            menu_add("Delete permanently", "Shift+Del", ACT_DELETE, !ro);
+        }
         menu_sep();
         if (dir) {
             char t[PATH_MAX];
@@ -8282,10 +8398,13 @@ static void menu_open(Pane *p, f32 x, f32 y, bool on_item) {
             menu_add("Empty Trash", "", ACT_TRASH_EMPTY, p->order && p->L->count > 0);
             menu_sep();
         }
-        menu_add("New folder", "Ctrl+Shift+N", ACT_NEW_FOLDER, true);
-        menu_add("New file", "Ctrl+Alt+N", ACT_NEW_FILE, true);
+        bool ro = pane_is_archive(p) || snap_in(p->path);
+        bool trash = pane_is_trash(p);
+        menu_add("New folder", "Ctrl+Shift+N", ACT_NEW_FOLDER, !ro && !trash);
+        menu_add("New file", "Ctrl+Alt+N", ACT_NEW_FILE, !ro && !trash);
         menu_sep();
-        menu_add("Paste", "Ctrl+V", ACT_PASTE, has_clip);
+        menu_add("Paste", "Ctrl+V", ACT_PASTE, has_clip && !ro && !trash);
+        menu_add("Paste as symlink", "Ctrl+M", ACT_PASTE_LINK, has_clip_files && !ro && !trash);
         menu_add("Select all", "Ctrl+A", ACT_SELECT_ALL, p->count > 0);
         menu_add("Undo", "Ctrl+Z", ACT_UNDO, A.nundo > 0);
         menu_sep();
@@ -8929,14 +9048,16 @@ static void menu_open_tab(Tab *t, f32 x, f32 y) {
     A.menu_tab = t;
     bool many = panel_ntabs(t->panel) > 1;
     int idx = tab_index(t);
-    bool left = false, right = false;
+    bool left = false, right = false, others = false;
     for (int i = 0; i < A.ntabs; i++)
-        if (A.tabs[i]->panel == t->panel && A.tabs[i] != t) {
+        if (A.tabs[i]->panel == t->panel && A.tabs[i] != t && !A.tabs[i]->pinned) {
+            others = true;
             if (i < idx) left = true;
             else right = true;
         }
     menu_add("New tab", "Ctrl+T", ACT_TAB_NEW, true);
     menu_add("Duplicate tab", "Double-click", ACT_TAB_DUP, true);
+    menu_add(t->pinned ? "Unpin tab" : "Pin tab", "", ACT_TAB_PIN, true);
     menu_add("Open in new window", "Ctrl+N", ACT_TAB_WINDOW, true);
     menu_sep();
     menu_add("Compare with current tab", "", ACT_CMP_TAB, A.ap && t != A.ap->cur && !t->term && !A.ap->cur->term);
@@ -8944,8 +9065,8 @@ static void menu_open_tab(Tab *t, f32 x, f32 y) {
     menu_add("Move to right split", "Drag to edge", ACT_TAB_SPLIT_RIGHT, many);
     menu_add("Move to bottom split", "Drag to edge", ACT_TAB_SPLIT_DOWN, many);
     menu_sep();
-    menu_add("Close tab", "Ctrl+W", ACT_TAB_CLOSE, A.ntabs > 1);
-    menu_add("Close other tabs", "", ACT_TAB_CLOSE_OTHERS, many);
+    menu_add("Close tab", "Ctrl+W", ACT_TAB_CLOSE, A.ntabs > 1 && !t->pinned);
+    menu_add("Close other tabs", "", ACT_TAB_CLOSE_OTHERS, others);
     menu_add("Close tabs to the left", "", ACT_TAB_CLOSE_LEFT, left);
     menu_add("Close tabs to the right", "", ACT_TAB_CLOSE_RIGHT, right);
     menu_sep();
@@ -9019,7 +9140,10 @@ static void menu_open_place(int idx, f32 x, f32 y) {
     } else if (pl->kind == PK_DEVICES || pl->kind == PK_NETHDR) {
         bool col = pl->kind == PK_DEVICES ? A.devs_collapsed : A.nets_collapsed;
         menu_add(col ? "Expand" : "Collapse", "Click", ACT_DEV_SECTION_TOGGLE, true);
-        if (pl->kind == PK_NETHDR) menu_add("Connect to server\xE2\x80\xA6", "", ACT_NET_NEW, true);
+        if (pl->kind == PK_NETHDR) {
+            menu_add("Connect to server\xE2\x80\xA6", "", ACT_NET_NEW, true);
+            menu_add("Refresh network locations", "", ACT_NET_REFRESH, true);
+        }
     } else if (pl->kind == PK_NETSAVED) {
         NetAddr na;
         bool sftp = pl->item < A.nservers && net_parse(A.servers[pl->item].uri, &na) && !strcmp(g_net_protos[na.proto].scheme, "sftp");
@@ -9058,6 +9182,13 @@ static void menu_open_place(int idx, f32 x, f32 y) {
         if (dev_name_get(place_dev_key(pl))) menu_add("Reset name", "", ACT_DEV_RESET_NAME, true);
         menu_sep();
         menu_add("Disconnect", "", ACT_NET_DISCONNECT, true);
+    } else if (pl->kind == PK_LOCALSHARE) {
+        menu_add("Open in new tab", "Middle-click", ACT_PLACE_NEW_TAB, true);
+        menu_add("Disk usage\xE2\x80\xA6", "", ACT_DU_PLACE, true);
+        menu_add("Pin to Quick Access", "", ACT_PIN, true);
+        menu_sep();
+        menu_add("Rename", "", ACT_DEV_RENAME, true);
+        if (dev_name_get(place_dev_key(pl))) menu_add("Reset name", "", ACT_DEV_RESET_NAME, true);
     } else {
         menu_add("Open in new tab", "Middle-click", ACT_PLACE_NEW_TAB, true);
         if (pl->kind == PK_TRASH) menu_add("Empty Trash", "", ACT_TRASH_EMPTY, !(A.trash_known && A.trash_empty));
@@ -9262,7 +9393,7 @@ static int menu_action_icon(const MenuItem *it) {
     case ACT_CUT: return UI_SCISSORS;
     case ACT_COPY: case ACT_TERM_COPY: case ACT_COPY_PATH: case ACT_CLOUD_COPY_PATH: case ACT_GIT_COPY_BRANCH:
     case ACT_DROP_COPY: return UI_COPY;
-    case ACT_GIT_COPY_REMOTE: case ACT_DROP_LINK: return UI_LINK;
+    case ACT_GIT_COPY_REMOTE: case ACT_DROP_LINK: case ACT_PASTE_LINK: return UI_LINK;
     case ACT_PASTE: case ACT_TERM_PASTE: return UI_CLIPBOARD_PASTE;
     case ACT_DROP_MOVE: return UI_ARROW_RIGHT;
     case ACT_TRASH: case ACT_TRASH_EMPTY: case ACT_NET_FORGET: case ACT_QA_GROUP_DELETE: case ACT_SNAP_DELETE: return UI_TRASH;
@@ -9313,10 +9444,10 @@ static int menu_action_icon(const MenuItem *it) {
     case ACT_HIDDEN: return !it->checkable && A.show_hidden ? UI_EYE_OFF : UI_EYE;
     case ACT_PREVIEW: return UI_PANEL_RIGHT; // the panel on the right
     case ACT_DU_SHOW: return UI_EYE;
-    case ACT_REFRESH: case ACT_CLOUD_REFRESH: case ACT_GIT_REFRESH: case ACT_SNAP_REFRESH: case ACT_DU_RESCAN:
+    case ACT_REFRESH: case ACT_CLOUD_REFRESH: case ACT_NET_REFRESH: case ACT_GIT_REFRESH: case ACT_SNAP_REFRESH: case ACT_DU_RESCAN:
     case ACT_CMP_AGAIN: return UI_REFRESH_CW;
     case ACT_SELECT_ALL: return UI_SQUARE_CHECK_BIG;
-    case ACT_PIN: return UI_PIN;
+    case ACT_PIN: case ACT_TAB_PIN: return UI_PIN;
     case ACT_COMPRESS_MENU: case ACT_COMPRESS_CUSTOM: case ACT_COMPRESS_BASE + ARC_ZIP ... ACT_COMPRESS_BASE + ARC_NFMT - 1:
     case ACT_EXTRACT_SEL: case ACT_EXTRACT_HERE: case ACT_EXTRACT_ALL:
         return UI_ARCHIVE;
@@ -9874,7 +10005,9 @@ static void drop_target(Pane *src, f32 x, f32 y) {
         A.drop_pane = NULL;
         A.drop_row = -1;
     }
-    if (src && A.drop_dir[0] && drag_all_in(src, A.drop_dir)) {
+    SDL_Keymod mod = SDL_GetModState();
+    bool link = (mod & SDL_KMOD_CTRL) && (mod & SDL_KMOD_SHIFT);
+    if (src && A.drop_dir[0] && !link && drag_all_in(src, A.drop_dir)) {
         A.drop_dir[0] = 0;
         A.drop_tab = NULL;
         A.drop_pane = NULL;
@@ -9882,8 +10015,7 @@ static void drop_target(Pane *src, f32 x, f32 y) {
         A.drop_place = -1;
     }
     if (!A.drop_dir[0]) return;
-    SDL_Keymod mod = SDL_GetModState();
-    A.drop_link = (mod & SDL_KMOD_CTRL) && (mod & SDL_KMOD_SHIFT);
+    A.drop_link = link;
     if (mod & SDL_KMOD_CTRL) A.drop_copy = true;
     else if (mod & SDL_KMOD_SHIFT) A.drop_copy = false;
     else if (!src) A.drop_copy = true;
@@ -9924,6 +10056,7 @@ static void drop_link_items(char **paths, int n, const char *dst) {
         char *dirs[1] = {(char *)dst};
         undo_push(U_COPY, in, out, NULL, nout); // undo = the links go to the Trash
         refresh_after(out, nout, dirs, 1);
+        if (!err) toast("Linked %d item%s", nout, nout == 1 ? "" : "s");
     }
     strv_free(in, nout);
     strv_free(out, nout);
@@ -13009,6 +13142,7 @@ static const CmdDef g_cmds[] = {
     {"Search tabs", "Ctrl+Shift+A", CMD_TABS_POPUP},
     {"Connect to server\xE2\x80\xA6 (SFTP, SMB, FTP, WebDAV, NFS)", "", CMD_CONNECT},
     {"Duplicate tab", "", ACT_TAB_DUP},
+    {"Pin / unpin tab", "", ACT_TAB_PIN},
     {"Close other tabs", "", ACT_TAB_CLOSE_OTHERS},
     {"New window", "Ctrl+N", CMD_NEW_WINDOW},
     {"New folder", "Ctrl+Shift+N", ACT_NEW_FOLDER},
@@ -13028,6 +13162,7 @@ static const CmdDef g_cmds[] = {
     {"Copy", "Ctrl+C", ACT_COPY},
     {"Cut", "Ctrl+X", ACT_CUT},
     {"Paste", "Ctrl+V", ACT_PASTE},
+    {"Paste as symlink", "Ctrl+M", ACT_PASTE_LINK},
     {"Move to Trash", "Del", ACT_TRASH},
     {"Delete permanently", "Shift+Del", ACT_DELETE},
     {"Undo", "Ctrl+Z", ACT_UNDO},
@@ -13039,6 +13174,9 @@ static const CmdDef g_cmds[] = {
     {"Terminal panel: focus / back to the folder", "Ctrl+Shift+F4", ACT_TERM_FOCUS},
     {"Toggle hidden files", "Ctrl+H", ACT_HIDDEN},
     {"Tree view", "Ctrl+Shift+E", CMD_TREE_VIEW},
+    {"View: Details", "Alt+1", CMD_VIEW_DETAILS},
+    {"View: List", "Alt+2", CMD_VIEW_LIST},
+    {"View: Grid", "Alt+3", CMD_VIEW_GRID},
     {"Empty Trash", "", ACT_TRASH_EMPTY},
     {"Show all file types", "", ACT_TF_RESET},
     {"Toggle folder sizes", "", CMD_FOLDER_SIZES},
@@ -13082,6 +13220,7 @@ static void pal_open_tabs(void);
 static bool is_dir_path(const char *p);
 static void search_toggle_recursive(Pane *p);
 static void set_zoom(f32 z);
+static void pane_set_view(Pane *p, int view);
 static void settings_save(void);
 static void settings_file(char *out, size_t cap, bool dir_only);
 static void desktop_look_sync(void); // integration.c
@@ -13090,7 +13229,7 @@ static void ql_toggle(void); // (preview panel section)
 
 static void run_command(int id) {
     Pane *p = active_pane();
-    if (id < 100 || (id >= ACT_ARC_BASE && id < ACT_COMPRESS_BASE + ARC_NFMT) || id == ACT_VISIT_LOCATION) { A.menu_tab = cur_tab(); do_action(p, id); return; }
+    if (id < CMD_NEW_TAB || (id >= ACT_ARC_BASE && id < ACT_COMPRESS_BASE + ARC_NFMT) || id == ACT_VISIT_LOCATION) { A.menu_tab = cur_tab(); do_action(p, id); return; }
     switch (id) {
     case CMD_NEW_TAB: tab_new(p->path, A.cur + 1, true); break;
     case CMD_CLOSE_TAB: tab_close(A.cur); break;
@@ -13107,7 +13246,7 @@ static void run_command(int id) {
         if (A.npanels < 2) { toast("This is the only panel"); break; }
         Panel *pn = A.ap;
         for (int i = A.ntabs - 1; i >= 0 && panel_alive(pn); i--)
-            if (A.tabs[i]->panel == pn) tab_close(i);
+            if (A.tabs[i]->panel == pn) tab_close_ex(i, true);
         break;
     }
     case CMD_COPY_OTHER:
@@ -13125,7 +13264,10 @@ static void run_command(int id) {
     case CMD_FORWARD: pane_history(p, +1); break;
     case CMD_UP: pane_up(p); break;
     case CMD_HOME: pane_navigate(p, getenv("HOME") ? getenv("HOME") : "/", true); break;
-    case CMD_SEARCH: search_focus(p); break;
+    case CMD_SEARCH:
+        if (A.search_contents && !(p->L && p->L->is_content)) search_set_contents(p, false);
+        search_focus(p);
+        break;
     case CMD_SEARCH_SUBFOLDERS: search_toggle_recursive(p); break;
     case CMD_SEARCH_CONTENTS: search_focus_contents(p); break;
     case CMD_CS_TOGGLE: search_set_contents(p, !A.search_contents); if (!A.search_pane) search_focus(p); break;
@@ -13166,6 +13308,9 @@ static void run_command(int id) {
     case CMD_TRANSFERS: queue_toggle(); break;
     case CMD_SAVE_LAYOUT: options_open_page(OC_LAYOUTS); break;
     case CMD_TREE_VIEW: tree_toggle_mode(p); break;
+    case CMD_VIEW_DETAILS: pane_set_view(p, VIEW_DETAILS); break;
+    case CMD_VIEW_LIST: pane_set_view(p, VIEW_LIST); break;
+    case CMD_VIEW_GRID: pane_set_view(p, VIEW_GRID); break;
     case CMD_TABS_POPUP: pal_open_tabs(); break;
     case CMD_CONNECT: connect_open(-1); break;
     case CMD_QUICK_LOOK: ql_toggle(); break;
@@ -14014,7 +14159,15 @@ static bool mdv_busy(void);
 static void mdv_draw(Rect b, f32 icon_x, f32 icon_y, f32 icon_s, const char *name);
 static bool mdv_wheel(f32 wy);
 static bool mdv_key(SDL_KeyboardEvent *k);
-static bool mdv_click(f32 x, f32 y, int button);
+static bool mdv_click(f32 x, f32 y, int button, int clicks);
+static bool mdv_motion(f32 x, f32 y);
+static bool mdv_up(void);
+static void qlt_reset(void);
+static void qlt_free(void);
+static bool qlt_key(SDL_KeyboardEvent *k);
+static bool qlt_click(f32 x, f32 y, int button, int clicks);
+static bool qlt_motion(f32 x, f32 y);
+static bool qlt_up(void);
 // Quick Look's archive viewer (arcview.c, included after render.c)
 static void arcv_close(void);
 static bool arcv_sync(const char *path);
@@ -14053,7 +14206,9 @@ static void ql_toggle(void) {
     if (!A.ql_on) arcv_close();
     if (!A.ql_on) fontv_close();
     if (!A.ql_on) imgv_close();
+    qlt_reset();
     A.ql_scroll = 0;
+    A.ql_last_w = A.ql_last_h = 0;
     A.ql_placed = NULL;
     A.ql_drag = false;
     A.pv_want[0] = 0;
@@ -14067,6 +14222,7 @@ static void preview_done_cb(void *arg) {
     PreviewResult *r = arg;
     if (r->gen != A.pv_gen) { preview_result_free(r); return; }
     syn_close(); // (its line states belong to the preview going away)
+    qlt_free();
     preview_result_free(A.pv);
     if (A.pv_tex) { SDL_DestroyTexture(A.pv_tex); A.pv_tex = NULL; }
     if (r->kind == PV_IMAGE && r->rgba) {

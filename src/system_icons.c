@@ -290,7 +290,7 @@ static int sysi_names(int id, const char **out) {
             {"drive-harddisk-system", "drive-harddisk-root", "drive-harddisk", "drive-harddisk-solidstate", "drive-harddisk-symbolic", NULL},
             {"drive-removable-media-usb", "drive-removable-media", "drive-harddisk-usb", "drive-harddisk", "drive-removable-media-symbolic", NULL},
             {"drive-optical", "drive-cdrom", "media-optical", "drive-removable-media", "media-optical-symbolic", NULL},
-            {"folder-cloud", "folder-gdrive", "folder-remote", "folder-network", NULL, NULL},
+            {"folder-cloud", "folder-remote", "folder-network", NULL, NULL, NULL},
             {"network-server", "network-workgroup", "folder-remote", "network-server-symbolic", NULL, NULL},
             {"folder-remote-smb", NULL, NULL, NULL, NULL, NULL}, // (no generic stand-in: the share's other icons follow)
             {"folder-remote-nfs", NULL, NULL, NULL, NULL, NULL},

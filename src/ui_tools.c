@@ -1214,7 +1214,7 @@ static void rename_draw(void) {
         sheet_field(s->rfield[i], tes[i], s->focus == i, i == 1 ? "text to find" : i == 2 ? "replace with" : NULL);
     }
     y += 2 * (fh + S(8));
-    // options row: case, match case, number start
+    // options rows: case on row 1, match case + number start on row 2 (never overflows narrow windows)
     static const char *cases[4] = {"Keep case", "lower", "UPPER", "Title"};
     f32 cx = x + lw, bw = roundf(S(80)), bh = roundf(S(26));
     draw_text(fs, x, text_y(fs, y, bh), "Options", 7, C(COL_TEXT_DIM));
@@ -1225,10 +1225,10 @@ static void rename_draw(void) {
         f32 tw = text_width(fs, cases[i], (int)strlen(cases[i]));
         draw_text(fs, s->rcase[i].x + (bw - tw) * 0.5f, text_y(fs, y, bh), cases[i], (int)strlen(cases[i]), on ? C(COL_ACCENT) : C(COL_TEXT));
     }
-    f32 ox = cx + 4 * (bw + S(4)) + S(12);
-    s->rmatch = (Rect){ox, y, roundf(S(110)), bh};
+    y += bh + roundf(S(6));
+    s->rmatch = (Rect){cx, y, roundf(S(110)), bh};
     sheet_check(s->rmatch, "Match case", s->match_case);
-    f32 nx = ox + roundf(S(120));
+    f32 nx = cx + roundf(S(126));
     char nb[48];
     snprintf(nb, sizeof nb, "{n} from %d", s->num_start);
     draw_text(fs, nx, text_y(fs, y, bh), nb, (int)strlen(nb), C(COL_TEXT_DIM));
@@ -1237,14 +1237,17 @@ static void rename_draw(void) {
     s->rnum_plus = (Rect){nbx + bh + S(4), y, bh, bh};
     sheet_button(s->rnum_minus, "\xE2\x88\x92", false, s->num_start > 0);
     sheet_button(s->rnum_plus, "+", false, true);
-    y += bh + roundf(S(14));
+    y += bh + roundf(S(12));
     // preview list
     f32 foot = roundf(S(32)) + pad * 2;
     Rect lr = {r.x + pad * 0.5f, y, w - pad, r.y + h - foot - y};
     draw_rrect(lr.x, lr.y, lr.w, lr.h, S(8), C(COL_SUNKEN));
-    ClipSave cs = draw_clip_push((SDL_Rect){(int)lr.x + 2, (int)lr.y + 2, (int)lr.w - 4, (int)lr.h - 4});
-    f32 rh = roundf(S(24)), half = (lr.w - S(40)) * 0.5f;
-    s->rn_scroll = CLAMP(s->rn_scroll, 0.f, MAX(0.f, (f32)s->npaths * rh + S(8) - lr.h));
+    f32 rh = roundf(S(24));
+    f32 max_sc = MAX(0.f, (f32)s->npaths * rh + S(8) - lr.h);
+    f32 sbw = max_sc > 0 ? roundf(S(12)) : 0;
+    f32 half = (lr.w - sbw - S(40)) * 0.5f;
+    ClipSave cs = draw_clip_push((SDL_Rect){(int)lr.x + 2, (int)lr.y + 2, (int)(lr.w - sbw) - 4, (int)lr.h - 4});
+    s->rn_scroll = CLAMP(s->rn_scroll, 0.f, max_sc);
     for (int i = (int)(s->rn_scroll / rh); i < s->npaths; i++) {
         f32 yy = lr.y + S(4) + (f32)i * rh - s->rn_scroll;
         if (yy >= lr.y + lr.h) break;
@@ -1255,6 +1258,12 @@ static void rename_draw(void) {
         draw_text_fit(f, lr.x + S(28) + half, text_y(f, yy, rh), half - S(8), s->newnames[i], (int)strlen(s->newnames[i]), nc, 0);
     }
     draw_clip_pop(cs);
+    if (max_sc > 0) {
+        f32 content = lr.h + max_sc, tw = roundf(S(4)), th = MAX(S(24), lr.h * lr.h / content);
+        bool sh;
+        f32 ty = sheet_scrollbar(&s->rn_scroll, max_sc, (Rect){lr.x + lr.w - S(14), lr.y + S(4), S(14), lr.h - S(8)}, lr.y + S(4), lr.h - S(8), th, &sh);
+        draw_rrect(lr.x + lr.w - S(6) - tw * 0.5f, ty, tw, th, tw * 0.5f, C(sh ? COL_SCROLL_HOVER : COL_SCROLL));
+    }
     // footer
     char st[96];
     if (s->nconflicts) snprintf(st, sizeof st, "%d conflict%s (duplicate, invalid, or already exists)", s->nconflicts, s->nconflicts == 1 ? "" : "s");
@@ -2416,6 +2425,8 @@ static void sheet_key(SDL_Keycode k, SDL_Keymod mod) {
         else if (k == SDLK_TAB) s->focus = (s->focus + (mod & SDL_KMOD_SHIFT ? 2 : 1)) % 3;
         else if (k == SDLK_DOWN) glide_by(&s->rn_scroll, roundf(S(24)), 1e9f); // (clamped when drawn)
         else if (k == SDLK_UP) glide_by(&s->rn_scroll, -roundf(S(24)), 1e9f);
+        else if (k == SDLK_PAGEDOWN) glide_by(&s->rn_scroll, roundf(S(168)), 1e9f);
+        else if (k == SDLK_PAGEUP) glide_by(&s->rn_scroll, -roundf(S(168)), 1e9f);
         else if (te_key(tes[s->focus], k, mod)) rename_recompute();
         break;
     }
