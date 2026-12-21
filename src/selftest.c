@@ -7647,6 +7647,24 @@ static int run_selftest_m9(void) {
         free(old_dh);
     }
 
+    // Tab pinning: compact icon tab on left, protected from closing until unpinned
+    {
+        int nt0 = A.ntabs;
+        st_key(SDLK_T, SDL_KMOD_CTRL);
+        ST_CHECK(A.ntabs == nt0 + 1);
+        Tab *pt = cur_tab();
+        tab_set_pinned(pt, true);
+        st_frames(1);
+        ST_CHECK(pt->pinned && pt->r.w < S(60));
+        st_key(SDLK_W, SDL_KMOD_CTRL); // pinned tab refuses to close
+        ST_CHECK(A.ntabs == nt0 + 1 && pt->pinned);
+        tab_set_pinned(pt, false);
+        st_frames(1);
+        ST_CHECK(!pt->pinned);
+        st_key(SDLK_W, SDL_KMOD_CTRL);
+        ST_CHECK(A.ntabs == nt0);
+    }
+
     g_theme_cur = 0;
     theme_apply();
     st_frames(2);

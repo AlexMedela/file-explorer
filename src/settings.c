@@ -473,8 +473,8 @@ static void session_write(FILE *f) {
         Tab *t = A.tabs[i];
         if (t->term) continue; // terminals aren't restored
         if (strpbrk(t->pane[0].path, "\n\r\t")) continue; // can't be stored in a line-based file
-        fprintf(f, "ptab=%d\t%d\t%s\t%d:%d:%d:%d:%d\n", panel_index(t->panel), t->panel->cur == t, t->pane[0].path, t->pane[0].view,
-                t->pane[0].icon_px, t->dock_on, t->pane[0].list_px, t->pane[0].listv_px); // (the terminal panel comes back with a new shell)
+        fprintf(f, "ptab=%d\t%d\t%s\t%d:%d:%d:%d:%d:%d\n", panel_index(t->panel), t->panel->cur == t, t->pane[0].path, t->pane[0].view,
+                t->pane[0].icon_px, t->dock_on, t->pane[0].list_px, t->pane[0].listv_px, t->pinned ? 1 : 0); // (the terminal panel comes back with a new shell)
     }
     fprintf(f, "active_panel=%d\n", panel_index(A.ap));
 }
@@ -897,13 +897,14 @@ static bool session_restore(void) {
         Tab *t = tab_new_in(pn, f[2], A.ntabs, false);
         if (t && atoi(f[1])) pn->cur = t;
         if (t && n == 4) {
-            int v = 0, px = 96, dock = 0, lpx = A.def_list_icon, lvpx = A.def_listv_icon;
-            if (sscanf(f[3], "%d:%d:%d:%d:%d", &v, &px, &dock, &lpx, &lvpx) >= 2) {
+            int v = 0, px = 96, dock = 0, lpx = A.def_list_icon, lvpx = A.def_listv_icon, pinned = 0;
+            if (sscanf(f[3], "%d:%d:%d:%d:%d:%d", &v, &px, &dock, &lpx, &lvpx, &pinned) >= 2) {
                 t->pane[0].view = CLAMP(v, 0, 2);
                 t->pane[0].icon_px = CLAMP(px, 32, 256);
                 t->pane[0].list_px = CLAMP(lpx, 16, 64);
                 t->pane[0].listv_px = CLAMP(lvpx, 16, 64);
                 t->dock_on = dock == 1; // its shell starts when the tab is first shown
+                if (pinned == 1) tab_set_pinned(t, true);
             }
         }
     }

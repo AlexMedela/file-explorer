@@ -867,7 +867,7 @@ static void draw_panel_bar(Panel *pn) {
         prev = t;
         if (A.drop_tab == t) draw_rrect_outline(r.x + S(1), r.y + S(1), r.w - S(2), r.h - S(4), S(6), MAX(1.f, S(1.3f)), C(COL_ACCENT));
         if (dragging) g_alpha = 0.45f;
-        f32 is = roundf(S(15)), ix = roundf(r.x + S(12)), iy = roundf(r.y + (r.h - is) * 0.5f);
+        f32 is = roundf(S(15)), ix = t->pinned ? roundf(r.x + (r.w - is) * 0.5f) : roundf(r.x + S(12)), iy = roundf(r.y + (r.h - is) * 0.5f);
         char dnb[NAME_MAX + 1];
         const char *label = t->term ? term_label(t->term) : tab_place_name(p->path);
         if (!label) label = disp_name(p->path, dnb, sizeof dnb);
@@ -883,22 +883,31 @@ static void draw_panel_bar(Panel *pn) {
             draw_rect(roundf(ix + is * 0.5f), roundf(iy + is * 0.62f), roundf(is * 0.26f), lt, tcc);
         } else draw_tab_icon(ix, iy, is, p);
         f32 csz = roundf(S(18));
-        bool show_close = A.ntabs > 1 && (cur || hover) && r.w > S(90);
-        f32 tx = ix + is + roundf(S(8));
-        f32 maxw = r.x + r.w - tx - (show_close ? csz + S(12) : S(10));
-        u32 tab_bg = pills ? (cur || hover ? tab_surface_color(cur, active_panel || !multi) : tab_container_color()) : (cur ? (t->term ? term_bg_color() : COL_TOOLBAR) : COL_TABBAR);
-        u32 tc_u = cur ? (active_panel || !multi ? COL_TEXT : COL_TEXT2) : COL_TEXT_FAINT;
-        if (on_term) tc_u = active_panel || !multi ? tfg : rgb_mix(tfg, tbg, 0.25f);
-        else if (cur) tc_u = surface_foreground_color(tc_u, tab_bg);
-        Color tc = C(tc_u);
-        draw_text_fit(f, tx, text_y(f, r.y, r.h), maxw, label, (int)strlen(label), tc, 0);
-        if (show_close) {
-            Rect c = {r.x + r.w - csz - roundf(S(8)), r.y + (r.h - csz) * 0.5f, csz, csz};
-            bool ch = A.mouse_in && in_rect(c, A.mx, A.my);
-            if (ch) draw_rrect(c.x, c.y, c.w, c.h, S(4), on_term ? C(rgb_mix(tbg, tfg, 0.14f)) : C(COL_CHIP));
-            u32 xc_u = on_term ? (ch ? tfg : rgb_mix(tfg, tbg, 0.35f)) : (ch ? COL_TEXT : COL_TEXT_DIM);
-            if (!on_term) xc_u = surface_foreground_color(xc_u, tab_bg);
-            draw_cross(c.x + c.w * 0.5f, c.y + c.h * 0.5f, S(7), MAX(1.f, S(1.3f)), C(xc_u));
+        bool show_close = A.ntabs > 1 && !t->pinned && (cur || hover) && r.w > S(90);
+        if (t->pinned) {
+            f32 ps = roundf(S(9));
+            draw_ui_icon(UI_PIN, roundf(r.x + r.w - ps - S(3)), roundf(r.y + S(3)), ps, C(cur ? COL_ACCENT : COL_TEXT_FAINT));
+            char tip[PATH_MAX + 128];
+            if (t->term) snprintf(tip, sizeof tip, "%s (pinned)", label);
+            else snprintf(tip, sizeof tip, "%s\n%s", label, p->path);
+            fit_tip_offer_box(r.x, r.y, r.w, r.h, tip, (int)strlen(tip));
+        } else {
+            f32 tx = ix + is + roundf(S(8));
+            f32 maxw = r.x + r.w - tx - (show_close ? csz + S(12) : S(10));
+            u32 tab_bg = pills ? (cur || hover ? tab_surface_color(cur, active_panel || !multi) : tab_container_color()) : (cur ? (t->term ? term_bg_color() : COL_TOOLBAR) : COL_TABBAR);
+            u32 tc_u = cur ? (active_panel || !multi ? COL_TEXT : COL_TEXT2) : COL_TEXT_FAINT;
+            if (on_term) tc_u = active_panel || !multi ? tfg : rgb_mix(tfg, tbg, 0.25f);
+            else if (cur) tc_u = surface_foreground_color(tc_u, tab_bg);
+            Color tc = C(tc_u);
+            draw_text_fit(f, tx, text_y(f, r.y, r.h), maxw, label, (int)strlen(label), tc, 0);
+            if (show_close) {
+                Rect c = {r.x + r.w - csz - roundf(S(8)), r.y + (r.h - csz) * 0.5f, csz, csz};
+                bool ch = A.mouse_in && in_rect(c, A.mx, A.my);
+                if (ch) draw_rrect(c.x, c.y, c.w, c.h, S(4), on_term ? C(rgb_mix(tbg, tfg, 0.14f)) : C(COL_CHIP));
+                u32 xc_u = on_term ? (ch ? tfg : rgb_mix(tfg, tbg, 0.35f)) : (ch ? COL_TEXT : COL_TEXT_DIM);
+                if (!on_term) xc_u = surface_foreground_color(xc_u, tab_bg);
+                draw_cross(c.x + c.w * 0.5f, c.y + c.h * 0.5f, S(7), MAX(1.f, S(1.3f)), C(xc_u));
+            }
         }
         g_alpha = 1.f;
     }

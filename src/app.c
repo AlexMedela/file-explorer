@@ -351,6 +351,7 @@ typedef struct Tab {
     int npanes, active;
     Panel *panel; // the panel whose tab bar shows this tab
     Rect r;       // rect in the panel's tab bar
+    bool pinned;  // compact icon-only tab on the left, protected from closing
     Term *term;   // a terminal tab (its pane just tracks the start folder)
     // the terminal panel under the folder (F4, like Dolphin): lives as long as the tab, shown or not
     Term *dock;
@@ -486,7 +487,7 @@ enum {
     ACT_NEW_FOLDER, ACT_NEW_FILE, ACT_REFRESH, ACT_HIDDEN, ACT_SELECT_ALL, ACT_UNDO,
     ACT_PIN, ACT_UNPIN_PLACE, ACT_PLACE_NEW_TAB, ACT_PREVIEW,
     ACT_OPEN_SPLIT_RIGHT, ACT_OPEN_SPLIT_DOWN, ACT_TAB_NEW, ACT_TAB_DUP, ACT_TAB_CLOSE, ACT_TAB_CLOSE_OTHERS,
-    ACT_TAB_CLOSE_LEFT, ACT_TAB_CLOSE_RIGHT, ACT_TAB_REOPEN, ACT_TAB_SPLIT_RIGHT, ACT_TAB_SPLIT_DOWN, ACT_TAB_WINDOW,
+    ACT_TAB_CLOSE_LEFT, ACT_TAB_CLOSE_RIGHT, ACT_TAB_REOPEN, ACT_TAB_SPLIT_RIGHT, ACT_TAB_SPLIT_DOWN, ACT_TAB_PIN, ACT_TAB_WINDOW,
     ACT_COL_RESET, ACT_ALT_ROWS, ACT_SIZE_BARS, ACT_LOAD_TIMES, ACT_OPEN_WITH, ACT_PROPERTIES, ACT_BATCH_RENAME, ACT_TREE_VIEW,
     ACT_FOLDER_SIZES, ACT_GIT_STATUS, ACT_GIT_OPEN_REMOTE, ACT_GIT_COPY_REMOTE, ACT_GIT_COPY_BRANCH, ACT_GIT_ROOT, ACT_GIT_REFRESH,
     ACT_CS_HERE, ACT_CS_FOLD_ALL, ACT_CS_UNFOLD_ALL, ACT_CS_OPEN_LINE,
@@ -529,20 +530,21 @@ enum {
     ACT_EXTRACT_HERE = ACT_ARC_BASE, ACT_EXTRACT_SEL, ACT_EXTRACT_ALL, ACT_COMPRESS_MENU, ACT_COMPRESS_CUSTOM,
     ACT_COMPRESS_BASE, // + ARC_FMT_*: Compress to that format at its usual level (below 460)
 };
-_Static_assert(ACT_FIRST_FREE_ <= 100, "ACT_* ids must stay below the CMD_* ids");
+_Static_assert(ACT_FIRST_FREE_ <= 120, "ACT_* ids must stay below the CMD_* ids");
 _Static_assert(ACT_SORT_BASE + SORT_COUNT <= ACT_SORT_ASC && ACT_FOLDERS_FIRST < ACT_GROUP_BASE, "sort ids overlap");
 _Static_assert(ACT_COMPRESS_BASE + ARC_NFMT <= ACT_QA_RENAME, "archive actions must stay below the Quick access ones");
 enum {
-    CMD_NEW_TAB = 100, CMD_CLOSE_TAB, CMD_SPLIT, CMD_SWITCH_PANE, CMD_BACK, CMD_FORWARD, CMD_UP, CMD_SEARCH,
+    CMD_NEW_TAB = 120, CMD_CLOSE_TAB, CMD_SPLIT, CMD_SWITCH_PANE, CMD_BACK, CMD_FORWARD, CMD_UP, CMD_SEARCH,
     CMD_SORT_NAME, CMD_SORT_DATE, CMD_SORT_TYPE, CMD_SORT_SIZE, CMD_FOLDER_SIZES, CMD_EDIT_PATH, CMD_OVERLAY,
     CMD_REINDEX, CMD_QUICK_LOOK, CMD_QUIT, CMD_HOME, CMD_SEARCH_SUBFOLDERS, CMD_ZOOM_IN, CMD_ZOOM_OUT, CMD_ZOOM_RESET,
     CMD_RESTORE_SESSION, CMD_OPEN_SETTINGS, CMD_SPLIT_DOWN, CMD_COPY_OTHER, CMD_MOVE_OTHER, CMD_NEW_WINDOW,
     CMD_CLOSE_PANEL, CMD_OPTIONS, CMD_NEXT_TAB, CMD_PREV_TAB, CMD_GOTO, CMD_PALETTE, CMD_PREV_PANE,
     CMD_SAVE_LAYOUT, CMD_NEW_QA_GROUP, CMD_TREE_VIEW, CMD_TABS_POPUP, CMD_CONNECT, CMD_GIT_STATUS, CMD_SEARCH_CONTENTS, CMD_CS_TOGGLE,
     CMD_DISK_USAGE, CMD_COMPARE, CMD_SNAPSHOTS, CMD_TRANSFERS,
-    CMD_ICON_THEME_BASE = 150, // + theme index
+    CMD_ICON_THEME_BASE = 180, // + theme index
     CMD_LAYOUT_BASE = 600,     // + saved layout index
 };
+_Static_assert(CMD_TRANSFERS < CMD_ICON_THEME_BASE, "CMD_* ids must stay below CMD_ICON_THEME_BASE");
 typedef struct {
     const char *label, *shortcut;
     int act;
@@ -1274,27 +1276,35 @@ static void layout_panel(Panel *pn, Rect r) {
     f32 right = r.x + header_available_width(r.x, r.y, r.w); // a panel at the top right ends its tabs before the window buttons
     f32 split_x = right - bw - roundf(S(6));
     pn->splitbtn = tb ? (Rect){split_x, by, bw, bw} : (Rect){0};
-    int n = panel_ntabs(pn);
+    int n = panel_ntabs(pn), npin = 0;
+    for (int i = 0; i < A.ntabs; i++)
+        if (A.tabs[i]->panel == pn && A.tabs[i]->pinned) npin++;
+    int nnorm = n - npin;
     bool pills = A.tab_style == TABS_PILLS;
     f32 gap = pills ? roundf(S(4)) : 0; // (cards touch: the open one's flares cover the seams)
     f32 x0 = r.x + roundf(S(6));
     // Measure against the would-be split button even when the band is hidden: tabs_w decides whether a new tab fits.
     f32 avail = split_x - roundf(S(6)) - (bw + roundf(S(4))) - x0;
     pn->tabs_w = avail;
-    f32 tw = n ? MAX(roundf(S(48)), MIN(roundf(S(200)), roundf((avail - gap * (f32)(n - 1)) / (f32)n))) : 0;
-    f32 group = n ? tw * (f32)n + gap * (f32)(n - 1) : 0;
+    f32 pw = roundf(S(42));
+    if (npin && pw * (f32)npin > avail * 0.6f && nnorm) pw = MAX(roundf(S(32)), floorf(avail * 0.6f / (f32)npin));
+    f32 pin_total = npin ? pw * (f32)npin + gap * (f32)(npin - (nnorm ? 0 : 1)) : 0;
+    f32 rem = MAX(0.f, avail - pin_total);
+    f32 tw = nnorm ? MAX(roundf(S(48)), MIN(roundf(S(200)), roundf((rem - gap * (f32)(nnorm - 1)) / (f32)nnorm))) : 0;
+    f32 group = pin_total + (nnorm ? tw * (f32)nnorm + gap * (f32)(nnorm - 1) : 0);
     if (pills) x0 = MAX(x0, MIN(roundf(r.x + (right - r.x - group) * 0.5f), x0 + avail - group)); // centred, clear of + and split
     Rect body = {r.x, bands.content_y, r.w, r.h - (bands.content_y - r.y)};
     pn->body = body;
-    int k = 0;
+    f32 cx = x0;
     f32 pill_h = MIN(tb - roundf(S(18)), roundf(S(28)));
     f32 pill_y = bands.tabs_y + roundf((tb - pill_h) * 0.5f);
     for (int i = 0; i < A.ntabs; i++) {
         Tab *t = A.tabs[i];
         if (t->panel != pn) continue;
-        t->r = pills ? (Rect){x0 + k * (tw + gap), pill_y, tw, pill_h}
-                     : (Rect){x0 + k * tw, bands.tabs_y + roundf(S(6)), tw, tb - roundf(S(6))};
-        k++;
+        f32 w_tab = t->pinned ? pw : tw;
+        t->r = pills ? (Rect){cx, pill_y, w_tab, pill_h}
+                     : (Rect){cx, bands.tabs_y + roundf(S(6)), w_tab, tb - roundf(S(6))};
+        cx += w_tab + gap;
         Rect pb = r; // layout_pane needs the whole panel so the navigation band stays inside its hit rect
         t->dock_r = t->dock_div = t->dock_x = (Rect){0, 0, 0, 0};
         if (t->dock_on && !t->term) { // the terminal panel takes the bottom (the folder keeps at least a little)
@@ -4517,6 +4527,17 @@ static int panel_end_index(const Panel *pn) {
     return last < 0 ? A.ntabs : last + 1;
 }
 
+static int panel_pinned_end(const Panel *pn) {
+    int last_pin = -1, first_any = -1;
+    for (int i = 0; i < A.ntabs; i++) {
+        if (A.tabs[i]->panel != pn) continue;
+        if (first_any < 0) first_any = i;
+        if (A.tabs[i]->pinned) last_pin = i;
+    }
+    if (last_pin >= 0) return last_pin + 1;
+    return first_any >= 0 ? first_any : A.ntabs;
+}
+
 static Tab *tab_new_in(Panel *pn, const char *path, int at, bool activate) {
     A.settings_dirty = true;
     if (A.ntabs >= MAX_TABS) { toast("Too many tabs"); return NULL; }
@@ -4528,6 +4549,7 @@ static Tab *tab_new_in(Panel *pn, const char *path, int at, bool activate) {
     Tab *t = xcalloc(1, sizeof *t);
     t->npanes = 1;
     t->panel = pn;
+    at = MAX(at, panel_pinned_end(pn));
     tabs_insert(t, at);
     if (!pn->cur || activate) pn->cur = t;
     if (activate || !A.ap || !A.ap->cur) panel_activate(pn);
@@ -4664,11 +4686,12 @@ static void closed_push(const char *path) {
 
 static void dock_free(Tab *t);
 
-static void tab_close(int i) {
+static void tab_close_ex(int i, bool force) {
     A.settings_dirty = true;
     if (i < 0 || i >= A.ntabs) return;
-    if (A.ntabs == 1) { A.quit = true; return; }
     Tab *t = A.tabs[i];
+    if (t->pinned && !force) { toast("Unpin tab to close it"); return; }
+    if (A.ntabs == 1) { A.quit = true; return; }
     Panel *pn = t->panel;
     if (t->term) { // a terminal: its session ends with the tab
         if (A.term_mouse == t->term) A.term_mouse = NULL;
@@ -4692,6 +4715,21 @@ static void tab_close(int i) {
     A.redraw = true;
 }
 
+static void tab_close(int i) { tab_close_ex(i, false); }
+
+static void tab_set_pinned(Tab *t, bool pinned) {
+    if (!t || t->pinned == pinned) return;
+    Panel *pn = t->panel;
+    tabs_remove(t);
+    t->pinned = pinned;
+    int at = panel_pinned_end(pn);
+    tabs_insert(t, at);
+    if (A.ap && A.ap->cur) A.cur = tab_index(A.ap->cur);
+    A.settings_dirty = true;
+    layout();
+    A.redraw = true;
+}
+
 static void tab_select(int i) {
     if (i < 0 || i >= A.ntabs) return;
     Tab *t = A.tabs[i];
@@ -4710,6 +4748,9 @@ static void tab_move(Tab *t, Panel *dst, Tab *before) {
     Tab *nb = src != dst ? panel_neighbor(src, t) : NULL;
     tabs_remove(t);
     int at = before ? tab_index(before) : panel_end_index(dst);
+    int pe = panel_pinned_end(dst);
+    if (t->pinned) { if (at > pe) at = pe; }
+    else { if (at < pe) at = pe; }
     tabs_insert(t, at);
     t->panel = dst;
     dst->cur = t;
@@ -7040,13 +7081,14 @@ static void do_action(Pane *p, int act) {
         case ACT_TAB_NEW: tab_new_fit(pn, path, panel_end_index(pn), true); break;
         case ACT_TAB_DUP: tab_new_fit(pn, path, tab_index(mt) + 1, true); break;
         case ACT_TAB_CLOSE: tab_close(tab_index(mt)); break;
+        case ACT_TAB_PIN: tab_set_pinned(mt, !mt->pinned); break;
         case ACT_TAB_CLOSE_OTHERS:
         case ACT_TAB_CLOSE_LEFT:
         case ACT_TAB_CLOSE_RIGHT: {
             int mi = tab_index(mt);
             for (int i = A.ntabs - 1; i >= 0; i--) {
                 Tab *o = A.tabs[i];
-                if (o == mt || o->panel != pn) continue;
+                if (o == mt || o->panel != pn || o->pinned) continue;
                 if (act == ACT_TAB_CLOSE_LEFT && i > mi) continue;
                 if (act == ACT_TAB_CLOSE_RIGHT && i < mi) continue;
                 tab_close(i);
@@ -8929,14 +8971,16 @@ static void menu_open_tab(Tab *t, f32 x, f32 y) {
     A.menu_tab = t;
     bool many = panel_ntabs(t->panel) > 1;
     int idx = tab_index(t);
-    bool left = false, right = false;
+    bool left = false, right = false, others = false;
     for (int i = 0; i < A.ntabs; i++)
-        if (A.tabs[i]->panel == t->panel && A.tabs[i] != t) {
+        if (A.tabs[i]->panel == t->panel && A.tabs[i] != t && !A.tabs[i]->pinned) {
+            others = true;
             if (i < idx) left = true;
             else right = true;
         }
     menu_add("New tab", "Ctrl+T", ACT_TAB_NEW, true);
     menu_add("Duplicate tab", "Double-click", ACT_TAB_DUP, true);
+    menu_add(t->pinned ? "Unpin tab" : "Pin tab", "", ACT_TAB_PIN, true);
     menu_add("Open in new window", "Ctrl+N", ACT_TAB_WINDOW, true);
     menu_sep();
     menu_add("Compare with current tab", "", ACT_CMP_TAB, A.ap && t != A.ap->cur && !t->term && !A.ap->cur->term);
@@ -8944,8 +8988,8 @@ static void menu_open_tab(Tab *t, f32 x, f32 y) {
     menu_add("Move to right split", "Drag to edge", ACT_TAB_SPLIT_RIGHT, many);
     menu_add("Move to bottom split", "Drag to edge", ACT_TAB_SPLIT_DOWN, many);
     menu_sep();
-    menu_add("Close tab", "Ctrl+W", ACT_TAB_CLOSE, A.ntabs > 1);
-    menu_add("Close other tabs", "", ACT_TAB_CLOSE_OTHERS, many);
+    menu_add("Close tab", "Ctrl+W", ACT_TAB_CLOSE, A.ntabs > 1 && !t->pinned);
+    menu_add("Close other tabs", "", ACT_TAB_CLOSE_OTHERS, others);
     menu_add("Close tabs to the left", "", ACT_TAB_CLOSE_LEFT, left);
     menu_add("Close tabs to the right", "", ACT_TAB_CLOSE_RIGHT, right);
     menu_sep();
@@ -9316,7 +9360,7 @@ static int menu_action_icon(const MenuItem *it) {
     case ACT_REFRESH: case ACT_CLOUD_REFRESH: case ACT_GIT_REFRESH: case ACT_SNAP_REFRESH: case ACT_DU_RESCAN:
     case ACT_CMP_AGAIN: return UI_REFRESH_CW;
     case ACT_SELECT_ALL: return UI_SQUARE_CHECK_BIG;
-    case ACT_PIN: return UI_PIN;
+    case ACT_PIN: case ACT_TAB_PIN: return UI_PIN;
     case ACT_COMPRESS_MENU: case ACT_COMPRESS_CUSTOM: case ACT_COMPRESS_BASE + ARC_ZIP ... ACT_COMPRESS_BASE + ARC_NFMT - 1:
     case ACT_EXTRACT_SEL: case ACT_EXTRACT_HERE: case ACT_EXTRACT_ALL:
         return UI_ARCHIVE;
@@ -13009,6 +13053,7 @@ static const CmdDef g_cmds[] = {
     {"Search tabs", "Ctrl+Shift+A", CMD_TABS_POPUP},
     {"Connect to server\xE2\x80\xA6 (SFTP, SMB, FTP, WebDAV, NFS)", "", CMD_CONNECT},
     {"Duplicate tab", "", ACT_TAB_DUP},
+    {"Pin / unpin tab", "", ACT_TAB_PIN},
     {"Close other tabs", "", ACT_TAB_CLOSE_OTHERS},
     {"New window", "Ctrl+N", CMD_NEW_WINDOW},
     {"New folder", "Ctrl+Shift+N", ACT_NEW_FOLDER},
@@ -13090,7 +13135,7 @@ static void ql_toggle(void); // (preview panel section)
 
 static void run_command(int id) {
     Pane *p = active_pane();
-    if (id < 100 || (id >= ACT_ARC_BASE && id < ACT_COMPRESS_BASE + ARC_NFMT) || id == ACT_VISIT_LOCATION) { A.menu_tab = cur_tab(); do_action(p, id); return; }
+    if (id < CMD_NEW_TAB || (id >= ACT_ARC_BASE && id < ACT_COMPRESS_BASE + ARC_NFMT) || id == ACT_VISIT_LOCATION) { A.menu_tab = cur_tab(); do_action(p, id); return; }
     switch (id) {
     case CMD_NEW_TAB: tab_new(p->path, A.cur + 1, true); break;
     case CMD_CLOSE_TAB: tab_close(A.cur); break;
@@ -13107,7 +13152,7 @@ static void run_command(int id) {
         if (A.npanels < 2) { toast("This is the only panel"); break; }
         Panel *pn = A.ap;
         for (int i = A.ntabs - 1; i >= 0 && panel_alive(pn); i--)
-            if (A.tabs[i]->panel == pn) tab_close(i);
+            if (A.tabs[i]->panel == pn) tab_close_ex(i, true);
         break;
     }
     case CMD_COPY_OTHER:

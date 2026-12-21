@@ -24,6 +24,7 @@ static KeyDef g_keys[] = {
     K(CMD_NEXT_TAB, "tab.next", true, "Ctrl+Tab|Ctrl+PageDown"),
     K(CMD_PREV_TAB, "tab.prev", true, "Ctrl+Shift+Tab|Ctrl+PageUp"),
     K(ACT_TAB_DUP, "tab.duplicate", true, ""),
+    K(ACT_TAB_PIN, "tab.pin", true, ""),
     K(ACT_TAB_CLOSE_OTHERS, "tab.close_others", true, ""),
     K(CMD_SPLIT, "panel.split_right", true, "Ctrl+\\|F3"),
     K(CMD_SPLIT_DOWN, "panel.split_down", true, "Ctrl+Shift+\\"),
