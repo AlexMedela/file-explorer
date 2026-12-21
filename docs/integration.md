@@ -45,6 +45,14 @@ debugging on is also listed as "‹model› (ADB)": a click mounts its whole sto
 adbfs in a folder of ours (`$XDG_RUNTIME_DIR/file-explorer-adb/<serial>`, FUSE, no root) and opens it; ⏏ unmounts it.
 If the phone hasn't allowed this computer yet, tap Allow on it and click again. Without both tools nothing runs adb.
 
+## Local network shares
+
+If this machine exports folders over SMB (Samba), NFS, or Apache WebDAV (`Dav On`), Files shows those configured export roots in the **Network** section of the sidebar. The rows use the same protocol folder icon as the file pane and open the local folder.
+
+This is based on the system's local share configuration (the same scan used for shared-folder badges). It does not list rclone remotes; cloud/WebDAV remotes configured in rclone stay in **Cloud**.
+
+Use the Network section header menu (**Refresh network locations**) to rescan local share configuration and refresh network mounts.
+
 ## Borg backups
 Folders that are [BorgBackup](https://www.borgbackup.org/) repositories get a **Borg backup** (or **Borg 2 backup**)
 pill, also with Git status off. Opening one shows its backups, one dated folder each, read-only: it runs `borg mount`
