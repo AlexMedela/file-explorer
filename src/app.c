@@ -711,6 +711,7 @@ static struct {
     f32 ql_drag_off;
     int ql_volume;               //   the player's volume, 0-100 (remembered)
     bool ql_mute;
+    bool ql_loop;                //   loop video / audio playback (remembered)
     f32 preview_w; // logical px
     f32 side_w;    // sidebar width, logical px (drag its edge)
     Rect r_sdiv;   // the sidebar's draggable edge

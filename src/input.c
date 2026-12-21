@@ -82,7 +82,7 @@ static bool queue_mouse(f32 x, f32 y) {
 static bool ql_key(SDL_KeyboardEvent *k) {
     Pane *p = active_pane();
     i64 step = 0;
-    if (medv_key(k)) return true; // (a video or song: K J L M, Shift+Left / Right)
+    if (medv_key(k)) return true; // (a video or song: K J L M R, Shift+Left / Right)
     if (pdfv_key(k)) return true; // (a PDF: pages, zoom, a typed page number)
     if (mdv_key(k)) return true;
     if (arcv_key(k)) return true;
