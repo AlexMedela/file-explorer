@@ -3730,7 +3730,7 @@ static void draw_status(void) {
             draw_rrect(cx - q - S(1), cy + S(1), q, q, S(1.5f), ic);
             draw_rrect(cx + S(1), cy + S(1), q, q, S(1.5f), ic);
         }
-        fit_tip_offer_box(r.x, r.y, r.w, r.h, vlbl[i], (int)strlen(vlbl[i]));
+        tip_cmd(r, vlbl[i], CMD_VIEW_DETAILS + i); // (Alt+1 / 2 / 3, or what they were rebound to)
     }
     // size slider: how big the content is in this view (Ctrl+wheel)
     if (!pane_du_on(p) && !pane_snap_on(p) && s.w > S(640)) {
