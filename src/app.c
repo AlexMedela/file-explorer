@@ -727,6 +727,10 @@ static struct {
     u32 pv_gen;
     PreviewResult *pv;
     f32 pv_scroll, pv_content_h; // the details panel scrolled by (px), its content's height (last frame)
+    f32 pv_text_scroll;          // its text box: the first line shown (a fraction while it glides)
+    const void *pv_text_for;     //   the preview it was placed for (NULL: place it again, at a match or the top)
+    Rect r_pv_text;              //   the box (wheel over it scrolls the text)
+    int pv_text_total, pv_text_vis; // lines in the text / that fit
     MediaJob *pv_media; // the details panel: the previewed file's media details (as in Properties), NULL: none
     SDL_Texture *pv_tex;
     Font font_mono;
@@ -14241,6 +14245,7 @@ static void preview_done_cb(void *arg) {
     if (r->gen != A.pv_gen) { preview_result_free(r); return; }
     syn_close(); // (its line states belong to the preview going away)
     qlt_free();
+    A.pv_text_for = NULL; // (its text box starts over, at the match or the top)
     preview_result_free(A.pv);
     if (A.pv_tex) { SDL_DestroyTexture(A.pv_tex); A.pv_tex = NULL; }
     if (r->kind == PV_IMAGE && r->rgba) {
@@ -14288,6 +14293,7 @@ static void preview_update(void) {
         A.pv_path[0] = 0;
         A.ql_scroll = 0;
         A.pv_scroll = 0; // (another item: from its top)
+        A.pv_text_for = NULL;
     }
     if (A.pv_due && now >= A.pv_due) {
         A.pv_due = 0;
