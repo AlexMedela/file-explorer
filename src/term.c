@@ -1403,10 +1403,14 @@ static void draw_status_term(Term *t) {
     f32 rw = text_width(f, right, (int)strlen(right));
     draw_text(f, s.x + s.w - S(60) - rw, ty, right, (int)strlen(right), C(COL_TEXT_FAINT));
     // the gear (Options) stays where it always is
-    f32 gs = roundf(S(22));
-    A.r_gear = (Rect){roundf(s.x + s.w - gs - S(4)), roundf(s.y + (s.h - gs) * 0.5f), gs, gs};
-    if (hot(A.r_gear)) draw_rrect(A.r_gear.x, A.r_gear.y, gs, gs, S(5), C(COL_CHIP));
-    draw_gear_icon(A.r_gear.x + gs * 0.5f, A.r_gear.y + gs * 0.5f, S(7), C(COL_TEXT_DIM), C(COL_STATUS));
+    f32 bw = roundf(S(26)), bh = s.h - roundf(S(6));
+    A.r_gear = (Rect){s.x + s.w - S(4) - bw + S(2), s.y + roundf(S(3)), bw - S(2), bh};
+    bool hv = hot(A.r_gear), on = options_is_open();
+    if (hv || on) draw_rrect(A.r_gear.x, A.r_gear.y, A.r_gear.w, A.r_gear.h, S(5), on ? CA(COL_ACCENT, 0.25f) : C(COL_FIELD));
+    draw_gear_icon(A.r_gear.x + A.r_gear.w * 0.5f, A.r_gear.y + A.r_gear.h * 0.5f, S(7),
+                   on ? C(COL_ACCENT) : hv ? C(COL_TEXT) : C(COL_TEXT_DIM),
+                   C(hv || on ? (on ? rgb_mix(COL_STATUS, COL_ACCENT, 0.25f) : COL_FIELD) : COL_STATUS));
+    tip_cmd(A.r_gear, "Options", CMD_OPTIONS);
 }
 
 static bool term_wants_mouse(Term *t, SDL_Keymod mod) { return t->mouse_mode && !(mod & SDL_KMOD_SHIFT); }

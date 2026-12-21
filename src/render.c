@@ -792,6 +792,15 @@ static void draw_split_icon(Rect sr, bool down, Color ic) {
     else draw_rect(roundf(ix + iw * 0.5f), iy + 1, t, ih - 2, ic);
 }
 
+// Hover tooltip with live rebound shortcut from keys.c ("Label (Shortcut)").
+static void tip_cmd(Rect r, const char *label, int cmd_id) {
+    char buf[160];
+    const char *sc = keymap_label(cmd_id);
+    if (sc && sc[0]) snprintf(buf, sizeof buf, "%s (%s)", label, sc);
+    else snprintf(buf, sizeof buf, "%s", label);
+    fit_tip_offer_box(r.x, r.y, r.w, r.h, buf, (int)strlen(buf));
+}
+
 static void draw_panel_bar(Panel *pn) {
     Rect tb = pn->bar;
     if (tb.h <= 0) return; // the single-tab setting gave this row back to the folder
@@ -894,15 +903,17 @@ static void draw_panel_bar(Panel *pn) {
         else if (cur) tc_u = surface_foreground_color(tc_u, tab_bg);
         Color tc = C(tc_u);
         draw_text_fit(f, tx, text_y(f, r.y, r.h), maxw, label, (int)strlen(label), tc, 0);
+        Rect c = {r.x + r.w - csz - roundf(S(8)), r.y + (r.h - csz) * 0.5f, csz, csz};
+        bool on_close = !t->pinned && show_close && A.mouse_in && in_rect(c, A.mx, A.my);
+        if (!on_close && !t->term) fit_tip_offer_box(r.x, r.y, show_close || t->pinned ? c.x - r.x : r.w, r.h, p->path, (int)strlen(p->path));
         if (t->pinned) {
             draw_ui_icon(UI_PIN, roundf(r.x + r.w - ps - S(9)), roundf(r.y + (r.h - ps) * 0.5f), ps, C(cur ? COL_ACCENT : COL_TEXT_DIM));
         } else if (show_close) {
-            Rect c = {r.x + r.w - csz - roundf(S(8)), r.y + (r.h - csz) * 0.5f, csz, csz};
-            bool ch = A.mouse_in && in_rect(c, A.mx, A.my);
-            if (ch) draw_rrect(c.x, c.y, c.w, c.h, S(4), on_term ? C(rgb_mix(tbg, tfg, 0.14f)) : C(COL_CHIP));
-            u32 xc_u = on_term ? (ch ? tfg : rgb_mix(tfg, tbg, 0.35f)) : (ch ? COL_TEXT : COL_TEXT_DIM);
+            if (on_close) draw_rrect(c.x, c.y, c.w, c.h, S(4), on_term ? C(rgb_mix(tbg, tfg, 0.14f)) : C(COL_CHIP));
+            u32 xc_u = on_term ? (on_close ? tfg : rgb_mix(tfg, tbg, 0.35f)) : (on_close ? COL_TEXT : COL_TEXT_DIM);
             if (!on_term) xc_u = surface_foreground_color(xc_u, tab_bg);
             draw_cross(c.x + c.w * 0.5f, c.y + c.h * 0.5f, S(7), MAX(1.f, S(1.3f)), C(xc_u));
+            tip_cmd(c, "Close tab", CMD_CLOSE_TAB);
         }
         g_alpha = 1.f;
     }
@@ -912,6 +923,7 @@ static void draw_panel_bar(Panel *pn) {
     if (!troom) g_alpha = 0.4f;
     draw_plus(pr.x + pr.w * 0.5f, pr.y + pr.h * 0.5f, S(12), MAX(2.f, S(1.8f)), C(COL_TEXT_DIM));
     g_alpha = 1.f;
+    if (pr.w > 0) tip_cmd(pr, "New tab", CMD_NEW_TAB);
     Rect sr = pn->splitbtn;
     bool sh = A.mouse_in && in_rect(sr, A.mx, A.my), down = sh && (SDL_GetModState() & SDL_KMOD_SHIFT);
     bool room = panel_split_target(pn, down ? ZONE_BOTTOM : ZONE_RIGHT) != NULL; // no panel left to split: dimmed, no hand
@@ -920,6 +932,13 @@ static void draw_panel_bar(Panel *pn) {
     if (!room) g_alpha = 0.4f;
     draw_split_icon(sr, down, sh && room ? C(COL_TEXT) : C(COL_TEXT_DIM));
     g_alpha = 1.f;
+    if (sr.w > 0) {
+        const char *sc = keymap_label(CMD_SPLIT);
+        char stip[128];
+        if (sc && sc[0]) snprintf(stip, sizeof stip, "Split right (%s) \xC2\xB7 Shift+Click: split down", sc);
+        else snprintf(stip, sizeof stip, "Split right \xC2\xB7 Shift+Click: split down");
+        fit_tip_offer_box(sr.x, sr.y, sr.w, sr.h, stip, (int)strlen(stip));
+    }
     // insertion caret while dragging a tab over this bar
     bool tab_caret = A.drag == DRAG_TAB && A.tdrop_kind == TD_BAR && A.tdrop_panel == pn;
     if (tab_caret || (A.drag == DRAG_ITEMS && A.drop_newtab == pn)) { // ... or folders that become new tabs (at the end)
@@ -1015,6 +1034,8 @@ static void draw_toolbar_content(Pane *p, bool active, bool split) {
     draw_rect(tb.x, tb.y, tb.w, tb.h, C(COL_TOOLBAR));
     Rect btn[3] = {ly->back, ly->fwd, ly->up};
     bool enabled[3] = {p->hist_pos > 0, p->hist_pos < p->hist_n - 1, p->path[1] != 0};
+    static const char *const nav_lbl[3] = {"Back", "Forward", "Parent folder"};
+    static const int nav_cmd[3] = {CMD_BACK, CMD_FORWARD, CMD_UP};
     for (int i = 0; i < 3; i++) {
         Rect r = btn[i];
         if (r.w <= 0) continue; // hidden in a narrow split
@@ -1022,6 +1043,7 @@ static void draw_toolbar_content(Pane *p, bool active, bool split) {
         if (hover) draw_rrect(r.x, r.y, r.w, r.h, S(6), C(COL_FIELD_HOVER));
         Color c = enabled[i] ? C(COL_TEXT) : C(COL_TEXT_FAINT);
         draw_chevron(r.x + r.w * 0.5f, r.y + r.h * 0.5f, S(11), i, MAX(1.5f, S(1.6f)), c);
+        tip_cmd(r, nav_lbl[i], nav_cmd[i]);
     }
 
     if (ly->filterbtn.w > 0) { // type filter (funnel)
@@ -1035,6 +1057,8 @@ static void draw_toolbar_content(Pane *p, bool active, bool split) {
         draw_line(cx + S(7), cy - S(5), cx + S(1.5f), cy + S(1), t, fc);
         draw_line(cx - S(1.5f), cy + S(1), cx - S(1.5f), cy + S(6), t, fc);
         draw_line(cx + S(1.5f), cy + S(1), cx + S(1.5f), cy + S(4.5f), t, fc);
+        const char *ft = on ? "Type filter active (click to change)" : "Filter by type";
+        fit_tip_offer_box(fb.x, fb.y, fb.w, fb.h, ft, (int)strlen(ft));
     }
     if (ly->sortbtn.w > 0) { // sort key + direction (tinted like the funnel)
         Rect sb = ly->sortbtn;
@@ -1042,6 +1066,7 @@ static void draw_toolbar_content(Pane *p, bool active, bool split) {
         if (on || hv) draw_rrect(sb.x, sb.y, sb.w, sb.h, S(6), C(COL_FIELD_HOVER));
         f32 is = roundf(S(18));
         draw_ui_icon(UI_ARROW_DOWN_WIDE_NARROW, sb.x + (sb.w - is) * 0.5f, sb.y + (sb.h - is) * 0.5f, is, C(COL_TEXT_DIM));
+        fit_tip_offer_box(sb.x, sb.y, sb.w, sb.h, "Sort by", 7);
     }
     if (ly->morebtn.w > 0) { // the folder's menu (three dots)
         Rect mb = ly->morebtn;
@@ -1050,6 +1075,7 @@ static void draw_toolbar_content(Pane *p, bool active, bool split) {
         f32 d = roundf(MAX(S(3.2f), 2.f)), cy = roundf(mb.y + (mb.h - d) * 0.5f);
         for (int k = -1; k <= 1; k++)
             draw_rrect(roundf(mb.x + (mb.w - d) * 0.5f + (f32)k * S(6)), cy, d, d, d * 0.5f, C(COL_TEXT_DIM));
+        fit_tip_offer_box(mb.x, mb.y, mb.w, mb.h, "Folder menu", 11);
     }
     Rect pb = ly->pathbar;
     if (pb.w <= 0) { ly->has_gitchip = false; return; }
@@ -1125,6 +1151,7 @@ static void draw_toolbar_content(Pane *p, bool active, bool split) {
         git_sync_draw(fs, tx + MIN(text_width(fs, gt, (int)strlen(gt)), bw), ty, ah, bh, C(COL_TEXT2), true);
         f32 dr = roundf(S(2.5f)); // dot: changes in the repository (orange) or clean (green)
         draw_rrect(c.x + c.w - S(8) - dr, c.y + c.h * 0.5f - dr, dr * 2, dr * 2, dr, C(dirty ? COL_WARN : COL_OK));
+        fit_tip_offer_box(c.x, c.y, c.w, c.h, "Git repository details", 22);
     }
     if (ly->copypath.w > 0) { // copy the folder's path (its name in a tooltip)
         Rect cb = ly->copypath;
@@ -1533,6 +1560,8 @@ static void draw_sidebar(void) {
                 bool ph = A.mouse_in && in_rect(pr, A.mx, A.my);
                 if (ph) draw_rrect(pr.x, pr.y, pr.w, pr.h, S(5), C(COL_CHIP));
                 draw_plus(pr.x + bs * 0.5f, pr.y + bs * 0.5f, S(10), MAX(2.f, S(1.6f)), C(ph ? COL_TEXT : hc));
+                const char *pt = pl->kind == PK_NETHDR ? "Connect to server" : pl->kind == PK_CLOUDHDR ? "Add cloud remote" : "Add-on";
+                fit_tip_offer_box(pr.x, pr.y, pr.w, pr.h, pt, (int)strlen(pt));
                 tmax = pr.x - S(4);
             }
             { // collapse chevron
@@ -1601,6 +1630,8 @@ static void draw_sidebar(void) {
             for (f32 k = 0; k < S(5); k += 1.f) // triangle
                 draw_rect(roundf(cx - w2 * (k / S(5))), roundf(cy - S(4) + k), roundf(w2 * 2 * (k / S(5))), 1, ec);
             draw_rect(roundf(cx - w2), roundf(cy + S(3)), roundf(w2 * 2), MAX(1.f, roundf(S(1.6f))), ec);
+            const char *et = (pl->kind == PK_NETWORK || pl->kind == PK_PHONE) ? "Disconnect" : "Eject / unmount";
+            fit_tip_offer_box(er.x, er.y, er.w, er.h, et, (int)strlen(et));
         }
         if (pl->kind == PK_TRASH && A.trash_known && A.trash_size > 0) { // how much is in it
             char sz[32];
@@ -3455,9 +3486,12 @@ static void draw_searchbar(Pane *p) {
         draw_text_fit(f, tf.x + S(6), text_y(f, tf.y, tf.h), tf.w - S(10), ph, (int)strlen(ph), C(COL_TEXT_FAINT), 0);
     }
     draw_bar_switch(toggle, "Subfolders", A.search_recursive, 0);
+    tip_cmd(toggle, "Search in subfolders", CMD_SEARCH_SUBFOLDERS);
     draw_bar_switch(cont, "Contents", A.search_contents, 1);
+    fit_tip_offer_box(cont.x, cont.y, cont.w, cont.h, "Search inside files (Alt+T)", 27);
     if (A.search_contents) { // match case, whole word, regular expression
         static const char *const lab[3] = {"Aa", "ab", ".*"}; // Alt+C, Alt+W, Alt+X
+        static const char *const tip3[3] = {"Match case (Alt+C)", "Whole word (Alt+W)", "Regular expression (Alt+X)"};
         bool on3[3] = {A.cs_case, A.cs_word, A.cs_regex};
         for (int i = 0; i < 3; i++) {
             Rect o = opt[i];
@@ -3471,12 +3505,14 @@ static void draw_searchbar(Pane *p) {
                 draw_rect(lx2 - S(3), by, MAX(1.f, S(1)), S(10), tc);
                 draw_rect(lx2 + lw + S(2), by, MAX(1.f, S(1)), S(10), tc);
             }
+            fit_tip_offer_box(o.x, o.y, o.w, o.h, tip3[i], (int)strlen(tip3[i]));
         }
     }
     // close
     bool ch = hot(close);
     if (ch) draw_rrect(close.x, close.y, close.w, close.h, S(6), C(COL_CHIP));
     draw_cross(close.x + close.w * 0.5f, close.y + close.h * 0.5f, S(7), MAX(1.f, S(1.3f)), C(ch ? COL_TEXT : COL_TEXT_DIM));
+    fit_tip_offer_box(close.x, close.y, close.w, close.h, "Close search (Esc)", 18);
 }
 
 static void draw_trashbar(Pane *p) {
@@ -3657,6 +3693,7 @@ static void draw_status(void) {
         if (hv || on) draw_rrect(r.x, r.y, r.w, r.h, S(5), on ? CA(COL_ACCENT, 0.25f) : C(COL_FIELD));
         draw_gear_icon(r.x + r.w * 0.5f, r.y + r.h * 0.5f, S(7), on ? C(COL_ACCENT) : hv ? C(COL_TEXT) : C(COL_TEXT_DIM),
                        C(hv || on ? (on ? rgb_mix(COL_STATUS, COL_ACCENT, 0.25f) : COL_FIELD) : COL_STATUS));
+        tip_cmd(r, "Options", CMD_OPTIONS);
     }
     { // features (eye): view toggles that otherwise only have a key
         Rect r = {A.r_gear.x - bw, s.y + roundf(S(3)), bw - S(2), bh};
@@ -3666,10 +3703,12 @@ static void draw_status(void) {
         Color ic = on ? C(COL_ACCENT) : hv ? C(COL_TEXT) : C(COL_TEXT_DIM);
         draw_eye_icon(r.x + r.w * 0.5f, r.y + r.h * 0.5f, S(7.5f), ic);
         draw_rect(roundf(r.x - S(6)), r.y + S(4), 1, r.h - S(8), C(COL_BORDER));
+        fit_tip_offer_box(r.x, r.y, r.w, r.h, "View toggles", 12);
     }
     // view switcher: details / list / grid
     f32 bx = s.x + s.w - S(4) - bw * 5 - S(10);
     int curv = p->view;
+    static const char *const vlbl[3] = {"Details view", "List view", "Grid view"};
     for (int i = 0; i < 3; i++) {
         Rect r = {bx + i * bw, s.y + roundf(S(3)), bw - S(2), bh};
         A.r_viewbtn[i] = r;
@@ -3691,6 +3730,7 @@ static void draw_status(void) {
             draw_rrect(cx - q - S(1), cy + S(1), q, q, S(1.5f), ic);
             draw_rrect(cx + S(1), cy + S(1), q, q, S(1.5f), ic);
         }
+        tip_cmd(r, vlbl[i], CMD_VIEW_DETAILS + i); // (Alt+1 / 2 / 3, or what they were rebound to)
     }
     // size slider: how big the content is in this view (Ctrl+wheel)
     if (!pane_du_on(p) && !pane_snap_on(p) && s.w > S(640)) {
@@ -3711,6 +3751,7 @@ static void draw_status(void) {
         draw_rrect(x0, roundf(cy - th * 0.5f), x1 - x0, th, th * 0.5f, C(COL_CONTROL));
         draw_rrect(x0, roundf(cy - th * 0.5f), kx - x0, th, th * 0.5f, C(COL_ACCENT));
         draw_rrect(kx - kr, cy - kr, kr * 2, kr * 2, kr, hv ? C(COL_ACCENT) : C(COL_TEXT2));
+        fit_tip_offer_box(tr.x, tr.y, tr.w, tr.h, "Icon size (Ctrl+Wheel)", 22);
         bx = rdec.x - S(4);
     }
     // transfers (the queue, Ctrl+J): only while there are some, or the queue is open; the bar under the arrows is
@@ -3735,6 +3776,7 @@ static void draw_status(void) {
             draw_rect(lx, ly, lw, MAX(1.f, S(1.5f)), C(COL_CONTROL));
             draw_rect(lx, ly, roundf(lw * (f32)CLAMP((f64)wd / (f64)wt, 0.0, 1.0)), MAX(1.f, S(1.5f)), C(COL_ACCENT));
         }
+        tip_cmd(r, "Transfer queue", CMD_TRANSFERS);
         bx = r.x - S(4);
     }
     int rl = (int)strlen(right), ll = (int)strlen(left);
