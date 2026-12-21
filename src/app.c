@@ -481,7 +481,7 @@ static int g_dlg_opt; // the choice picked in the dialog that just closed
 
 #define OW_MENU_APPS 15 // apps in the Open with submenu (ACT_OW_APP_BASE + index)
 enum {
-    ACT_OPEN, ACT_OPEN_TAB, ACT_CUT, ACT_COPY, ACT_PASTE, ACT_RENAME, ACT_TRASH, ACT_DELETE, ACT_COPY_PATH,
+    ACT_OPEN, ACT_OPEN_TAB, ACT_CUT, ACT_COPY, ACT_PASTE, ACT_PASTE_LINK, ACT_RENAME, ACT_TRASH, ACT_DELETE, ACT_COPY_PATH,
     ACT_TERMINAL, ACT_TERMINAL_LOCAL, ACT_SSH_TERMINAL, ACT_TERMINAL_EXTERNAL, ACT_TERM_COPY, ACT_TERM_PASTE, ACT_TERM_CLEAR,
     ACT_NEW_FOLDER, ACT_NEW_FILE, ACT_REFRESH, ACT_HIDDEN, ACT_SELECT_ALL, ACT_UNDO,
     ACT_PIN, ACT_UNPIN_PLACE, ACT_PLACE_NEW_TAB, ACT_PREVIEW,
@@ -529,11 +529,11 @@ enum {
     ACT_EXTRACT_HERE = ACT_ARC_BASE, ACT_EXTRACT_SEL, ACT_EXTRACT_ALL, ACT_COMPRESS_MENU, ACT_COMPRESS_CUSTOM,
     ACT_COMPRESS_BASE, // + ARC_FMT_*: Compress to that format at its usual level (below 460)
 };
-_Static_assert(ACT_FIRST_FREE_ <= 100, "ACT_* ids must stay below the CMD_* ids");
+_Static_assert(ACT_FIRST_FREE_ <= 120, "ACT_* ids must stay below the CMD_* ids");
 _Static_assert(ACT_SORT_BASE + SORT_COUNT <= ACT_SORT_ASC && ACT_FOLDERS_FIRST < ACT_GROUP_BASE, "sort ids overlap");
 _Static_assert(ACT_COMPRESS_BASE + ARC_NFMT <= ACT_QA_RENAME, "archive actions must stay below the Quick access ones");
 enum {
-    CMD_NEW_TAB = 100, CMD_CLOSE_TAB, CMD_SPLIT, CMD_SWITCH_PANE, CMD_BACK, CMD_FORWARD, CMD_UP, CMD_SEARCH,
+    CMD_NEW_TAB = 120, CMD_CLOSE_TAB, CMD_SPLIT, CMD_SWITCH_PANE, CMD_BACK, CMD_FORWARD, CMD_UP, CMD_SEARCH,
     CMD_SORT_NAME, CMD_SORT_DATE, CMD_SORT_TYPE, CMD_SORT_SIZE, CMD_FOLDER_SIZES, CMD_EDIT_PATH, CMD_OVERLAY,
     CMD_REINDEX, CMD_QUICK_LOOK, CMD_QUIT, CMD_HOME, CMD_SEARCH_SUBFOLDERS, CMD_ZOOM_IN, CMD_ZOOM_OUT, CMD_ZOOM_RESET,
     CMD_RESTORE_SESSION, CMD_OPEN_SETTINGS, CMD_SPLIT_DOWN, CMD_COPY_OTHER, CMD_MOVE_OTHER, CMD_NEW_WINDOW,
@@ -6707,13 +6707,15 @@ static bool link_target(const Pane *p, u32 ei, const char *full, char *out, size
     return true;
 }
 
+static void drop_link_items(char **paths, int n, const char *dst);
+
 static void do_action(Pane *p, int act) {
     int n = 0;
     char **paths = NULL;
     char bmp[PATH_MAX];
     if (borg_mount_of(p->path, bmp, sizeof bmp)) {
         switch (act) {
-        case ACT_CUT: case ACT_PASTE: case ACT_RENAME: case ACT_TRASH: case ACT_DELETE: case ACT_NEW_FOLDER: case ACT_NEW_FILE:
+        case ACT_CUT: case ACT_PASTE: case ACT_PASTE_LINK: case ACT_RENAME: case ACT_TRASH: case ACT_DELETE: case ACT_NEW_FOLDER: case ACT_NEW_FILE:
         case ACT_BATCH_RENAME:
             toast("Backups are read-only \xE2\x80\x94 copy items out or use Restore");
             return;
@@ -6722,7 +6724,7 @@ static void do_action(Pane *p, int act) {
     }
     if (pane_is_archive(p)) {
         switch (act) {
-        case ACT_CUT: case ACT_COPY: case ACT_PASTE: case ACT_RENAME: case ACT_TRASH: case ACT_DELETE:
+        case ACT_CUT: case ACT_COPY: case ACT_PASTE: case ACT_PASTE_LINK: case ACT_RENAME: case ACT_TRASH: case ACT_DELETE:
         case ACT_NEW_FOLDER: case ACT_NEW_FILE: case ACT_BATCH_RENAME: case ACT_OPEN_WITH: case ACT_PROPERTIES:
         case ACT_OW_APP_BASE ... ACT_OW_APP_BASE + OW_MENU_APPS - 1:
         case ACT_COMPRESS_CUSTOM: case ACT_COMPRESS_BASE + ARC_ZIP ... ACT_COMPRESS_BASE + ARC_NFMT - 1:
@@ -6776,6 +6778,16 @@ static void do_action(Pane *p, int act) {
             if (!strcmp(paths[i], dst) && strcmp(dst, p->path)) { *strrchr(dst, '/') = 0; break; }
         if (n) start_transfer(paths, n, dst, cut, cut);
         else if (!clip_paste_image(dst)) toast("Nothing to paste");
+        break;
+    }
+    case ACT_PASTE_LINK: {
+        if (pane_is_trash(p) || snap_in(p->path)) { toast("Can't create links here"); break; }
+        bool cut;
+        char dst[PATH_MAX];
+        paste_dir(p, dst, sizeof dst);
+        paths = clip_get(&n, &cut);
+        if (n) drop_link_items(paths, n, dst);
+        else toast("Nothing to link");
         break;
     }
     case ACT_RENAME:
@@ -8245,7 +8257,8 @@ static void menu_open(Pane *p, f32 x, f32 y, bool on_item) {
     m->n = 0;
     m->hover = -1;
     m->pane = p;
-    bool has_clip = clip_has_files() || clip_image_type() >= 0;
+    bool has_clip_files = clip_has_files();
+    bool has_clip = has_clip_files || clip_image_type() >= 0;
     if (on_item && p->cursor >= 0) {
         Entry *e = &p->L->entries[p->order[p->cursor]];
         bool dir = e->flags & ENT_DIR;
@@ -8310,6 +8323,7 @@ static void menu_open(Pane *p, f32 x, f32 y, bool on_item) {
         menu_add("Cut", "Ctrl+X", ACT_CUT, !ro && !trash);
         menu_add("Copy", "Ctrl+C", ACT_COPY, true);
         menu_add("Paste", "Ctrl+V", ACT_PASTE, has_clip && !ro && !trash);
+        menu_add("Paste as symlink", "Ctrl+M", ACT_PASTE_LINK, has_clip_files && !ro && !trash);
         menu_sep();
         menu_add(p->sel_count > 1 ? "Batch rename\xE2\x80\xA6" : "Rename", "F2", ACT_RENAME, !ro && !trash);
         if (!trash) {
@@ -8357,6 +8371,7 @@ static void menu_open(Pane *p, f32 x, f32 y, bool on_item) {
         menu_add("New file", "Ctrl+Alt+N", ACT_NEW_FILE, !ro && !trash);
         menu_sep();
         menu_add("Paste", "Ctrl+V", ACT_PASTE, has_clip && !ro && !trash);
+        menu_add("Paste as symlink", "Ctrl+M", ACT_PASTE_LINK, has_clip_files && !ro && !trash);
         menu_add("Select all", "Ctrl+A", ACT_SELECT_ALL, p->count > 0);
         menu_add("Undo", "Ctrl+Z", ACT_UNDO, A.nundo > 0);
         menu_sep();
@@ -9343,7 +9358,7 @@ static int menu_action_icon(const MenuItem *it) {
     case ACT_CUT: return UI_SCISSORS;
     case ACT_COPY: case ACT_TERM_COPY: case ACT_COPY_PATH: case ACT_CLOUD_COPY_PATH: case ACT_GIT_COPY_BRANCH:
     case ACT_DROP_COPY: return UI_COPY;
-    case ACT_GIT_COPY_REMOTE: case ACT_DROP_LINK: return UI_LINK;
+    case ACT_GIT_COPY_REMOTE: case ACT_DROP_LINK: case ACT_PASTE_LINK: return UI_LINK;
     case ACT_PASTE: case ACT_TERM_PASTE: return UI_CLIPBOARD_PASTE;
     case ACT_DROP_MOVE: return UI_ARROW_RIGHT;
     case ACT_TRASH: case ACT_TRASH_EMPTY: case ACT_NET_FORGET: case ACT_QA_GROUP_DELETE: case ACT_SNAP_DELETE: return UI_TRASH;
@@ -9955,7 +9970,9 @@ static void drop_target(Pane *src, f32 x, f32 y) {
         A.drop_pane = NULL;
         A.drop_row = -1;
     }
-    if (src && A.drop_dir[0] && drag_all_in(src, A.drop_dir)) {
+    SDL_Keymod mod = SDL_GetModState();
+    bool link = (mod & SDL_KMOD_CTRL) && (mod & SDL_KMOD_SHIFT);
+    if (src && A.drop_dir[0] && !link && drag_all_in(src, A.drop_dir)) {
         A.drop_dir[0] = 0;
         A.drop_tab = NULL;
         A.drop_pane = NULL;
@@ -9963,8 +9980,7 @@ static void drop_target(Pane *src, f32 x, f32 y) {
         A.drop_place = -1;
     }
     if (!A.drop_dir[0]) return;
-    SDL_Keymod mod = SDL_GetModState();
-    A.drop_link = (mod & SDL_KMOD_CTRL) && (mod & SDL_KMOD_SHIFT);
+    A.drop_link = link;
     if (mod & SDL_KMOD_CTRL) A.drop_copy = true;
     else if (mod & SDL_KMOD_SHIFT) A.drop_copy = false;
     else if (!src) A.drop_copy = true;
@@ -10005,6 +10021,7 @@ static void drop_link_items(char **paths, int n, const char *dst) {
         char *dirs[1] = {(char *)dst};
         undo_push(U_COPY, in, out, NULL, nout); // undo = the links go to the Trash
         refresh_after(out, nout, dirs, 1);
+        if (!err) toast("Linked %d item%s", nout, nout == 1 ? "" : "s");
     }
     strv_free(in, nout);
     strv_free(out, nout);
@@ -13109,6 +13126,7 @@ static const CmdDef g_cmds[] = {
     {"Copy", "Ctrl+C", ACT_COPY},
     {"Cut", "Ctrl+X", ACT_CUT},
     {"Paste", "Ctrl+V", ACT_PASTE},
+    {"Paste as symlink", "Ctrl+M", ACT_PASTE_LINK},
     {"Move to Trash", "Del", ACT_TRASH},
     {"Delete permanently", "Shift+Del", ACT_DELETE},
     {"Undo", "Ctrl+Z", ACT_UNDO},
@@ -13175,7 +13193,7 @@ static void ql_toggle(void); // (preview panel section)
 
 static void run_command(int id) {
     Pane *p = active_pane();
-    if (id < 100 || (id >= ACT_ARC_BASE && id < ACT_COMPRESS_BASE + ARC_NFMT) || id == ACT_VISIT_LOCATION) { A.menu_tab = cur_tab(); do_action(p, id); return; }
+    if (id < CMD_NEW_TAB || (id >= ACT_ARC_BASE && id < ACT_COMPRESS_BASE + ARC_NFMT) || id == ACT_VISIT_LOCATION) { A.menu_tab = cur_tab(); do_action(p, id); return; }
     switch (id) {
     case CMD_NEW_TAB: tab_new(p->path, A.cur + 1, true); break;
     case CMD_CLOSE_TAB: tab_close(A.cur); break;

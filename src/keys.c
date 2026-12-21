@@ -74,6 +74,7 @@ static KeyDef g_keys[] = {
     K(ACT_COPY, "file.copy", false, "Ctrl+C"),
     K(ACT_CUT, "file.cut", false, "Ctrl+X"),
     K(ACT_PASTE, "file.paste", false, "Ctrl+V"),
+    K(ACT_PASTE_LINK, "file.paste_link", false, "Ctrl+M"),
     K(ACT_TRASH, "file.trash", false, "Delete"),
     K(ACT_DELETE, "file.delete", false, "Shift+Delete"),
     K(ACT_UNDO, "file.undo", false, "Ctrl+Z"),

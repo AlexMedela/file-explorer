@@ -703,6 +703,23 @@ static int run_selftest_ops(void) {
     st_wait();
     ST_CHECK(st_exists(ST_BASE "/a.txt") && !st_exists(ST_BASE "/renamed.txt"));
 
+    // Ctrl+M: paste copied file as symlink
+    st_select(p, "a.txt");
+    st_key(SDLK_C, SDL_KMOD_CTRL);
+    pane_navigate(p, ST_BASE "/dst", true);
+    st_wait();
+    st_key(SDLK_M, SDL_KMOD_CTRL);
+    st_wait();
+    {
+        struct stat lst;
+        ST_CHECK(lstat(ST_BASE "/dst/a.txt", &lst) == 0 && S_ISLNK(lst.st_mode));
+    }
+    st_key(SDLK_Z, SDL_KMOD_CTRL); // undo removes the symlink
+    st_wait_ops();
+    ST_CHECK(!st_exists(ST_BASE "/dst/a.txt"));
+    pane_navigate(p, ST_BASE, true);
+    st_wait();
+
     // cut folder, paste into dst
     st_select(p, "sub");
     st_key(SDLK_X, SDL_KMOD_CTRL);
