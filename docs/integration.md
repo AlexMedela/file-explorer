@@ -47,7 +47,7 @@ If the phone hasn't allowed this computer yet, tap Allow on it and click again. 
 
 ## Local network shares
 
-If this machine exports folders over SMB (Samba), NFS, or Apache WebDAV (`Dav On`), Files shows those configured export roots in the **Network** section of the sidebar. The rows use the same protocol folder icon as the file pane and open the local folder.
+If this machine exports folders over SMB (Samba), NFS, or Apache WebDAV (`Dav On`), File Explorer shows those configured export roots in the **Network** section of the sidebar. The rows use the same protocol folder icon as the file pane and open the local folder.
 
 This is based on the system's local share configuration (the same scan used for shared-folder badges). It does not list rclone remotes; cloud/WebDAV remotes configured in rclone stay in **Cloud**.
 
