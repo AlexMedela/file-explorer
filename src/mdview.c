@@ -33,6 +33,11 @@ static struct {
     int built_px;
     f32 ox, oy;             // where it was last drawn (for clicks)
     Rect body;              // and the area it shows in (a link scrolled under the header isn't clicked)
+    // text selection across laid-out runs
+    int sel_a_r, sel_a_o, sel_b_r, sel_b_o;
+    bool sel_drag;
+    f32 down_x, down_y;
+    int down_url;
     // the fonts it adds (made on first use, made again when the UI font changes)
     Font fonts[MDF_N];
     bool font_ok[MDF_N], fonts_made;
@@ -122,6 +127,10 @@ static void md_free_layout(void) {
     g_md.urls = NULL, g_md.runs = NULL, g_md.boxes = NULL, g_md.txt = NULL;
     g_md.nurls = g_md.nruns = g_md.cap_runs = g_md.nboxes = g_md.cap_boxes = g_md.ntxt = g_md.cap_txt = 0;
     g_md.built_w = 0;
+    g_md.sel_a_r = g_md.sel_b_r = -1;
+    g_md.sel_a_o = g_md.sel_b_o = 0;
+    g_md.sel_drag = false;
+    g_md.down_url = -1;
 }
 
 static void md_loaded(void *arg) {
@@ -786,19 +795,120 @@ static void md_layout(f32 W) {
 
 // --- drawing and input ------------------------------------------------------------------------------------------
 
+static bool mdv_has_sel(void) {
+    return g_md.state == MD_READY && g_md.sel_a_r >= 0 && g_md.sel_b_r >= 0 &&
+           (g_md.sel_a_r != g_md.sel_b_r || g_md.sel_a_o != g_md.sel_b_o);
+}
+
+static void mdv_sel_bounds(int *lr, int *lo, int *hr, int *ho) {
+    if (g_md.sel_a_r < g_md.sel_b_r || (g_md.sel_a_r == g_md.sel_b_r && g_md.sel_a_o <= g_md.sel_b_o)) {
+        *lr = g_md.sel_a_r; *lo = g_md.sel_a_o; *hr = g_md.sel_b_r; *ho = g_md.sel_b_o;
+    } else {
+        *lr = g_md.sel_b_r; *lo = g_md.sel_b_o; *hr = g_md.sel_a_r; *ho = g_md.sel_a_o;
+    }
+}
+
+static int mdv_char_at(Font *f, const char *s, int len, f32 rx, f32 x) {
+    f32 dx = x - rx;
+    if (dx <= 0) return 0;
+    int off = 0;
+    f32 prev = 0;
+    while (off < len) {
+        int next = off + 1;
+        while (next < len && ((u8)s[next] & 0xC0) == 0x80) next++;
+        f32 w = text_width(f, s, next);
+        if (dx < (prev + w) * 0.5f) return off;
+        prev = w;
+        off = next;
+    }
+    return len;
+}
+
+static bool mdv_hit(f32 x, f32 y, int *out_r, int *out_o) {
+    if (g_md.state != MD_READY || !g_md.nruns) return false;
+    f32 dx = x - g_md.ox, dy = y - g_md.oy;
+    int best_r = -1;
+    f32 best_d = 1e30f;
+    for (int i = 0; i < g_md.nruns; i++) {
+        MdRun *r = &g_md.runs[i];
+        Font *f = md_font(r->font);
+        if (dy >= r->y - S(3) && dy <= r->y + f->line_h + S(3)) {
+            f32 hd = dx < r->x ? r->x - dx : dx > r->x + r->w ? dx - (r->x + r->w) : 0.f;
+            if (hd < best_d) { best_d = hd; best_r = i; }
+        }
+    }
+    if (best_r < 0) { // between lines or above/below all runs
+        for (int i = 0; i < g_md.nruns; i++) {
+            MdRun *r = &g_md.runs[i];
+            Font *f = md_font(r->font);
+            f32 cy = r->y + f->line_h * 0.5f, vd = fabsf(dy - cy);
+            f32 hd = dx < r->x ? r->x - dx : dx > r->x + r->w ? dx - (r->x + r->w) : 0.f;
+            f32 d = vd * 4.f + hd;
+            if (d < best_d) { best_d = d; best_r = i; }
+        }
+    }
+    if (best_r < 0) return false;
+    MdRun *r = &g_md.runs[best_r];
+    *out_r = best_r;
+    *out_o = mdv_char_at(md_font(r->font), g_md.txt + r->off, r->len, g_md.ox + r->x, x);
+    return true;
+}
+
+static bool mdv_copy_sel(void) {
+    if (!mdv_has_sel()) return false;
+    int lr, lo, hr, ho;
+    mdv_sel_bounds(&lr, &lo, &hr, &ho);
+    size_t cap = 256, n = 0;
+    char *buf = xmalloc(cap);
+    for (int i = lr; i <= hr; i++) {
+        MdRun *r = &g_md.runs[i];
+        int a = i == lr ? lo : 0, b = i == hr ? ho : r->len;
+        if (b < a) b = a;
+        if (i > lr) {
+            MdRun *pr = &g_md.runs[i - 1];
+            char sep = fabsf(r->y - pr->y) > S(2) ? '\n' : (r->x > pr->x + pr->w + S(1) ? ' ' : 0);
+            if (sep) {
+                if (n + 2 > cap) { cap *= 2; buf = xrealloc(buf, cap); }
+                buf[n++] = sep;
+            }
+        }
+        int take = b - a;
+        if (take > 0) {
+            if (n + (size_t)take + 2 > cap) { cap = (n + (size_t)take + 2) * 2; buf = xrealloc(buf, cap); }
+            memcpy(buf + n, g_md.txt + r->off + a, (size_t)take);
+            n += (size_t)take;
+        }
+    }
+    buf[n] = 0;
+    SDL_SetClipboardText(buf);
+    free(buf);
+    toast("Copied");
+    return true;
+}
+
 static void mdv_draw(Rect b, f32 icon_x, f32 icon_y, f32 icon_s, const char *name) {
     if (g_md.state != MD_READY) {
         if (!draw_icon_for_name(icon_x, icon_y, icon_s, name, false)) draw_file_icon(icon_x, icon_y, icon_s, 0x8C8F99);
         return;
     }
-    f32 sbw = roundf(S(10)), W = roundf(MIN(b.w - sbw - S(8), S(900))); // (a readable width, centred)
+    f32 sbw = roundf(S(10)), W = roundf(MIN(b.w - sbw - S(12), S(900))); // (a readable width, centred)
     md_font(MDF_BODY); // (the UI font changed: its fonts made again, first)
     if (W != g_md.built_w || md_px(MDF_BODY) != g_md.built_px) md_layout(W);
     int total = (int)ceilf(g_md.total_h);
     A.ql_total = total, A.ql_vis = (int)b.h;
     A.ql_scroll = CLAMP(A.ql_scroll, 0.f, (f32)MAX(0, total - (int)b.h));
+    if (total > (int)b.h) {
+        Rect tr = {A.r_ql.x + A.r_ql.w - roundf(S(9)) - sbw, b.y, sbw, b.h};
+        f32 th = MAX(roundf(S(32)), tr.h * b.h / (f32)total), ty0 = tr.y + (tr.h - th) * (A.ql_scroll / (f32)(total - (int)b.h));
+        A.r_ql_track = tr;
+        A.r_ql_thumb = (Rect){tr.x, roundf(ty0), sbw, th};
+        bool sh = A.ql_drag || (A.mouse_in && in_rect(tr, A.mx, A.my));
+        draw_rrect(tr.x + sbw * 0.25f, tr.y, sbw * 0.5f, tr.h, sbw * 0.25f, CA(COL_TEXT, 0.05f));
+        draw_rrect(tr.x + (sh ? 0 : sbw * 0.2f), A.r_ql_thumb.y, sh ? sbw : sbw * 0.6f, th, S(4), C(sh ? COL_SCROLL_HOVER : COL_SCROLL));
+    }
     f32 ox = roundf(b.x + (b.w - sbw - W) * 0.5f), oy = roundf(b.y - A.ql_scroll), top = b.y - S(40), bot = b.y + b.h;
-    g_md.ox = ox, g_md.oy = oy, g_md.body = b;
+    g_md.ox = ox, g_md.oy = oy, g_md.body = (Rect){b.x, b.y, b.w - sbw - S(6), b.h};
+    if (A.mouse_in && in_rect(g_md.body, A.mx, A.my)) A.ptr_text = true;
     for (int i = 0; i < g_md.nboxes; i++) {
         MdBox *x = &g_md.boxes[i];
         f32 bx = ox + x->x, by = oy + x->y;
@@ -821,14 +931,25 @@ static void mdv_draw(Rect b, f32 icon_x, f32 icon_y, f32 icon_s, const char *nam
             break;
         }
     }
+    bool has_sel = mdv_has_sel();
+    int slr = 0, slo = 0, shr = 0, sho = 0;
+    if (has_sel) mdv_sel_bounds(&slr, &slo, &shr, &sho);
     for (int i = 0; i < g_md.nruns; i++) {
         MdRun *r = &g_md.runs[i];
         Font *f = md_font(r->font);
         f32 rx = ox + r->x, ry = oy + r->y;
         if (ry > bot || ry + f->line_h < top) continue;
         if ((r->style & MDS_CODE) && !(r->style & 0x80)) draw_rrect(rx - S(2), ry, r->w + S(4), f->line_h, S(3), CA(COL_TEXT, 0.08f));
-        bool hot = r->url >= 0 && A.mouse_in && in_rect(b, A.mx, A.my) && in_rect((Rect){rx, ry, r->w, f->line_h}, A.mx, A.my);
-        if (r->url >= 0) hand_if(hot);
+        if (has_sel && i >= slr && i <= shr) {
+            int a = i == slr ? slo : 0, b2 = i == shr ? sho : r->len;
+            if (b2 > a) {
+                f32 sx = rx + text_width(f, g_md.txt + r->off, a);
+                f32 sw = text_width(f, g_md.txt + r->off + a, b2 - a);
+                draw_rrect(sx, ry, sw, f->line_h, S(2), CA(COL_ACCENT, 0.32f));
+            }
+        }
+        bool hot = r->url >= 0 && A.mouse_in && in_rect(g_md.body, A.mx, A.my) && in_rect((Rect){rx, ry, r->w, f->line_h}, A.mx, A.my);
+        if (r->url >= 0 && hot) { A.ptr_text = false; hand_if(true); }
         Color c = C(r->col);
         draw_text(f, rx, ry, g_md.txt + r->off, r->len, c);
         if (r->style & MDS_STRIKE) draw_rect(rx, roundf(ry + f->line_h * 0.55f), r->w, MAX(1.f, roundf(S(1))), c);
@@ -844,6 +965,14 @@ static bool mdv_wheel(f32 wy) {
 
 static bool mdv_key(SDL_KeyboardEvent *k) {
     if (!mdv_active()) return false;
+    bool ctrl = k->mod & SDL_KMOD_CTRL, shift = k->mod & SDL_KMOD_SHIFT;
+    if (ctrl && !shift && k->key == SDLK_A && g_md.nruns > 0) {
+        g_md.sel_a_r = 0; g_md.sel_a_o = 0;
+        g_md.sel_b_r = g_md.nruns - 1; g_md.sel_b_o = g_md.runs[g_md.nruns - 1].len;
+        A.redraw = true;
+        return true;
+    }
+    if (ctrl && !shift && k->key == SDLK_C && mdv_has_sel()) return mdv_copy_sel();
     f32 page = (f32)MAX(1, A.ql_vis) * 0.9f, lim = (f32)MAX(0, A.ql_total - A.ql_vis);
     switch (k->key) {
     case SDLK_PAGEUP: glide_by(&A.ql_scroll, -page, lim); return true;
@@ -852,13 +981,68 @@ static bool mdv_key(SDL_KeyboardEvent *k) {
     }
 }
 
-static bool mdv_click(f32 x, f32 y, int button) { // a web link: opens it in the browser
+static bool mdv_click(f32 x, f32 y, int button, int clicks) { // text selection; plain click on a web link opens it on release
     if (!mdv_active() || button != SDL_BUTTON_LEFT || !in_rect(g_md.body, x, y)) return false;
+    g_md.down_url = -1;
+    g_md.down_x = x;
+    g_md.down_y = y;
     for (int i = 0; i < g_md.nruns; i++) {
         MdRun *r = &g_md.runs[i];
         if (r->url < 0) continue;
         Font *f = md_font(r->font);
-        if (in_rect((Rect){g_md.ox + r->x, g_md.oy + r->y, r->w, f->line_h}, x, y)) { SDL_OpenURL(g_md.urls[r->url]); return true; }
+        if (in_rect((Rect){g_md.ox + r->x, g_md.oy + r->y, r->w, f->line_h}, x, y)) { g_md.down_url = r->url; break; }
     }
-    return false;
+    int ri, oi;
+    if (!mdv_hit(x, y, &ri, &oi)) return g_md.down_url >= 0;
+    if (clicks >= 3) {
+        f32 ly = g_md.runs[ri].y;
+        int a = ri, b2 = ri;
+        while (a > 0 && fabsf(g_md.runs[a - 1].y - ly) <= S(2)) a--;
+        while (b2 + 1 < g_md.nruns && fabsf(g_md.runs[b2 + 1].y - ly) <= S(2)) b2++;
+        g_md.sel_a_r = a; g_md.sel_a_o = 0;
+        g_md.sel_b_r = b2; g_md.sel_b_o = g_md.runs[b2].len;
+        g_md.sel_drag = false;
+        g_md.down_url = -1;
+    } else if (clicks == 2) {
+        MdRun *r = &g_md.runs[ri];
+        const char *s = g_md.txt + r->off;
+        int a = oi, b2 = oi;
+        while (a > 0 && (isalnum((u8)s[a - 1]) || s[a - 1] == '_' || (u8)s[a - 1] >= 128)) a--;
+        while (b2 < r->len && (isalnum((u8)s[b2]) || s[b2] == '_' || (u8)s[b2] >= 128)) b2++;
+        if (a == b2) { a = 0; b2 = r->len; }
+        g_md.sel_a_r = g_md.sel_b_r = ri;
+        g_md.sel_a_o = a; g_md.sel_b_o = b2;
+        g_md.sel_drag = false;
+        g_md.down_url = -1;
+    } else {
+        if ((SDL_GetModState() & SDL_KMOD_SHIFT) && g_md.sel_a_r >= 0) {
+            g_md.sel_b_r = ri; g_md.sel_b_o = oi;
+        } else {
+            g_md.sel_a_r = g_md.sel_b_r = ri;
+            g_md.sel_a_o = g_md.sel_b_o = oi;
+        }
+        g_md.sel_drag = true;
+    }
+    A.redraw = true;
+    return true;
+}
+
+static bool mdv_motion(f32 x, f32 y) {
+    if (!g_md.sel_drag) return false;
+    if (fabsf(x - g_md.down_x) + fabsf(y - g_md.down_y) > S(4)) g_md.down_url = -1;
+    if (y < g_md.body.y) A.ql_scroll = MAX(0.f, A.ql_scroll - S(18));
+    else if (y > g_md.body.y + g_md.body.h) A.ql_scroll = MIN((f32)MAX(0, A.ql_total - A.ql_vis), A.ql_scroll + S(18));
+    int ri, oi;
+    if (mdv_hit(x, y, &ri, &oi)) { g_md.sel_b_r = ri; g_md.sel_b_o = oi; }
+    A.redraw = true;
+    return true;
+}
+
+static bool mdv_up(void) {
+    if (!g_md.sel_drag) return false;
+    g_md.sel_drag = false;
+    if (g_md.down_url >= 0 && g_md.down_url < g_md.nurls && !mdv_has_sel()) SDL_OpenURL(g_md.urls[g_md.down_url]);
+    g_md.down_url = -1;
+    A.redraw = true;
+    return true;
 }

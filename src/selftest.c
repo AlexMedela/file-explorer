@@ -1764,6 +1764,17 @@ static int run_selftest_m5(void) {
     ST_CHECK(A.ql_on && st_wait_cond(c_pv_ready, 3000) && A.pv->kind == PV_TEXT);
     st_frames(2);
     st_shot("quicklook-text");
+    st_key(SDLK_A, SDL_KMOD_CTRL); // select all text and copy
+    st_key(SDLK_C, SDL_KMOD_CTRL);
+    {
+        char *cb = SDL_GetClipboardText();
+        ST_CHECK(cb && cb[0] != 0);
+        SDL_free(cb);
+    }
+    st_key(SDLK_W, SDL_KMOD_NONE); // toggle word wrap off and back on
+    ST_CHECK(!g_qlt.wrap);
+    st_key(SDLK_W, SDL_KMOD_NONE);
+    ST_CHECK(g_qlt.wrap);
     st_key(SDLK_ESCAPE, SDL_KMOD_NONE);
     ST_CHECK(!A.ql_on);
     st_key(SDLK_I, SDL_KMOD_CTRL);

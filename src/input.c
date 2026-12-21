@@ -88,6 +88,7 @@ static bool ql_key(SDL_KeyboardEvent *k) {
     if (arcv_key(k)) return true;
     if (fontv_key(k)) return true;
     if (imgv_key(k)) return true; // (an image: + / - / 0 / 1 zoom, Shift+arrows pan)
+    if (qlt_key(k)) return true;  // (text / code: Ctrl+A, Ctrl+C selection, W word wrap)
     switch (k->key) {
     case SDLK_ESCAPE: ql_toggle(); return true;
     case SDLK_LEFT: case SDLK_UP: step = -1; break;
@@ -669,10 +670,11 @@ static void on_mouse_down(SDL_MouseButtonEvent *b) {
         else if (b->button == SDL_BUTTON_LEFT && in_rect(A.r_ql_open, x, y)) { Pane *p = active_pane(); ql_toggle(); open_entry(p, pane_cur(p), false); }
         else if (medv_click(x, y, b->button)) {}
         else if (pdfv_click(x, y, b->button)) {}
-        else if (mdv_click(x, y, b->button)) {}
+        else if (mdv_click(x, y, b->button, b->clicks)) {}
         else if (imgv_click(x, y, b->button, b->clicks)) {}
         else if (b->button == SDL_BUTTON_LEFT && in_rect(A.r_ql_thumb, x, y)) { A.ql_drag = true; A.ql_drag_off = y - A.r_ql_thumb.y; }
         else if (b->button == SDL_BUTTON_LEFT && in_rect(A.r_ql_track, x, y)) A.ql_scroll += (y < A.r_ql_thumb.y ? -1.f : 1.f) * (f32)MAX(1, A.ql_vis - 2);
+        else if (qlt_click(x, y, b->button, b->clicks)) {}
         return;
     }
     if (A.qa_edit_g >= 0 && !in_rect(A.r_sidebar, x, y)) qa_edit_commit();
@@ -899,7 +901,9 @@ static void on_mouse_up(void) {
     if (A.ql_drag) { A.ql_drag = false; A.redraw = true; return; }
     if (medv_up()) return;
     if (pdfv_up()) return;
+    if (mdv_up()) return;
     if (imgv_up()) return;
+    if (qlt_up()) return;
     if (te_pointer_up()) return;
     if (dragout_owns_pointer()) return; // (Wayland) SDL lets go of the buttons when the compositor takes the drag
     if (A.term_mouse) { term_mouse_up(A.term_mouse, A.term_mouse_btn); A.term_mouse = NULL; return; }
@@ -999,7 +1003,9 @@ static void drag_items_out(Pane *p) {
 static void on_mouse_motion(SDL_MouseMotionEvent *m) {
     if (medv_motion(m->x, m->y)) { A.mx = m->x; A.my = m->y; return; }
     if (pdfv_motion(m->x, m->y)) { A.mx = m->x; A.my = m->y; return; } // (a PDF page held)
+    if (mdv_motion(m->x, m->y)) { A.mx = m->x; A.my = m->y; return; }
     if (imgv_motion(m->x, m->y)) { A.mx = m->x; A.my = m->y; return; } // (an image held)
+    if (qlt_motion(m->x, m->y)) { A.mx = m->x; A.my = m->y; return; }
     if (A.ql_drag) { // Quick Look's scrollbar thumb follows the pointer
         Rect tr = A.r_ql_track;
         f32 room = tr.h - A.r_ql_thumb.h;

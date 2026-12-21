@@ -4890,6 +4890,237 @@ static f32 ql_label(f32 xr, f32 cy, const char *text) { // a keycap's word, righ
     return xr - w;
 }
 
+// Quick Look text / code viewer state: word-wrap visual lines and mouse selection.
+typedef struct {
+    int li;        // 0-based line index in pv->text
+    int line_off;  // byte offset of logical line start in pv->text
+    int line_len;  // byte length of logical line (excluding \n)
+    int off, len;  // byte offset and length of this visual slice in pv->text
+    bool cont;     // continuation row of a wrapped line
+} QlRow;
+
+static struct {
+    const PreviewResult *pv;
+    const char *text;
+    f32 built_w;
+    int built_px;
+    bool built_wrap;
+    QlRow *rows;
+    int nrows, cap_rows;
+    Rect text_r;
+    f32 lh;
+    int sel_a, sel_b; // byte offsets in pv->text (-1 = none)
+    bool dragging;
+    bool wrap; // default on
+    bool wrap_init;
+} g_qlt = {.sel_a = -1, .sel_b = -1, .wrap = true, .wrap_init = true};
+
+static void qlt_reset(void) {
+    g_qlt.sel_a = g_qlt.sel_b = -1;
+    g_qlt.dragging = false;
+}
+
+static void qlt_free(void) {
+    free(g_qlt.rows);
+    g_qlt.rows = NULL;
+    g_qlt.nrows = g_qlt.cap_rows = 0;
+    g_qlt.pv = NULL;
+    g_qlt.text = NULL;
+    qlt_reset();
+}
+
+static void qlt_push(QlRow r) {
+    if (g_qlt.nrows == g_qlt.cap_rows) {
+        g_qlt.cap_rows = g_qlt.cap_rows ? g_qlt.cap_rows * 2 : 256;
+        g_qlt.rows = xrealloc(g_qlt.rows, (size_t)g_qlt.cap_rows * sizeof(QlRow));
+    }
+    g_qlt.rows[g_qlt.nrows++] = r;
+}
+
+static int qlt_expand(const char *s, int len, char *out, int cap, int *raw_to_exp) {
+    int o = 0;
+    for (int i = 0; i < len; i++) {
+        if (raw_to_exp) raw_to_exp[i] = o;
+        if (s[i] == '\t') {
+            for (int k = 0; k < 4 && o < cap - 1; k++) out[o++] = ' ';
+        } else if (s[i] != '\r' && o < cap - 1) {
+            out[o++] = s[i];
+        }
+    }
+    if (raw_to_exp) raw_to_exp[len] = o;
+    out[o] = 0;
+    return o;
+}
+
+static f32 qlt_raw_width(Font *fm, const char *s, int len) {
+    char buf[2048];
+    int o = qlt_expand(s, len, buf, (int)sizeof buf, NULL);
+    return text_width(fm, buf, o);
+}
+
+static void qlt_build(const PreviewResult *pv, Font *fm, f32 maxw) {
+    if (g_qlt.pv == pv && g_qlt.text == pv->text && fabsf(g_qlt.built_w - maxw) < 0.5f &&
+        g_qlt.built_px == fm->px && g_qlt.built_wrap == g_qlt.wrap)
+        return;
+    if (g_qlt.pv != pv || g_qlt.text != pv->text) qlt_reset();
+    g_qlt.pv = pv;
+    g_qlt.text = pv->text;
+    g_qlt.built_w = maxw;
+    g_qlt.built_px = fm->px;
+    g_qlt.built_wrap = g_qlt.wrap;
+    g_qlt.nrows = 0;
+    const char *base = pv->text;
+    int total_len = (int)strlen(base);
+    f32 spw = text_width(fm, " ", 1);
+    f32 tabw = text_width(fm, "    ", 4);
+    int pos = 0, li = 0;
+    while (pos <= total_len) {
+        const char *eol = strchr(base + pos, '\n');
+        int llen = eol ? (int)(eol - (base + pos)) : (total_len - pos);
+        if (!g_qlt.wrap || maxw <= S(40) || llen == 0) {
+            qlt_push((QlRow){li, pos, llen, pos, llen, false});
+        } else {
+            int p = 0;
+            bool cont = false;
+            while (p < llen) {
+                f32 w = 0;
+                int q = p, last_sp = -1;
+                while (q < llen) {
+                    int next = q + 1;
+                    while (next < llen && ((u8)base[pos + next] & 0xC0) == 0x80) next++;
+                    f32 cw = base[pos + q] == '\t' ? tabw : base[pos + q] == '\r' ? 0.f :
+                             base[pos + q] == ' ' ? spw : text_width(fm, base + pos + q, next - q);
+                    if (q > p && w + cw > maxw) break;
+                    w += cw;
+                    if (base[pos + q] == ' ' || base[pos + q] == '\t') last_sp = next;
+                    q = next;
+                }
+                if (q < llen && last_sp > p) q = last_sp;
+                qlt_push((QlRow){li, pos, llen, pos + p, q - p, cont});
+                p = q;
+                cont = true;
+            }
+        }
+        li++;
+        if (!eol) break;
+        pos = (int)(eol - base) + 1;
+        if (pos == total_len) break; // trailing newline: don't add an extra blank row at EOF
+    }
+    if (!g_qlt.nrows) qlt_push((QlRow){0, 0, 0, 0, 0, false});
+}
+
+static bool qlt_active(void) {
+    return A.ql_on && g_qlt.pv && A.pv == g_qlt.pv && A.pv->kind == PV_TEXT && A.pv->text && g_qlt.nrows > 0;
+}
+
+static bool qlt_has_sel(void) {
+    return qlt_active() && g_qlt.sel_a >= 0 && g_qlt.sel_b >= 0 && g_qlt.sel_a != g_qlt.sel_b;
+}
+
+static int qlt_hit(f32 x, f32 y) {
+    if (!qlt_active()) return 0;
+    int vr = CLAMP((int)floorf((y - g_qlt.text_r.y) / MAX(1.f, g_qlt.lh) + A.ql_scroll), 0, g_qlt.nrows - 1);
+    QlRow *rw = &g_qlt.rows[vr];
+    const char *s = g_qlt.pv->text + rw->off;
+    int len = rw->len;
+    f32 dx = x - g_qlt.text_r.x;
+    if (dx <= 0) return rw->off;
+    Font *fm = &A.font_mono;
+    int off = 0;
+    f32 prev = 0;
+    while (off < len) {
+        int next = off + 1;
+        while (next < len && ((u8)s[next] & 0xC0) == 0x80) next++;
+        f32 w = qlt_raw_width(fm, s, next);
+        if (dx < (prev + w) * 0.5f) return rw->off + off;
+        prev = w;
+        off = next;
+    }
+    return rw->off + len;
+}
+
+static bool qlt_copy_sel(void) {
+    if (!qlt_has_sel()) return false;
+    int a = MIN(g_qlt.sel_a, g_qlt.sel_b), b = MAX(g_qlt.sel_a, g_qlt.sel_b);
+    int total = (int)strlen(g_qlt.pv->text);
+    a = CLAMP(a, 0, total); b = CLAMP(b, a, total);
+    char *buf = xmalloc((size_t)(b - a) + 1);
+    memcpy(buf, g_qlt.pv->text + a, (size_t)(b - a));
+    buf[b - a] = 0;
+    SDL_SetClipboardText(buf);
+    free(buf);
+    toast("Copied");
+    return true;
+}
+
+static bool qlt_click(f32 x, f32 y, int button, int clicks) {
+    if (button != SDL_BUTTON_LEFT) return false;
+    if (A.r_ql_wrap.w > 0 && in_rect(A.r_ql_wrap, x, y)) {
+        g_qlt.wrap = !g_qlt.wrap;
+        A.ql_placed = NULL;
+        A.redraw = true;
+        return true;
+    }
+    if (!qlt_active() || !in_rect(g_qlt.text_r, x, y)) return false;
+    int pos = qlt_hit(x, y);
+    const char *txt = g_qlt.pv->text;
+    int total = (int)strlen(txt);
+    if (clicks >= 3) {
+        int a = pos, b = pos;
+        while (a > 0 && txt[a - 1] != '\n') a--;
+        while (b < total && txt[b] != '\n') b++;
+        if (b < total && txt[b] == '\n') b++;
+        g_qlt.sel_a = a; g_qlt.sel_b = b; g_qlt.dragging = false;
+    } else if (clicks == 2) {
+        int a = pos, b = pos;
+        while (a > 0 && (isalnum((u8)txt[a - 1]) || txt[a - 1] == '_' || (u8)txt[a - 1] >= 128)) a--;
+        while (b < total && (isalnum((u8)txt[b]) || txt[b] == '_' || (u8)txt[b] >= 128)) b++;
+        g_qlt.sel_a = a; g_qlt.sel_b = b; g_qlt.dragging = false;
+    } else {
+        if ((SDL_GetModState() & SDL_KMOD_SHIFT) && g_qlt.sel_a >= 0) g_qlt.sel_b = pos;
+        else g_qlt.sel_a = g_qlt.sel_b = pos;
+        g_qlt.dragging = true;
+    }
+    A.redraw = true;
+    return true;
+}
+
+static bool qlt_motion(f32 x, f32 y) {
+    if (!g_qlt.dragging || !qlt_active()) return false;
+    if (y < g_qlt.text_r.y) A.ql_scroll = MAX(0.f, A.ql_scroll - 1.f);
+    else if (y > g_qlt.text_r.y + g_qlt.text_r.h) A.ql_scroll = MIN((f32)MAX(0, A.ql_total - A.ql_vis), A.ql_scroll + 1.f);
+    g_qlt.sel_b = qlt_hit(x, y);
+    A.redraw = true;
+    return true;
+}
+
+static bool qlt_up(void) {
+    if (!g_qlt.dragging) return false;
+    g_qlt.dragging = false;
+    A.redraw = true;
+    return true;
+}
+
+static bool qlt_key(SDL_KeyboardEvent *k) {
+    if (!qlt_active()) return false;
+    bool ctrl = k->mod & SDL_KMOD_CTRL, shift = k->mod & SDL_KMOD_SHIFT, alt = k->mod & SDL_KMOD_ALT;
+    if (ctrl && !shift && !alt && k->key == SDLK_A) {
+        g_qlt.sel_a = 0;
+        g_qlt.sel_b = (int)strlen(g_qlt.pv->text);
+        A.redraw = true;
+        return true;
+    }
+    if (ctrl && !shift && !alt && k->key == SDLK_C && qlt_has_sel()) return qlt_copy_sel();
+    if (!ctrl && !shift && !alt && k->key == SDLK_W) {
+        g_qlt.wrap = !g_qlt.wrap;
+        A.ql_placed = NULL;
+        toast(g_qlt.wrap ? "Word wrap on" : "Word wrap off");
+        A.redraw = true;
+        return true;
+    }
+    return false;
+}
+
 // Quick Look (Space): the cursor's file over the dimmed window, with its name, what it is and the keys on top. A
 // picture's card fits it (never larger than its pixels, never smaller than a minimum); a text gets the whole window
 // with line numbers and a scrollbar; anything else its icon in a smaller card.
@@ -4914,7 +5145,8 @@ static void draw_quicklook(void) {
     bool special = media || pdf || md || arc || font;
     bool pic = !special && pv && pv->kind == PV_IMAGE && A.pv_tex, text = !special && pv && pv->kind == PV_TEXT && pv->text && A.mono_path;
     imgv_sync(pic ? pv->path : "");
-    A.r_ql_track = A.r_ql_thumb = (Rect){0};
+    if (!text) g_qlt.pv = NULL;
+    A.r_ql_track = A.r_ql_thumb = A.r_ql_wrap = (Rect){0};
     draw_rect(0, 0, (f32)A.W, (f32)A.H, CA(0x000000, 0.55f));
 
     // the card: the window less a margin for a text, else sized to what it shows
@@ -4971,7 +5203,20 @@ static void draw_quicklook(void) {
         f32 bw = roundf(text_width(fb, "Open", 4) + S(28)), bh = roundf(S(28));
         A.r_ql_open = (Rect){kx - bw, roundf(cy - bh * 0.5f), bw, bh};
         sheet_button(A.r_ql_open, "Open", true, true);
-        kx -= bw + S(18);
+        kx -= bw + S(10);
+        if (text) {
+            f32 ww = roundf(text_width(fs, "Wrap", 4) + S(20));
+            A.r_ql_wrap = (Rect){kx - ww, roundf(cy - bh * 0.5f), ww, bh};
+            bool wh = hot(A.r_ql_wrap);
+            if (wh) A.ptr_text = false; // (the path bar under the card asks for the I-beam)
+            draw_rrect(A.r_ql_wrap.x, A.r_ql_wrap.y, ww, bh, S(6),
+                       g_qlt.wrap ? CA(COL_ACCENT, wh ? 0.32f : 0.22f) : C(wh ? COL_CONTROL_HOVER : COL_CONTROL));
+            if (g_qlt.wrap) draw_rrect_outline(A.r_ql_wrap.x, A.r_ql_wrap.y, ww, bh, S(6), 1, CA(COL_ACCENT, 0.55f));
+            draw_text(fs, A.r_ql_wrap.x + (ww - text_width(fs, "Wrap", 4)) * 0.5f, text_y(fs, A.r_ql_wrap.y, bh),
+                      "Wrap", 4, C(g_qlt.wrap ? COL_ACCENT : COL_TEXT));
+            fit_tip_offer_box(A.r_ql_wrap.x, A.r_ql_wrap.y, ww, bh, "Toggle word wrap (W)", 20);
+            kx -= ww + S(10);
+        } else kx -= S(8);
     } else A.r_ql_open = (Rect){0};
     f32 w_close = text_width(fs, "Close", 5) + S(6) + text_width(fs, "Space", 5) + S(16);   // [Space] Close
     f32 w_next = S(18) + text_width(fs, "Next", 4) + S(6) + cap * 2 + S(4);                // [<][>] Next
@@ -5007,11 +5252,18 @@ static void draw_quicklook(void) {
     else if (text) {
         Font *fm = &A.font_mono;
         f32 lh = roundf(fm->line_h * 1.2f), gw = text_width(fm, "00000", 5), sbw = roundf(S(10));
-        int total = 1, vis = MAX(1, (int)((b.h - S(8)) / lh));
-        for (const char *c = pv->text; *c; c++) total += *c == '\n';
+        f32 text_w = MAX(S(80), b.w - gw - S(16) - sbw - S(8));
+        qlt_build(pv, fm, text_w);
+        int total = g_qlt.nrows, vis = MAX(1, (int)((b.h - S(8)) / lh));
         if (A.ql_placed != pv) { // contents search: opens at the match, in the upper third
             A.ql_placed = pv;
-            if (pv->want_line) A.ql_scroll = (f32)MAX(0, pv->want_line - (pv->first_line > 0 ? pv->first_line : 1) - vis / 3);
+            if (pv->want_line) {
+                int target_li = pv->want_line - (pv->first_line > 0 ? pv->first_line : 1);
+                int target_vr = target_li;
+                for (int vi = 0; vi < g_qlt.nrows; vi++)
+                    if (g_qlt.rows[vi].li >= target_li) { target_vr = vi; break; }
+                A.ql_scroll = (f32)MAX(0, target_vr - vis / 3);
+            }
         }
         A.ql_scroll = CLAMP(A.ql_scroll, 0.f, (f32)MAX(0, total - vis));
         A.ql_total = total, A.ql_vis = vis;
@@ -5020,30 +5272,48 @@ static void draw_quicklook(void) {
             f32 th = MAX(roundf(S(32)), tr.h * (f32)vis / (f32)total), ty0 = tr.y + (tr.h - th) * (A.ql_scroll / (f32)(total - vis));
             A.r_ql_track = tr;
             A.r_ql_thumb = (Rect){tr.x, roundf(ty0), sbw, th};
-            bool hot = A.ql_drag || (A.mouse_in && in_rect(tr, A.mx, A.my));
+            bool sh = A.ql_drag || (A.mouse_in && in_rect(tr, A.mx, A.my));
             draw_rrect(tr.x + sbw * 0.25f, tr.y, sbw * 0.5f, tr.h, sbw * 0.25f, CA(COL_TEXT, 0.05f));
-            draw_rrect(tr.x + (hot ? 0 : sbw * 0.2f), A.r_ql_thumb.y, hot ? sbw : sbw * 0.6f, th, S(4), C(hot ? COL_SCROLL_HOVER : COL_SCROLL));
+            draw_rrect(tr.x + (sh ? 0 : sbw * 0.2f), A.r_ql_thumb.y, sh ? sbw : sbw * 0.6f, th, S(4), C(sh ? COL_SCROLL_HOVER : COL_SCROLL));
             b.w -= sbw + S(8);
         }
-        const char *s0 = pv->text;
-        int first = (int)A.ql_scroll; // (a fraction of a line while it scrolls)
-        for (int k = 0; k < first && s0; k++) { s0 = strchr(s0, '\n'); if (s0) s0++; }
-        int lineno = (pv->first_line > 0 ? pv->first_line : 1) + first;
-        for (f32 y = b.y - roundf((A.ql_scroll - (f32)first) * lh); s0 && *s0 && y < r.y + r.h; y += lh) {
-            const char *eol = strchr(s0, '\n');
-            int len = eol ? (int)(eol - s0) : (int)strlen(s0);
-            char num[16], exp[2048];
-            if (pv->want_line && lineno == pv->want_line) draw_rect(b.x - S(6), y - roundf((lh - fm->line_h) * 0.5f), b.w + S(12), lh, CA(COL_ACCENT, 0.16f));
-            int li = lineno - (pv->first_line > 0 ? pv->first_line : 1); // (the line's index in pv->text)
-            snprintf(num, sizeof num, "%d", lineno++);
-            draw_text(fm, b.x + gw - text_width(fm, num, (int)strlen(num)), y, num, (int)strlen(num), C(COL_TEXT_FAINT));
-            int o = 0;
-            for (int i = 0; i < len && o < (int)sizeof exp - 5; i++) {
-                if (s0[i] == '\t') { for (int k = 0; k < 4; k++) exp[o++] = ' '; }
-                else if (s0[i] != '\r') exp[o++] = s0[i];
+        f32 tx0 = b.x + gw + S(16), tw_avail = b.w - gw - S(16);
+        g_qlt.text_r = (Rect){tx0, b.y, tw_avail, b.h};
+        g_qlt.lh = lh;
+        if (A.mouse_in && in_rect(g_qlt.text_r, A.mx, A.my)) A.ptr_text = true;
+        int first = (int)A.ql_scroll;
+        bool has_sel = qlt_has_sel();
+        int sel_lo = has_sel ? MIN(g_qlt.sel_a, g_qlt.sel_b) : 0;
+        int sel_hi = has_sel ? MAX(g_qlt.sel_a, g_qlt.sel_b) : 0;
+        int base_ln = pv->first_line > 0 ? pv->first_line : 1;
+        for (int vi = first; vi < g_qlt.nrows; vi++) {
+            f32 y = b.y + (f32)(vi - first) * lh - roundf((A.ql_scroll - (f32)first) * lh);
+            if (y >= r.y + r.h) break;
+            QlRow *rw = &g_qlt.rows[vi];
+            int lineno = base_ln + rw->li;
+            if (pv->want_line && lineno == pv->want_line)
+                draw_rect(b.x - S(6), y - roundf((lh - fm->line_h) * 0.5f), b.w + S(12), lh, CA(COL_ACCENT, 0.16f));
+            if (!rw->cont) {
+                char num[16];
+                snprintf(num, sizeof num, "%d", lineno);
+                draw_text(fm, b.x + gw - text_width(fm, num, (int)strlen(num)), y, num, (int)strlen(num), C(COL_TEXT_FAINT));
             }
-            syn_draw(fm, b.x + gw + S(16), y, b.w - gw - S(16), exp, o, pv, li, C(COL_TEXT2));
-            s0 = eol ? eol + 1 : NULL;
+            if (has_sel && sel_hi > rw->off && sel_lo < rw->off + rw->len + 1) {
+                int sa = CLAMP(sel_lo - rw->off, 0, rw->len);
+                int sb = CLAMP(sel_hi - rw->off, 0, rw->len);
+                f32 sx = tx0 + qlt_raw_width(fm, pv->text + rw->off, sa);
+                f32 ex = tx0 + qlt_raw_width(fm, pv->text + rw->off, sb);
+                if (sel_hi > rw->off + rw->len && !rw->cont) ex += text_width(fm, " ", 1);
+                if (ex > sx) draw_rrect(sx, y - roundf((lh - fm->line_h) * 0.35f), ex - sx, fm->line_h + roundf((lh - fm->line_h) * 0.7f), S(2), CA(COL_ACCENT, 0.32f));
+            }
+            char exp[4096];
+            int map_buf[4096];
+            int raw_llen = MIN(rw->line_len, (int)ARRAY_COUNT(map_buf) - 1);
+            int exp_len = qlt_expand(pv->text + rw->line_off, raw_llen, exp, (int)sizeof exp, map_buf);
+            int r_start = CLAMP(rw->off - rw->line_off, 0, raw_llen);
+            int r_end = CLAMP(r_start + rw->len, r_start, raw_llen);
+            int e_start = map_buf[r_start], e_len = map_buf[r_end] - e_start;
+            syn_draw_slice(fm, tx0, y, tw_avail, exp, exp_len, e_start, e_len, pv, rw->li, C(COL_TEXT2), !g_qlt.wrap);
         }
     } else { // no picture or text (yet): its icon, and for a folder what it holds
         f32 is = roundf(MIN(S(128), b.h * 0.45f)), ix = roundf(b.x + (b.w - is) * 0.5f), iy = roundf(b.y + (b.h - is) * 0.35f);
