@@ -5186,6 +5186,7 @@ static void draw_quicklook(void) {
             f32 ww = roundf(text_width(fs, "Wrap", 4) + S(20));
             A.r_ql_wrap = (Rect){kx - ww, roundf(cy - bh * 0.5f), ww, bh};
             bool wh = hot(A.r_ql_wrap);
+            if (wh) A.ptr_text = false; // (the path bar under the card asks for the I-beam)
             draw_rrect(A.r_ql_wrap.x, A.r_ql_wrap.y, ww, bh, S(6),
                        g_qlt.wrap ? CA(COL_ACCENT, wh ? 0.32f : 0.22f) : C(wh ? COL_CONTROL_HOVER : COL_CONTROL));
             if (g_qlt.wrap) draw_rrect_outline(A.r_ql_wrap.x, A.r_ql_wrap.y, ww, bh, S(6), 1, CA(COL_ACCENT, 0.55f));
