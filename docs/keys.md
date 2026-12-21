@@ -30,7 +30,7 @@ Every shortcut can be changed in Options → Keyboard (Ctrl+,).
 | Ctrl+N | New window |
 | Right-click a tab | Duplicate, pin/unpin (kept on the left, protected from closing), close others/left/right, move to split, open in new window, reopen closed |
 | Tab / Shift+Tab | Next / previous panel |
-| Ctrl+C / Ctrl+X / Ctrl+V | Copy / cut / paste (interoperates with Nautilus, Dolphin, Thunar…); pasting a copied image (screenshot, browser "Copy image") saves it as a new file |
+| Ctrl+C / Ctrl+X / Ctrl+V / Ctrl+M | Copy / cut / paste / paste as symlink (interoperates with Nautilus, Dolphin, Thunar…); pasting a copied image (screenshot, browser "Copy image") saves it as a new file |
 | F2 | Rename inline (stem pre-selected) |
 | Del / Shift+Del | Move to Trash (freedesktop spec) / delete permanently (asks) |
 | Ctrl+Z | Undo rename, move, copy, trash, new folder/file |
@@ -66,7 +66,7 @@ Every shortcut can be changed in Options → Keyboard (Ctrl+,).
 | Sidebar → Devices (phones) | Phones and cameras on a USB cable (built-in iPhone / MTP / PTP connector, GVfs as a fallback): click to connect and open, ⏏ when done |
 | Sidebar → Network, `smb://` / `sftp://` in the path bar | Network locations (GVfs, sshfs, CIFS, NFS); typing a URI mounts it; ⏏ disconnects |
 | Ctrl+= / Ctrl+- / Ctrl+0, Ctrl+wheel outside the files | Zoom the whole UI |
-| Ctrl+Shift+1…6, status-bar buttons, right-click empty space → Views | **Views**: Details, List, Grid (small → extra large icons with thumbnails) |
+| Alt+1 / Alt+2 / Alt+3, Ctrl+Shift+1…6, status-bar buttons, right-click empty space → Views | **Views**: Details, List, Grid (small → extra large icons with thumbnails) |
 | Ctrl+wheel over files, the size slider in the status bar | **Size** of the content in the current view: Ctrl+wheel past the smallest or largest size steps to the next view (Grid ↔ List ↔ Details), the slider stays in the view; grid icons 32–256 px, Details / List icons 16–64 px with taller rows (thumbnails from 32 px). Each view keeps its own size, also for new tabs and after a restart, until you change it |
 | Right-click a column header | Show/hide columns (Date created, Date accessed, Extension, Permissions, Owner, Group, Link target, CRC32 and SHA-256 of local files up to 1 GB…), size bars, alternating rows; drag headers to reorder, drag edges to resize |
 | Right-click empty space → Sort by | Name, dates, type, size (permissions and owner while their column is shown); **Ascending** / **Descending** set the direction; **Folders first** (on by default, for every folder; also Options > Views) keeps folders above files whatever the sort, off mixes them. Clicking a column header sorts by it too (again: the other way round) |

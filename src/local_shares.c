@@ -3,10 +3,15 @@
 // is running.
 enum { LOCAL_SHARE_SMB = 1, LOCAL_SHARE_NFS = 2, LOCAL_SHARE_OTHER = 4 };
 enum { SHARE_PROTOCOL_OTHER, SHARE_PROTOCOL_SMB, SHARE_PROTOCOL_SSH, SHARE_PROTOCOL_FTP, SHARE_PROTOCOL_NFS, SHARE_PROTOCOL_RCLONE, SHARE_PROTOCOL_WEBDAV };
-typedef struct { char paths[512][PATH_MAX]; unsigned kinds[512]; int count; } LocalShares;
+typedef struct {
+    char paths[512][PATH_MAX]; unsigned kinds[512]; int count; // every root and alias, for the folder badges
+    // The configured roots for the Network rows (indexes into paths): one per real folder, the shorter alias shown.
+    short roots[64], root_real[64]; unsigned root_kinds[64]; int nroots;
+} LocalShares;
 static LocalShares *g_local_shares; // (main thread) the last scan; NULL until the first one is in
 static u64 g_local_shares_checked;
 static bool g_local_shares_busy;
+static bool g_local_shares_again; // a refresh was asked while a scan ran: scan once more after it
 
 static char *share_trim(char *s) {
     while (*s && isspace((unsigned char)*s)) s++;
@@ -15,12 +20,12 @@ static char *share_trim(char *s) {
     return s;
 }
 
-static void share_store(LocalShares *s, const char *path, unsigned kind) {
+static int share_store(LocalShares *s, const char *path, unsigned kind) { // -> its index, -1 when full
     for (int i = 0; i < s->count; i++)
-        if (!strcmp(s->paths[i], path)) { s->kinds[i] |= kind; return; }
-    if (s->count < (int)ARRAY_COUNT(s->paths)) {
-        strcpy(s->paths[s->count], path); s->kinds[s->count++] = kind;
-    }
+        if (!strcmp(s->paths[i], path)) { s->kinds[i] |= kind; return i; }
+    if (s->count >= (int)ARRAY_COUNT(s->paths)) return -1;
+    strcpy(s->paths[s->count], path); s->kinds[s->count] = kind;
+    return s->count++;
 }
 
 // The target of a symlink as an absolute path, lexically: relative targets are joined to the link's folder.
@@ -86,6 +91,24 @@ static void share_add_aliases(LocalShares *s, const char *root, unsigned kind) {
     }
 }
 
+// (worker) A root configured twice through different aliases (/mnt/x and /var/mnt/x, SMB and NFS) is one row.
+static void share_root_add(LocalShares *s, int at, unsigned kind) {
+    if (at < 0) return;
+    char resolved[PATH_MAX];
+    int real = realpath(s->paths[at], resolved) ? share_store(s, resolved, kind) : at;
+    if (real < 0) real = at;
+    for (int i = 0; i < s->nroots; i++)
+        if (s->root_real[i] == real) {
+            s->root_kinds[i] |= kind;
+            if (strlen(s->paths[at]) < strlen(s->paths[s->roots[i]])) s->roots[i] = (short)at;
+            return;
+        }
+    if (s->nroots >= (int)ARRAY_COUNT(s->roots)) return;
+    s->roots[s->nroots] = (short)at;
+    s->root_real[s->nroots] = (short)real;
+    s->root_kinds[s->nroots++] = kind;
+}
+
 // Quoted paths and the octal escapes used by exports/etab are supported.
 static void share_add(LocalShares *s, const char *value, unsigned kind) {
     char path[PATH_MAX]; size_t n = 0;
@@ -104,7 +127,7 @@ static void share_add(LocalShares *s, const char *value, unsigned kind) {
     bool knows_kind = false;
     for (int i = 0; i < s->count; i++)
         if (!strcmp(s->paths[i], path)) { knows_kind = (s->kinds[i] & kind) != 0; break; }
-    share_store(s, path, kind);
+    share_root_add(s, share_store(s, path, kind), kind);
     if (!knows_kind) share_add_aliases(s, path, kind);
 }
 
@@ -208,7 +231,7 @@ static void shares_scan_root(LocalShares *s, const char *root) {
 
 // (worker) Every configured share root and its symlinked aliases; drawing only compares strings.
 static void local_shares_scan(LocalShares *s) {
-    s->count = 0;
+    s->count = s->nroots = 0;
     shares_scan_root(s, "");
     // Distrobox exposes host configuration here. Share paths themselves
     // remain host paths (the user's home is shared with the container).

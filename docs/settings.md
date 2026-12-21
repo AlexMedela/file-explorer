@@ -235,9 +235,8 @@ built-in theme without those names uses `folder-server` for SMB/NFS/SSH/FTP shar
 and `folder-shared` for cloud services and any other share. Symbols and Monokai draw `folder-server` as an ordinary
 folder, so server shares keep `folder-shared` there. System cloud rows and tabs draw mapped cloud service logos
 directly instead of using `folder-cloud`; rclone SFTP, FTP, SMB, and HTTP remotes use `network-server` when available;
-WebDAV and unmapped rclone types try `folder-remote`, then `folder-cloud`, then the generic folder cascade and never
-`folder-gdrive`. File-pane mount-root folder icons are unchanged; their `folder-cloud` System cascade remains
-`folder-cloud` -> `folder-gdrive` -> `folder-remote` -> `folder-network`.
+WebDAV and unmapped rclone types try `folder-remote`, then `folder-cloud`, then the generic folder cascade.
+File-pane cloud mount roots use the `folder-cloud` System cascade: `folder-cloud` -> `folder-remote` -> `folder-network`.
 
 `app_icon_mode=custom|file_icon|default` (Options -> Appearance -> App icon, directly under File icons) selects
 the window and launcher icon. `app_icon` (empty by default) remembers the absolute `.svg`/`.png` path typed in that
