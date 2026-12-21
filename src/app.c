@@ -2330,6 +2330,9 @@ static bool local_shares_equal(const LocalShares *a, const LocalShares *b) {
     if (a->count != b->count) return false;
     for (int i = 0; i < a->count; i++)
         if (a->kinds[i] != b->kinds[i] || strcmp(a->paths[i], b->paths[i]) != 0) return false;
+    if (a->nroots != b->nroots) return false;
+    for (int i = 0; i < a->nroots; i++)
+        if (a->root_kinds[i] != b->root_kinds[i] || a->roots[i] != b->roots[i]) return false;
     return true;
 }
 
@@ -2341,6 +2344,7 @@ static void local_shares_done(void *arg) {
     free(g_local_shares);
     g_local_shares = next;
     g_local_shares_busy = false;
+    if (g_local_shares_again) { g_local_shares_again = false; g_local_shares_checked = 0; } // the next tick rescans
     if (changed) init_places();
     A.redraw = true;
 }
@@ -2357,6 +2361,7 @@ static void local_shares_tick(void) {
 }
 
 static void local_shares_refresh_now(void) {
+    if (g_local_shares_busy) { g_local_shares_again = true; return; }
     g_local_shares_checked = 0;
     local_shares_tick();
 }
@@ -3326,7 +3331,7 @@ static void pins_check(void) {
     pool_submit(pins_check_job, c);
 }
 
-// Rebuild the sidebar rows from the Quick Access groups + mounted drives (no syscalls on the folders: see pins_check).
+// "name (SMB, NFS)": the folder's name and the protocols it is shared over.
 static void local_share_label(char *out, size_t cap, const char *path, unsigned kind) {
     const char *base = path_basename(path);
     char prot[48] = "";
@@ -3337,6 +3342,7 @@ static void local_share_label(char *out, size_t cap, const char *path, unsigned 
     else snprintf(out, cap, "%s", base && base[0] ? base : path);
 }
 
+// Rebuild the sidebar rows from the Quick Access groups + mounted drives (no syscalls on the folders: see pins_check).
 static void init_places(void) {
     remote_mounts_load();
     if (!g_pins_quiet) pins_check();
@@ -3472,49 +3478,21 @@ static void init_places(void) {
             snprintf(p->label, sizeof p->label, "%s", A.servers[k].name);
         }
         if (g_local_shares && !A.nets_collapsed) { // configured local export roots (SMB/NFS/Apache WebDAV)
-            for (int k = 0; k < g_local_shares->count; k++) {
-                const char *path = g_local_shares->paths[k];
-                unsigned kind = g_local_shares->kinds[k];
-                if (!path[0]) continue;
-                if (path_in_cloud(path) || cloud_for_mount(path)) continue;
-                char rpath[PATH_MAX];
-                const char *canon = realpath(path, rpath) ? rpath : path;
+            // The scanner resolved and merged the roots on its worker: string compares only here, a hung network
+            // mount among the rows above must not stall the UI.
+            for (int k = 0; k < g_local_shares->nroots; k++) {
+                const char *path = g_local_shares->paths[g_local_shares->roots[k]], *real = g_local_shares->paths[g_local_shares->root_real[k]];
+                if (path_in_cloud(path) || path_in_cloud(real) || cloud_for_mount(path) || cloud_for_mount(real)) continue;
                 bool dup = false;
-                for (int r = first_net; r < A.nplaces; r++) {
-                    if (!A.places[r].path[0]) continue;
-                    char rr[PATH_MAX];
-                    const char *rc = realpath(A.places[r].path, rr) ? rr : A.places[r].path;
-                    if (!strcmp(rc, canon) || path_identity_matches(A.places[r].path, path, true)) { dup = true; break; }
-                }
-                if (dup) continue;
-                for (int j = 0; j < k; j++) {
-                    char rj[PATH_MAX];
-                    const char *cj = realpath(g_local_shares->paths[j], rj) ? rj : g_local_shares->paths[j];
-                    if (!strcmp(cj, canon) || path_identity_matches(g_local_shares->paths[j], path, true)) {
-                        if (strlen(g_local_shares->paths[j]) > strlen(path)) {
-                            for (int r = first_net; r < A.nplaces; r++) { // prefer the shorter/cleaner alias
-                                if (A.places[r].kind != PK_LOCALSHARE) continue;
-                                char rp[PATH_MAX];
-                                const char *cp = realpath(A.places[r].path, rp) ? rp : A.places[r].path;
-                                if (!strcmp(cp, canon) || path_identity_matches(A.places[r].path, g_local_shares->paths[j], true)) {
-                                    snprintf(A.places[r].path, sizeof A.places[r].path, "%s", path);
-                                    local_share_label(A.places[r].label, sizeof A.places[r].label, path, g_local_shares->kinds[j] | kind);
-                                    const char *nm = dev_name_get(place_dev_key(&A.places[r]));
-                                    if (nm) snprintf(A.places[r].label, sizeof A.places[r].label, "%s", nm);
-                                    break;
-                                }
-                            }
-                        }
-                        dup = true;
-                        break;
-                    }
-                }
+                for (int r = first_net; r < A.nplaces && !dup; r++)
+                    dup = A.places[r].path[0] && (!strcmp(A.places[r].path, path) || !strcmp(A.places[r].path, real)
+                                                  || path_identity_matches(A.places[r].path, path, true));
                 if (dup) continue;
                 Place *p = place_row();
                 if (!p) break;
                 p->kind = PK_LOCALSHARE;
                 snprintf(p->path, sizeof p->path, "%s", path);
-                local_share_label(p->label, sizeof p->label, path, kind);
+                local_share_label(p->label, sizeof p->label, path, g_local_shares->root_kinds[k]);
                 const char *nm = dev_name_get(place_dev_key(p));
                 if (nm) snprintf(p->label, sizeof p->label, "%s", nm);
             }
@@ -4678,8 +4656,6 @@ static PlaceIcon place_icon_of(const Place *place) {
         const Cloud *c = &g_cloud[place->item];
         snprintf(pi.name, sizeof pi.name, "%s", cloud_icon(c));
         snprintf(pi.cloud_type, sizeof pi.cloud_type, "%s", c->type);
-    } else if (place->kind == PK_LOCALSHARE) {
-        pi.kind = PK_LOCALSHARE;
     }
     return pi;
 }
