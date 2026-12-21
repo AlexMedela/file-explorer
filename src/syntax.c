@@ -586,43 +586,61 @@ static void syn_prepare(const PreviewResult *pv) {
 static const u32 SYN_DARK[SC_N] = {0, 0xC678DD, 0x98C379, 0xD19A66, 0x7F848E, 0x61AFEF, 0xE5C07B, 0xD19A66, 0xE06C75, 0xE06C75, 0xD19A66, 0x56B6C2, 0x98C379, 0xE06C75};
 static const u32 SYN_LIGHT[SC_N] = {0, 0xA626A4, 0x50A14F, 0x986801, 0xA0A1A7, 0x4078F2, 0xC18401, 0x986801, 0xE45649, 0xE45649, 0x986801, 0x0184BC, 0x50A14F, 0xE45649};
 
-// Draws one (tab-expanded) line of pv's text in colour; idx counts lines from the start of pv->text.
-static void syn_draw(Font *fm, f32 x, f32 y, f32 maxw, const char *s, int len, const PreviewResult *pv, int idx, Color plain) {
+// Draws a slice [slice_off, slice_off + slice_len) of one (tab-expanded) line in syntax colour.
+static void syn_draw_slice(Font *fm, f32 x, f32 y, f32 maxw, const char *s, int len, int slice_off, int slice_len,
+                           const PreviewResult *pv, int idx, Color plain, bool clip_ellipsis) {
     syn_prepare(pv);
-    if (!g_syn.L || idx < 0 || idx >= g_syn.n || maxw <= 0) { draw_text_fit(fm, x, y, maxw, s, len, plain, 0); return; }
+    if (slice_off < 0) slice_off = 0;
+    if (slice_off > len) slice_off = len;
+    if (slice_off + slice_len > len) slice_len = len - slice_off;
+    if (slice_len <= 0 || maxw <= 0) return;
+    if (!g_syn.L || idx < 0 || idx >= g_syn.n) {
+        if (clip_ellipsis) draw_text_fit(fm, x, y, maxw, s + slice_off, slice_len, plain, 0);
+        else draw_text(fm, x, y, s + slice_off, slice_len, plain);
+        return;
+    }
     SynSpan sp[SYN_MAX_SPANS];
     int ns = 0;
     syn_line(g_syn.L, g_syn.st[idx], s, len, sp, &ns);
     const u32 *pal = theme_is_light(&T) ? SYN_LIGHT : SYN_DARK;
-    int lim = len; // (too long: cut at the last character that leaves room for the ellipsis)
-    bool cut = text_width(fm, s, len) > maxw;
+    const char *sub = s + slice_off;
+    int lim = slice_len;
+    bool cut = clip_ellipsis && text_width(fm, sub, slice_len) > maxw;
     if (cut) {
-        fit_tip_offer(fm, x, y, maxw, s, len);
+        fit_tip_offer(fm, x, y, maxw, sub, slice_len);
         f32 avail = maxw - text_width(fm, ELLIPSIS, 3);
-        int lo = 0, hi = len;
+        int lo = 0, hi = slice_len;
         while (lo < hi) {
             int mid = (lo + hi + 1) / 2;
-            while (mid > lo && ((u8)s[mid] & 0xC0) == 0x80) mid--;
+            while (mid > lo && ((u8)sub[mid] & 0xC0) == 0x80) mid--;
             if (mid == lo) {
                 mid = lo + 1;
-                while (mid < hi && ((u8)s[mid] & 0xC0) == 0x80) mid++;
+                while (mid < hi && ((u8)sub[mid] & 0xC0) == 0x80) mid++;
             }
-            if (text_width(fm, s, mid) <= avail) lo = mid;
+            if (text_width(fm, sub, mid) <= avail) lo = mid;
             else hi = mid - 1;
         }
-        while (lo > 0 && ((u8)s[lo] & 0xC0) == 0x80) lo--;
+        while (lo > 0 && ((u8)sub[lo] & 0xC0) == 0x80) lo--;
         lim = lo;
     }
+    int end_off = slice_off + lim;
     f32 px = 0;
-    for (int k = 0; k < ns && sp[k].s < lim; k++) {
-        const char *t = s + sp[k].s;
-        int n = MIN(sp[k].n, lim - sp[k].s);
+    for (int k = 0; k < ns && sp[k].s < end_off; k++) {
+        int a = MAX(sp[k].s, slice_off), b = MIN(sp[k].s + sp[k].n, end_off);
+        if (b <= a) continue;
+        const char *t = s + a;
+        int n = b - a;
         bool blank = true;
         for (int q = 0; q < n && blank; q++) blank = t[q] == ' ';
         if (!blank) draw_text(fm, x + px, y, t, n, sp[k].c ? C(pal[sp[k].c]) : plain);
         px += text_width(fm, t, n);
     }
     if (cut) draw_text(fm, x + px, y, ELLIPSIS, 3, plain);
+}
+
+// Draws one (tab-expanded) line of pv's text in colour; idx counts lines from the start of pv->text.
+static void syn_draw(Font *fm, f32 x, f32 y, f32 maxw, const char *s, int len, const PreviewResult *pv, int idx, Color plain) {
+    syn_draw_slice(fm, x, y, maxw, s, len, 0, len, pv, idx, plain, true);
 }
 
 _Static_assert(ARRAY_COUNT(SYN_LANGS) == SL_COUNT, "SL_ enum out of step");

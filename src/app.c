@@ -698,6 +698,7 @@ static struct {
     const void *ql_placed; // the preview it was scrolled to the matching line for (contents search)
     Rect r_ql;       // its card (a click outside closes it)
     Rect r_ql_open;  // its Open button (what Enter does)
+    Rect r_ql_wrap;  // its Wrap toggle button (text / code previews)
     Rect r_ql_track, r_ql_thumb; // its text's scrollbar
     int ql_total, ql_vis;        //   lines in the text / on screen
     bool ql_drag;                //   the thumb held
@@ -14014,7 +14015,15 @@ static bool mdv_busy(void);
 static void mdv_draw(Rect b, f32 icon_x, f32 icon_y, f32 icon_s, const char *name);
 static bool mdv_wheel(f32 wy);
 static bool mdv_key(SDL_KeyboardEvent *k);
-static bool mdv_click(f32 x, f32 y, int button);
+static bool mdv_click(f32 x, f32 y, int button, int clicks);
+static bool mdv_motion(f32 x, f32 y);
+static bool mdv_up(void);
+static void qlt_reset(void);
+static void qlt_free(void);
+static bool qlt_key(SDL_KeyboardEvent *k);
+static bool qlt_click(f32 x, f32 y, int button, int clicks);
+static bool qlt_motion(f32 x, f32 y);
+static bool qlt_up(void);
 // Quick Look's archive viewer (arcview.c, included after render.c)
 static void arcv_close(void);
 static bool arcv_sync(const char *path);
@@ -14053,6 +14062,7 @@ static void ql_toggle(void) {
     if (!A.ql_on) arcv_close();
     if (!A.ql_on) fontv_close();
     if (!A.ql_on) imgv_close();
+    qlt_reset();
     A.ql_scroll = 0;
     A.ql_placed = NULL;
     A.ql_drag = false;
@@ -14067,6 +14077,7 @@ static void preview_done_cb(void *arg) {
     PreviewResult *r = arg;
     if (r->gen != A.pv_gen) { preview_result_free(r); return; }
     syn_close(); // (its line states belong to the preview going away)
+    qlt_free();
     preview_result_free(A.pv);
     if (A.pv_tex) { SDL_DestroyTexture(A.pv_tex); A.pv_tex = NULL; }
     if (r->kind == PV_IMAGE && r->rgba) {
