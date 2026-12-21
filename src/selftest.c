@@ -1230,6 +1230,31 @@ static int run_selftest_m4(void) {
     st_key(SDLK_P, SDL_KMOD_CTRL | SDL_KMOD_SHIFT);
     st_wait_pal();
     ST_CHECK(A.pal_open && A.pal_n == (int)ARRAY_COUNT(g_cmds) && g_pal_items[0].kind == PI_CMD);
+    { // the wheel scrolls the list and the highlight stays on the row under the pointer (no snapping back)
+        st_frames(1);
+        f32 rh = roundf(S(40)), rx = A.pal_list.x + S(60), ry = A.pal_list.y + rh * 2.5f; // over the third row
+        st_mouse(SDL_EVENT_MOUSE_MOTION, rx, ry, 0, 0, 0);
+        ST_CHECK(A.pal_sel == 2 && A.pal_top == 0);
+        SDL_MouseWheelEvent wv;
+        SDL_zero(wv);
+        wv.mouse_x = rx, wv.mouse_y = ry, wv.y = -1;
+        on_wheel(&wv);
+        st_frames(2);
+        ST_CHECK(A.pal_top == 3 && A.pal_sel == 5);
+        wv.y = 1;
+        on_wheel(&wv);
+        st_frames(2);
+        ST_CHECK(A.pal_top == 0 && A.pal_sel == 2);
+        f32 iy = A.pal_r.y + S(20); // over the query field: the highlight comes along on the first row still shown
+        st_mouse(SDL_EVENT_MOUSE_MOTION, rx, iy, 0, 0, 0);
+        wv.mouse_y = iy, wv.y = -2;
+        on_wheel(&wv);
+        st_frames(2);
+        ST_CHECK(A.pal_top == 6 && A.pal_sel == 6);
+        st_key(SDLK_UP, SDL_KMOD_NONE); // the keys still move it, and the list follows
+        st_frames(1);
+        ST_CHECK(A.pal_sel == 5 && A.pal_top == 5);
+    }
     st_type("splt");
     st_wait_pal();
     ST_CHECK(A.pal_n > 0 && (g_pal_items[0].cmd == CMD_SPLIT || g_pal_items[0].cmd == CMD_SPLIT_DOWN));

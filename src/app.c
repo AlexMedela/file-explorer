@@ -6,6 +6,7 @@ extern char **environ;
 #define APP_NAME "File Explorer" // system-facing name: window title, launcher, tray
 #define APP_LABEL "Explorer"   // shown next to the logo inside the app
 #define APP_VERSION "0.15.0"    // bumped with each tagged release
+#define PAL_VIS 10              // command palette: rows shown at most (more scroll)
 
 typedef struct { f32 x, y, w, h; } Rect;
 static inline bool in_rect(Rect r, f32 x, f32 y) { return x >= r.x && y >= r.y && x < r.x + r.w && y < r.y + r.h; }
@@ -660,7 +661,7 @@ static struct {
     TextEdit pal_te;
     char pal_last[PATH_MAX];
     u32 pal_gen;
-    int pal_n, pal_sel, pal_top;
+    int pal_n, pal_sel, pal_top; // (PAL_VIS rows shown at most)
     Rect pal_r, pal_list, pal_track, pal_thumb;
     bool pal_drag;
     f32 pal_drag_off;
@@ -13718,6 +13719,17 @@ static void pal_run(int i, bool new_tab) {
 static void pal_move(int d) {
     if (!A.pal_n) return;
     A.pal_sel = CLAMP(A.pal_sel + d, 0, A.pal_n - 1);
+    A.redraw = true;
+}
+
+// Scrolls the list (wheel, scrollbar) with the highlight along: on the row under the pointer when it's over the list,
+// else the nearest row still shown (draw_palette keeps the highlight in view, so it would pull the list back).
+static void pal_scroll_to(int top) {
+    if (!A.pal_n) return;
+    int vis = MIN(A.pal_n, PAL_VIS);
+    A.pal_top = CLAMP(top, 0, MAX(0, A.pal_n - vis));
+    int under = A.mouse_in && in_rect(A.pal_list, A.mx, A.my) ? A.pal_top + (int)((A.my - A.pal_list.y) / roundf(S(40))) : -1;
+    A.pal_sel = under >= 0 && under < A.pal_n ? under : CLAMP(A.pal_sel, A.pal_top, MIN(A.pal_n, A.pal_top + vis) - 1);
     A.redraw = true;
 }
 
