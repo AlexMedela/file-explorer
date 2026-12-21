@@ -82,7 +82,7 @@ static const OptDef g_opts[] = {
     {OC_BEHAVIOUR, OK_BOOL, OPT_FOLDER_SIZES, "Calculate folder sizes", "Fill the Size column for folders in the background"},
     {OC_BEHAVIOUR, OK_BOOL, OPT_GIT_STATUS, "Git status", "Mark changed, new and ignored files in Git repositories; branch in the status bar"},
     {OC_BEHAVIOUR, OK_BOOL, OPT_SEARCH_SUB, "Search in subfolders", "Default for the search bar toggle (Alt+R)"},
-    {OC_BEHAVIOUR, OK_BOOL, OPT_PREVIEW, "Preview panel", "Show the preview panel (Space / Ctrl+I)"},
+    {OC_BEHAVIOUR, OK_BOOL, OPT_PREVIEW, "Preview panel", "Show the preview panel (Ctrl+I; Space for Quick Look)"},
     {OC_BEHAVIOUR, OK_BOOL, OPT_RESTORE, "Restore tabs on startup", "Reopen the panels and tabs from last time"},
     {OC_BEHAVIOUR, OK_BOOL, OPT_HIDE_SINGLE_TAB, "Hide tab bar with one tab", "Give the tab row back to the folder while only one tab is open; it returns as soon as you open another"},
     {OC_BEHAVIOUR, OK_BOOL, OPT_SINGLE_INSTANCE, "Open in the running window", "Folders opened from other apps or the terminal become tabs here"},
@@ -1964,18 +1964,26 @@ static f32 opt_draw_actions(f32 x, f32 y, f32 w, Rect list, const char *q) {
     return y;
 }
 
-static f32 opt_draw_menus(f32 x, f32 y, f32 w, Rect list) {
+static f32 opt_draw_menus(f32 x, f32 y, f32 w, Rect list, const char *q) {
     Font *f = &A.font;
     f32 rh = roundf(S(46));
-    y = props_heading(x, y, "Show in right-click menus");
-    props_card(x, y, w, MENU_TOGGLES, rh, 0);
-    for (int i = 0; i < MENU_TOGGLES; i++, y += rh) {
-        if (y + rh <= list.y || y >= list.y + list.h) continue;
+    bool all = !q[0] || strcasestr("context menus", q) != NULL;
+    int cnt = 0;
+    for (int i = 0; i < MENU_TOGGLES; i++)
+        if (all || strcasestr(g_menu_toggles[i].label, q)) cnt++;
+    if (!cnt) return y;
+    if (!q[0]) y = props_heading(x, y, "Show in right-click menus");
+    props_card(x, y, w, cnt, rh, 0);
+    for (int i = 0; i < MENU_TOGGLES; i++) {
         const char *l = g_menu_toggles[i].label;
-        draw_text_fit(f, x + S(16), text_y(f, y, rh), w - roundf(S(100)), l, (int)strlen(l), C(COL_TEXT), 0);
-        Rect t = {x + w - roundf(S(54)), roundf(y + rh * 0.5f - S(10)), roundf(S(40)), roundf(S(20))};
-        opt_toggle_draw(t, !g_menu_hidden[i], opt_hover(t));
-        opt_hit(t, HP_MENU_TOGGLE, -1, i);
+        if (!all && !strcasestr(l, q)) continue;
+        if (y + rh > list.y && y < list.y + list.h) {
+            draw_text_fit(f, x + S(16), text_y(f, y, rh), w - roundf(S(100)), l, (int)strlen(l), C(COL_TEXT), 0);
+            Rect t = {x + w - roundf(S(54)), roundf(y + rh * 0.5f - S(10)), roundf(S(40)), roundf(S(20))};
+            opt_toggle_draw(t, !g_menu_hidden[i], opt_hover(t));
+            opt_hit(t, HP_MENU_TOGGLE, -1, i);
+        }
+        y += rh;
     }
     return y;
 }
@@ -2086,8 +2094,17 @@ static void options_draw(void) {
     }
 
     if (!q[0] && g_opt.cat == OC_MENUS) {
-        y = opt_draw_menus(cx, y, cwid, list) + gap;
+        y = opt_draw_menus(cx, y, cwid, list, q) + gap;
         shown++;
+    } else if (q[0]) {
+        bool all = strcasestr("context menus", q) != NULL;
+        int nm = 0;
+        for (int i = 0; i < MENU_TOGGLES; i++) nm += all || strcasestr(g_menu_toggles[i].label, q) != NULL;
+        if (nm) {
+            y = props_heading(cx, y, "Context menus");
+            y = opt_draw_menus(cx, y, cwid, list, q) + gap;
+            shown++;
+        }
     }
 
     if (!q[0] && g_opt.cat == OC_ACTIONS) {

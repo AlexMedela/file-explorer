@@ -688,13 +688,16 @@ static int run_selftest_ops(void) {
     st_wait();
     ST_CHECK(st_exists(ST_BASE "/renamed.txt") && !st_exists(ST_BASE "/a.txt"));
     ST_CHECK(!strcmp(st_cursor_name(p), "renamed.txt"));
-    // rename onto an existing name is refused
+    // rename onto an existing name is refused (keeps editor open so the user can fix it)
     st_key(SDLK_F2, SDL_KMOD_NONE);
     st_key(SDLK_A, SDL_KMOD_CTRL);
     on_text("b.txt");
     st_key(SDLK_RETURN, SDL_KMOD_NONE);
     st_wait();
+    ST_CHECK(A.ren_pane == p && !strcmp(A.ren_te.buf, "b.txt"));
     ST_CHECK(st_exists(ST_BASE "/renamed.txt") && st_size(ST_BASE "/b.txt") == 10);
+    st_key(SDLK_ESCAPE, SDL_KMOD_NONE);
+    ST_CHECK(!A.ren_pane);
     // undo rename
     st_key(SDLK_Z, SDL_KMOD_CTRL);
     st_wait();

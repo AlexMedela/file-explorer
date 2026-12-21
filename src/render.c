@@ -1087,7 +1087,7 @@ static void draw_toolbar_content(Pane *p, bool active, bool split) {
             while (start > 0 && p->path[start - 1] != '/') start--;
             int len = c->end - start;
             if (len > 2 && !strncmp(p->path + c->end - 2, "::", 2)) len -= 2; // archive root
-            draw_text_fit(f, c->r.x + roundf(S(8)), ty, pb.x + pb.w - c->r.x - S(12), p->path + start,
+            draw_text_fit(f, c->r.x + roundf(S(8)), ty, MAX(0.f, c->r.w - roundf(S(16))), p->path + start,
                           len, C(last ? COL_TEXT : COL_TEXT_DIM), 0);
         }
         if (!last) {
@@ -3076,6 +3076,8 @@ static void draw_list(Pane *p, bool active) {
                 char msg[400];
                 snprintf(msg, sizeof msg, "Nothing here matches \xE2\x80\x9C%s\xE2\x80\x9D  \xC2\xB7  turn on Subfolders to look deeper", p->search_q);
                 draw_message(p, msg);
+            } else if (p->tf_mode || p->tf_exts[0]) {
+                draw_message(p, "No items match the type filter  \xC2\xB7  click the funnel to clear");
             } else {
                 draw_message(p, L->count ? "Only hidden items here (Ctrl+H to show)" : "This folder is empty");
             }
@@ -3572,7 +3574,7 @@ static void draw_status(void) {
     Pane *p = active_pane();
     Listing *L = p->L;
     Rect s = A.r_status;
-    A.r_xfer = A.r_size = (Rect){0, 0, 0, 0};
+    A.r_xfer = A.r_size = A.r_size_dec = A.r_size_inc = (Rect){0, 0, 0, 0};
     if (picker_active()) { draw_picker_bar(s); return; } // Open / Save / Choose folder bar
     // a terminal tab has its own; the terminal panel keeps the folder's (its view buttons stay where clicks go)
     if (A.ap && A.ap->cur && A.ap->cur->term) { draw_status_term(A.ap->cur->term); return; }
@@ -3635,7 +3637,11 @@ static void draw_status(void) {
         size_t k = strlen(left);
         snprintf(left + k, sizeof left - k, "   \xC2\xB7   showing hidden");
     }
-    f32 left_end = draw_text(f, s.x + S(14), ty, left, (int)strlen(left), C(COL_TEXT_DIM));
+    if (p->tf_mode || p->tf_exts[0]) {
+        size_t k = strlen(left);
+        const char *tl = p->tf_mode == 1 ? "files only" : p->tf_mode == 2 ? "folders only" : "filtered";
+        snprintf(left + k, sizeof left - k, "   \xC2\xB7   %s", tl);
+    }
     char gbranch[160], grest[96];
     bool has_git = git_status_label(p, gbranch, sizeof gbranch, grest, sizeof grest);
     // Options (gear), far right
@@ -3684,19 +3690,24 @@ static void draw_status(void) {
     }
     // size slider: how big the content is in this view (Ctrl+wheel)
     if (!pane_du_on(p) && !pane_snap_on(p) && s.w > S(640)) {
-        f32 sw = roundf(S(80)), kr = roundf(S(5)), i0 = roundf(S(15)), i1 = i0;
-        Rect tr = {bx - S(10) - i1 - S(6) - sw, s.y, sw, s.h};
+        f32 sw = roundf(S(80)), kr = roundf(S(5)), i0 = roundf(S(15)), i1 = i0, zb = roundf(S(22));
+        Rect rinc = {bx - S(6) - zb, s.y + roundf(S(3)), zb, bh};
+        Rect tr = {rinc.x - S(2) - sw, s.y, sw, s.h};
+        Rect rdec = {tr.x - S(2) - zb, s.y + roundf(S(3)), zb, bh};
         A.r_size = tr;
-        bool hv = hot(tr) || A.drag == DRAG_SIZE;
+        A.r_size_dec = rdec;
+        A.r_size_inc = rinc;
+        bool hv = hot(tr) || A.drag == DRAG_SIZE, hdec = hot(rdec), hinc = hot(rinc);
         f32 cy = roundf(s.y + s.h * 0.5f), x0 = tr.x + kr, x1 = tr.x + tr.w - kr;
-        Color ic = hv ? C(COL_TEXT) : C(COL_TEXT_DIM);
-        draw_zoom_icon(tr.x - S(6) - i0 * 0.5f, cy, i0, false, ic); // smaller / bigger on its ends
-        draw_zoom_icon(tr.x + tr.w + S(6) + i1 * 0.5f, cy, i1, true, ic);
+        if (hdec) draw_rrect(rdec.x, rdec.y, rdec.w, rdec.h, S(5), C(COL_FIELD));
+        if (hinc) draw_rrect(rinc.x, rinc.y, rinc.w, rinc.h, S(5), C(COL_FIELD));
+        draw_zoom_icon(rdec.x + rdec.w * 0.5f, cy, i0, false, C(hdec || hv ? COL_TEXT : COL_TEXT_DIM));
+        draw_zoom_icon(rinc.x + rinc.w * 0.5f, cy, i1, true, C(hinc || hv ? COL_TEXT : COL_TEXT_DIM));
         f32 th = MAX(2.f, roundf(S(3))), kx = roundf(x0 + pane_size_t(p) * (x1 - x0));
         draw_rrect(x0, roundf(cy - th * 0.5f), x1 - x0, th, th * 0.5f, C(COL_CONTROL));
         draw_rrect(x0, roundf(cy - th * 0.5f), kx - x0, th, th * 0.5f, C(COL_ACCENT));
         draw_rrect(kx - kr, cy - kr, kr * 2, kr * 2, kr, hv ? C(COL_ACCENT) : C(COL_TEXT2));
-        bx = tr.x - S(6) - i0 - S(4);
+        bx = rdec.x - S(4);
     }
     // transfers (the queue, Ctrl+J): only while there are some, or the queue is open; the bar under the arrows is
     // how far the running ones are
@@ -3722,9 +3733,14 @@ static void draw_status(void) {
         }
         bx = r.x - S(4);
     }
-    int rl = (int)strlen(right);
-    f32 right_x = bx - S(12) - text_width(f, right, rl);
-    draw_text(f, right_x, ty, right, rl, C(COL_TEXT_FAINT));
+    int rl = (int)strlen(right), ll = (int)strlen(left);
+    f32 rw = rl ? text_width(f, right, rl) : 0;
+    f32 left_x = s.x + S(14);
+    f32 left_lim = MAX(0.f, bx - S(12) - left_x - (rl ? rw + S(16) : 0));
+    draw_text_fit(f, left_x, ty, left_lim, left, ll, C(COL_TEXT_DIM), 0);
+    f32 left_end = left_x + MIN(text_width(f, left, ll), left_lim);
+    f32 right_x = bx - S(12) - rw;
+    if (rl && right_x > left_end + S(8)) draw_text(f, right_x, ty, right, rl, C(COL_TEXT_FAINT));
     if (has_git) { // branch icon + name, ahead/behind, changes - between the counts and the timings
         f32 x = left_end + S(22), lim = right_x - S(16);
         f32 cy = roundf(s.y + s.h * 0.5f), t = MAX(1.f, roundf(S(1.2f))), r = roundf(S(2.2f));
@@ -4904,6 +4920,7 @@ static void draw_quicklook(void) {
     f32 m = roundf(S(36)), pad = roundf(S(18)), hh = roundf(S(56));
     f32 maxw = (f32)A.W - m * 2, maxh = (f32)A.H - m * 2, minw = MIN(maxw, roundf(S(520))), minh = MIN(maxh, roundf(S(360)));
     f32 cw = maxw, ch = maxh, sc = 1;
+    bool loading = !special && !pic && !text && (A.pv_due || !pv);
     if (pic) {
         f32 tw = (f32)(pv->src_w > 0 ? pv->src_w : pv->w), th = (f32)(pv->src_h > 0 ? pv->src_h : pv->h);
         f32 bar = imgv_bar_h();
@@ -4919,7 +4936,11 @@ static void draw_quicklook(void) {
             cw = CLAMP(roundf((f32)vw * sc) + pad * 2, MIN(maxw, roundf(S(560))), maxw);
             ch = CLAMP(roundf((f32)vh * sc) + hh + pad * 2 + bar, minh, maxh);
         } else cw = MIN(maxw, roundf(S(560))), ch = minh;
+    } else if (loading && A.ql_last_w > 0) {
+        cw = CLAMP(A.ql_last_w, minw, maxw);
+        ch = CLAMP(A.ql_last_h, minh, maxh);
     } else if (!text && !pdf && !md && !arc && !font) cw = minw, ch = minh;
+    if (!loading) { A.ql_last_w = cw; A.ql_last_h = ch; }
     Rect r = {roundf(((f32)A.W - cw) * 0.5f), roundf(((f32)A.H - ch) * 0.5f), cw, ch};
     A.r_ql = r;
     draw_rrect(r.x, r.y, r.w, r.h, S(12), C(COL_POPUP));

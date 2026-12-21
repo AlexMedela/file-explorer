@@ -292,6 +292,7 @@ static void on_text(const char *text) {
         return;
     }
     if (SDL_GetModState() & (SDL_KMOD_CTRL | SDL_KMOD_ALT)) return;
+    if (A.jump[0] && now_ns() - A.jump_t > 900000000ull) A.jump[0] = 0;
     Pane *p = active_pane();
     if ((text[0] == '/' || text[0] == '~') && !A.jump[0]) { begin_edit(p, text); return; }
     if (text[0] == ' ' && A.q_open) return; // (pauses the highlighted transfer instead, see queue_key)
@@ -624,7 +625,7 @@ static void on_mouse_down_pane(Pane *p, SDL_MouseButtonEvent *b, f32 x, f32 y) {
         p->cur_hidden = false;
         if (A.single_click && b->clicks >= 2) return; // the first click already opened it
         bool was_selected = p->sel[p->order[r]];
-        if (ctrl) {
+        if (ctrl && !shift) {
             sel_set(p, r, !p->sel[p->order[r]]);
             p->cursor = p->anchor = r;
         } else if (on_name && was_selected && !shift) {
@@ -632,7 +633,7 @@ static void on_mouse_down_pane(Pane *p, SDL_MouseButtonEvent *b, f32 x, f32 y) {
             p->cursor = p->anchor = r;
             A.press_collapse = r;
         } else {
-            move_cursor(p, r, shift, false);
+            move_cursor(p, r, shift, ctrl);
         }
         if (on_name && p->sel[p->order[r]]) {
             A.drag = DRAG_ITEMS_PENDING;
@@ -772,6 +773,8 @@ static void on_mouse_down(SDL_MouseButtonEvent *b) {
         if (in_rect(A.r_gear, x, y)) { options_open(); return; }
         if (in_rect(A.r_feat, x, y)) { menu_open_features(active_pane(), 0, 0); return; }
         if (A.r_xfer.w > 0 && in_rect(A.r_xfer, x, y)) { queue_toggle(); return; }
+        if (A.r_size_dec.w > 0 && in_rect(A.r_size_dec, x, y)) { pane_size_step(active_pane(), -1); return; }
+        if (A.r_size_inc.w > 0 && in_rect(A.r_size_inc, x, y)) { pane_size_step(active_pane(), +1); return; }
         if (A.r_size.w > 0 && in_rect(A.r_size, x, y)) { // the size slider: jump there, then follow the pointer
             A.drag = DRAG_SIZE;
             size_slider_at(x);

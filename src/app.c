@@ -663,7 +663,7 @@ static struct {
     bool view_per_folder; // off: a tab keeps its view (layout, icon size) while browsing; new tabs start in def_view
     char icon_theme_name[64]; // from settings, applied once the renderer exists (custom themes are scanned first)
     Rect r_viewbtn[3], r_gear, r_feat, r_xfer;
-    Rect r_size;          // the size slider next to them (track; w 0: not shown)
+    Rect r_size, r_size_dec, r_size_inc; // the size slider and its -/+ buttons (w 0: not shown)
     // columns (shared by all panes)
     int cols[COL_COUNT], ncols;
     f32 colw[COL_COUNT];
@@ -697,6 +697,7 @@ static struct {
     f32 ql_scroll;   // its text, lines scrolled
     const void *ql_placed; // the preview it was scrolled to the matching line for (contents search)
     Rect r_ql;       // its card (a click outside closes it)
+    f32 ql_last_w, ql_last_h; // steady card size while stepping to the next file
     Rect r_ql_open;  // its Open button (what Enter does)
     Rect r_ql_track, r_ql_thumb; // its text's scrollbar
     int ql_total, ql_vis;        //   lines in the text / on screen
@@ -2209,14 +2210,18 @@ static void layout_crumbs(Pane *p) {
     }
     ly->crumbs_elided = first > 1;
     ly->ncrumbs = 0;
-    f32 x = x0;
-    ly->crumbs[ly->ncrumbs++] = (Crumb){{x, ly->pathbar.y + 3, widths[0], ly->pathbar.h - 6}, ly->crumbs_trash ? (int)tl : 1};
-    x += widths[0];
+    f32 x = x0, max_x = x0 + avail;
+    f32 w0 = MIN(widths[0], MAX(S(24), max_x - x));
+    ly->crumbs[ly->ncrumbs++] = (Crumb){{x, ly->pathbar.y + 3, w0, ly->pathbar.h - 6}, ly->crumbs_trash ? (int)tl : 1};
+    x += w0;
     if (first > 1) x += sep + ell;
     for (int i = first; i < n; i++) {
         x += sep;
-        ly->crumbs[ly->ncrumbs++] = (Crumb){{x, ly->pathbar.y + 3, widths[i], ly->pathbar.h - 6}, ends[i]};
-        x += widths[i];
+        f32 rem = max_x - x;
+        if (rem < S(12)) break;
+        f32 wi = MIN(widths[i], rem);
+        ly->crumbs[ly->ncrumbs++] = (Crumb){{x, ly->pathbar.y + 3, wi, ly->pathbar.h - 6}, ends[i]};
+        x += wi;
     }
 }
 
@@ -4033,7 +4038,7 @@ static void move_cursor(Pane *p, i64 pos, bool shift, bool ctrl) {
     if (!p->order || !p->count) return;
     pos = CLAMP(pos, 0, (i64)p->count - 1);
     if (shift && p->anchor >= 0) {
-        sel_clear(p);
+        if (!ctrl) sel_clear(p);
         i64 a = MIN(p->anchor, pos), b = MAX(p->anchor, pos);
         for (i64 i = a; i <= b; i++) sel_set(p, i, true);
     } else {
@@ -6186,14 +6191,13 @@ static void begin_rename(Pane *p, i64 pos) {
 
 static void commit_rename(void) {
     Pane *p = A.ren_pane;
-    A.ren_pane = NULL;
     A.redraw = true;
-    if (!p || p->L != A.ren_L || !pane_exists(p)) return;
+    if (!p || p->L != A.ren_L || !pane_exists(p)) { A.ren_pane = NULL; return; }
     Entry *e = &p->L->entries[A.ren_entry];
     char nn[PATH_MAX];
     snprintf(nn, sizeof nn, "%s", A.ren_te.buf);
     const char *base = rel_base(e->name);
-    if (!strcmp(nn, base)) return;
+    if (!strcmp(nn, base)) { A.ren_pane = NULL; return; }
     if (!nn[0] || strchr(nn, '/') || !strcmp(nn, ".") || !strcmp(nn, "..") || strlen(nn) > NAME_MAX) {
         toast("\xE2\x80\x9C%s\xE2\x80\x9D isn't a valid name", nn);
         return;
@@ -6203,13 +6207,18 @@ static void commit_rename(void) {
     parent_of(from, dir, sizeof dir);
     path_join(to, sizeof to, dir, nn);
     if (rename_noreplace(AT_FDCWD, from, AT_FDCWD, to)) {
-        int e = errno;
+        int err = errno;
         char what[NAME_MAX * 2 + 64];
         snprintf(what, sizeof what, "Can't rename \xE2\x80\x9C%s\xE2\x80\x9D", base);
-        if (e == EACCES || e == EPERM) admin_offer(OP_RENAME, from, to, what, e);
-        else toast("Can't rename: %s", e == EEXIST ? "an item with that name already exists" : strerror(e));
+        if (err == EACCES || err == EPERM) {
+            A.ren_pane = NULL;
+            admin_offer(OP_RENAME, from, to, what, err);
+        } else {
+            toast("Can't rename: %s", err == EEXIST ? "an item with that name already exists" : strerror(err));
+        }
         return;
     }
+    A.ren_pane = NULL;
     char *a[1] = {from}, *b[1] = {to};
     undo_push(U_RENAME, a, b, NULL, 1);
     refresh_after(b, 1, NULL, 0);
@@ -8239,14 +8248,18 @@ static void menu_open(Pane *p, f32 x, f32 y, bool on_item) {
                 menu_add("New file inside", "", ACT_NEW_FILE_IN, true);
             }
         }
+        bool ro = pane_is_archive(p) || snap_in(p->path);
+        bool trash = pane_is_trash(p);
         menu_sep();
-        menu_add("Cut", "Ctrl+X", ACT_CUT, true);
+        menu_add("Cut", "Ctrl+X", ACT_CUT, !ro && !trash);
         menu_add("Copy", "Ctrl+C", ACT_COPY, true);
-        menu_add("Paste", "Ctrl+V", ACT_PASTE, has_clip);
+        menu_add("Paste", "Ctrl+V", ACT_PASTE, has_clip && !ro && !trash);
         menu_sep();
-        menu_add(p->sel_count > 1 ? "Batch rename\xE2\x80\xA6" : "Rename", "F2", ACT_RENAME, true);
-        menu_add("Move to Trash", "Del", ACT_TRASH, true);
-        menu_add("Delete permanently", "Shift+Del", ACT_DELETE, true);
+        menu_add(p->sel_count > 1 ? "Batch rename\xE2\x80\xA6" : "Rename", "F2", ACT_RENAME, !ro && !trash);
+        if (!trash) {
+            menu_add("Move to Trash", "Del", ACT_TRASH, !ro);
+            menu_add("Delete permanently", "Shift+Del", ACT_DELETE, !ro);
+        }
         menu_sep();
         if (dir) {
             char t[PATH_MAX];
@@ -8282,10 +8295,12 @@ static void menu_open(Pane *p, f32 x, f32 y, bool on_item) {
             menu_add("Empty Trash", "", ACT_TRASH_EMPTY, p->order && p->L->count > 0);
             menu_sep();
         }
-        menu_add("New folder", "Ctrl+Shift+N", ACT_NEW_FOLDER, true);
-        menu_add("New file", "Ctrl+Alt+N", ACT_NEW_FILE, true);
+        bool ro = pane_is_archive(p) || snap_in(p->path);
+        bool trash = pane_is_trash(p);
+        menu_add("New folder", "Ctrl+Shift+N", ACT_NEW_FOLDER, !ro && !trash);
+        menu_add("New file", "Ctrl+Alt+N", ACT_NEW_FILE, !ro && !trash);
         menu_sep();
-        menu_add("Paste", "Ctrl+V", ACT_PASTE, has_clip);
+        menu_add("Paste", "Ctrl+V", ACT_PASTE, has_clip && !ro && !trash);
         menu_add("Select all", "Ctrl+A", ACT_SELECT_ALL, p->count > 0);
         menu_add("Undo", "Ctrl+Z", ACT_UNDO, A.nundo > 0);
         menu_sep();
@@ -13125,7 +13140,10 @@ static void run_command(int id) {
     case CMD_FORWARD: pane_history(p, +1); break;
     case CMD_UP: pane_up(p); break;
     case CMD_HOME: pane_navigate(p, getenv("HOME") ? getenv("HOME") : "/", true); break;
-    case CMD_SEARCH: search_focus(p); break;
+    case CMD_SEARCH:
+        if (A.search_contents && !(p->L && p->L->is_content)) search_set_contents(p, false);
+        search_focus(p);
+        break;
     case CMD_SEARCH_SUBFOLDERS: search_toggle_recursive(p); break;
     case CMD_SEARCH_CONTENTS: search_focus_contents(p); break;
     case CMD_CS_TOGGLE: search_set_contents(p, !A.search_contents); if (!A.search_pane) search_focus(p); break;
@@ -14054,6 +14072,7 @@ static void ql_toggle(void) {
     if (!A.ql_on) fontv_close();
     if (!A.ql_on) imgv_close();
     A.ql_scroll = 0;
+    A.ql_last_w = A.ql_last_h = 0;
     A.ql_placed = NULL;
     A.ql_drag = false;
     A.pv_want[0] = 0;
