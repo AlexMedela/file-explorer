@@ -432,46 +432,6 @@ static void mv_fmt_time(f64 t, char *out, size_t cap) {
     else snprintf(out, cap, "%d:%02d", m, s % 60);
 }
 
-static void mv_icon_pause(f32 x, f32 y, f32 s, Color c) {
-    f32 w = roundf(s * 0.28f);
-    draw_rrect(roundf(x + s * 0.16f), y + roundf(s * 0.12f), w, roundf(s * 0.76f), S(1.5f), c);
-    draw_rrect(roundf(x + s * 0.84f) - w, y + roundf(s * 0.12f), w, roundf(s * 0.76f), S(1.5f), c);
-}
-
-static void mv_icon_speaker(f32 x, f32 y, f32 s, bool muted, int level, Color c) {
-    f32 t = MAX(1.5f, S(1.6f));
-    draw_rect(roundf(x + s * 0.08f), roundf(y + s * 0.36f), roundf(s * 0.2f), roundf(s * 0.28f), c);
-    for (int i = 0; i < 5; i++) { // the cone, as widening slices
-        f32 ix = x + s * (0.28f + i * 0.04f), hh = s * (0.16f + i * 0.07f);
-        draw_rect(roundf(ix), roundf(y + s * 0.5f - hh), roundf(s * 0.05f), roundf(hh * 2), c);
-    }
-    if (muted) {
-        draw_line(x + s * 0.66f, y + s * 0.36f, x + s * 0.92f, y + s * 0.64f, t, c);
-        draw_line(x + s * 0.66f, y + s * 0.64f, x + s * 0.92f, y + s * 0.36f, t, c);
-        return;
-    }
-    if (level >= 1) draw_line(x + s * 0.64f, y + s * 0.38f, x + s * 0.64f, y + s * 0.62f, t, c);
-    if (level >= 2) draw_line(x + s * 0.78f, y + s * 0.28f, x + s * 0.78f, y + s * 0.72f, t, c);
-    if (level >= 3) draw_line(x + s * 0.92f, y + s * 0.18f, x + s * 0.92f, y + s * 0.82f, t, c);
-}
-
-static void mv_icon_loop(f32 x, f32 y, f32 s, Color c) {
-    f32 t = MAX(1.5f, S(1.6f));
-    f32 x1 = x + s * 0.17f, x2 = x + s * 0.83f;
-    f32 y1 = y + s * 0.30f, y2 = y + s * 0.70f;
-    f32 ah = s * 0.16f;
-    // top right-pointing arrow with left up-leg
-    draw_line(x1, y + s * 0.45f, x1, y1, t, c);
-    draw_line(x1, y1, x2 - ah * 0.25f, y1, t, c);
-    draw_line(x2 - ah, y1 - ah, x2, y1, t, c);
-    draw_line(x2 - ah, y1 + ah, x2, y1, t, c);
-    // bottom left-pointing arrow with right down-leg
-    draw_line(x2, y + s * 0.55f, x2, y2, t, c);
-    draw_line(x2, y2, x1 + ah * 0.25f, y2, t, c);
-    draw_line(x1 + ah, y2 - ah, x1, y2, t, c);
-    draw_line(x1 + ah, y2 + ah, x1, y2, t, c);
-}
-
 static void mv_slider(Rect r, f32 frac, bool hot, Color fill) { // a thin track, its filled part and a knob
     f32 th = roundf(S(hot ? 6 : 4)), ty = roundf(r.y + (r.h - th) * 0.5f), fx = roundf(r.x + r.w * CLAMP(frac, 0.f, 1.f));
     draw_rrect(r.x, ty, r.w, th, th * 0.5f, C(COL_CONTROL));
@@ -532,7 +492,7 @@ static void medv_draw(Rect b, f32 icon_x, f32 icon_y, f32 icon_s, const char *na
     draw_rrect(x, y, h, h, h * 0.5f, C(hv ? COL_ACCENT_HOVER : COL_ACCENT));
     f32 is = roundf(S(14));
     if (g_mv.paused || g_mv.eof) draw_ui_icon(UI_PLAY, roundf(x + (h - is) * 0.5f + S(1)), roundf(y + (h - is) * 0.5f), is, C(COL_ON_ACCENT));
-    else mv_icon_pause(roundf(x + (h - is) * 0.5f), roundf(y + (h - is) * 0.5f), is, C(COL_ON_ACCENT));
+    else draw_ui_icon(UI_PAUSE, roundf(x + (h - is) * 0.5f), roundf(y + (h - is) * 0.5f), is, C(COL_ON_ACCENT));
     {
         const char *pt = (g_mv.paused || g_mv.eof) ? "Play (K)" : "Pause (K)";
         fit_tip_offer_box(g_mv.r_play.x, g_mv.r_play.y, h, h, pt, (int)strlen(pt));
@@ -562,15 +522,15 @@ static void medv_draw(Rect b, f32 icon_x, f32 icon_y, f32 icon_s, const char *na
         draw_rrect(g_mv.r_loop.x, y, h, h, S(6), C(COL_CONTROL_HOVER));
     }
     f32 ss = roundf(S(18));
-    mv_icon_loop(roundf(g_mv.r_loop.x + (h - ss) * 0.5f), roundf(y + (h - ss) * 0.5f), ss, C(A.ql_loop ? COL_ACCENT : COL_TEXT));
+    draw_ui_icon(UI_REPEAT, roundf(g_mv.r_loop.x + (h - ss) * 0.5f), roundf(y + (h - ss) * 0.5f), ss, C(A.ql_loop ? COL_ACCENT : COL_TEXT));
     {
         const char *lt = A.ql_loop ? "Loop: On (R)" : "Loop: Off (R)";
         fit_tip_offer_box(g_mv.r_loop.x, g_mv.r_loop.y, h, h, lt, (int)strlen(lt));
     }
     bool mh = hand_if(A.mouse_in && in_rect(g_mv.r_mute, A.mx, A.my));
     if (mh) draw_rrect(g_mv.r_mute.x, y, h, h, S(6), C(COL_CONTROL_HOVER));
-    int lvl = A.ql_volume == 0 ? 0 : A.ql_volume < 34 ? 1 : A.ql_volume < 67 ? 2 : 3;
-    mv_icon_speaker(roundf(g_mv.r_mute.x + (h - ss) * 0.5f), roundf(y + (h - ss) * 0.5f), ss, A.ql_mute || !A.ql_volume, lvl, C(COL_TEXT));
+    int spk = A.ql_mute || !A.ql_volume ? UI_VOLUME_X : A.ql_volume < 34 ? UI_VOLUME : A.ql_volume < 67 ? UI_VOLUME_1 : UI_VOLUME_2;
+    draw_ui_icon(spk, roundf(g_mv.r_mute.x + (h - ss) * 0.5f), roundf(y + (h - ss) * 0.5f), ss, C(COL_TEXT));
     {
         const char *mt = A.ql_mute ? "Unmute (M)" : "Mute (M)";
         fit_tip_offer_box(g_mv.r_mute.x, g_mv.r_mute.y, h, h, mt, (int)strlen(mt));
