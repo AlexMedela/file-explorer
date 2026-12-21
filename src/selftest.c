@@ -1794,15 +1794,31 @@ static int run_selftest_m5(void) {
         strv_free(cp, cn);
         clip_clear();
     }
-    st_key(SDLK_DELETE, SDL_KMOD_NONE); // moves the previewed file to Trash while Quick Look stays open
+    st_key(SDLK_DELETE, SDL_KMOD_NONE); // moves the previewed file to Trash and closes Quick Look (not on to the next file)
     st_wait_ops();
-    ST_CHECK(A.ql_on && !st_exists(M5_BASE "/photo.bmp"));
+    ST_CHECK(!A.ql_on && !st_exists(M5_BASE "/photo.bmp"));
     do_action(p, ACT_UNDO); // restore it for the rest of the suite
     st_wait_ops();
     st_wait();
     ST_CHECK(st_exists(M5_BASE "/photo.bmp"));
-    st_key(SDLK_SPACE, SDL_KMOD_NONE);
+    st_select(p, "photo.bmp");
     on_text(" ");
+    ST_CHECK(A.ql_on);
+    st_key(SDLK_DELETE, SDL_KMOD_SHIFT); // delete permanently: Quick Look closes, the question shows over the folder
+    ST_CHECK(!A.ql_on && A.dlg.open);
+    st_key(SDLK_ESCAPE, SDL_KMOD_NONE);
+    ST_CHECK(!A.dlg.open && st_exists(M5_BASE "/photo.bmp"));
+    { // while it's up, what's under the card doesn't choose the pointer (no hand / I-beam / resize arrows from it)
+        on_text(" ");
+        ST_CHECK(A.ql_on);
+        Rect pb = p->ly.pathbar; // (a text field: the I-beam, without the card)
+        st_mouse(SDL_EVENT_MOUSE_MOTION, pb.x + pb.w * 0.5f, pb.y + pb.h * 0.5f, 0, 0, 0);
+        st_frames(1);
+        bool on_card = in_rect(A.r_ql, A.mx, A.my);
+        ST_CHECK(on_card || (!A.ptr_text && !A.ptr_hand && !A.cursor_ew));
+        st_key(SDLK_ESCAPE, SDL_KMOD_NONE);
+        ST_CHECK(!A.ql_on);
+    }
     ST_CHECK(!A.ql_on && A.preview_on);
     st_select(p, "notes.txt");
     on_text(" ");
