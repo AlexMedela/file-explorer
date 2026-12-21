@@ -224,7 +224,13 @@ static void draw_ribbon(Pane *p) {
             if (v) draw_chevron(b.x + b.w * 0.5f, b.y + b.h - roundf(S(8)), S(6), 3, MAX(1.f, S(1.2f)), ic);
             else draw_chevron(b.x + b.w - roundf(S(9)), b.y + b.h * 0.5f, S(6), 3, MAX(1.f, S(1.2f)), ic);
         }
-        if (!clip || hot(g_rb.win)) fit_tip_offer_box(b.x, b.y, b.w, b.h, it->label, (int)strlen(it->label)); // (its name, after a moment)
+        if (!clip || hot(g_rb.win)) {
+            const char *sc = keymap_label(it->act);
+            char tip[128];
+            if (sc && sc[0]) snprintf(tip, sizeof tip, "%s (%s)", it->label, sc);
+            else snprintf(tip, sizeof tip, "%s", it->label);
+            fit_tip_offer_box(b.x, b.y, b.w, b.h, tip, (int)strlen(tip)); // (its name + shortcut, after a moment)
+        }
     }
     if (clip) draw_clip_pop(cs);
     for (int k = 0; k < 2 && g_rb.prev.w > 0; k++) { // Scroll: the arrows (faint at the end they can't go past)
