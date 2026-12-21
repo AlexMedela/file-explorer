@@ -35,14 +35,14 @@ tried if the previous one is unavailable or cannot draw.
 | FTP share root (mounted) | `folder-remote-ftp.svg` -> generic cascade below | `folder-remote-ftp`, then generic desktop cascade below | `folder-server`, or `folder-shared` when the built-in theme draws the server folder as the ordinary folder | FTP filesystem mount types, including curlftpfs. |
 | NFS share root (local export or mounted) | `folder-remote-nfs.svg` -> generic cascade below | `folder-remote-nfs`, then generic desktop cascade below | `folder-server`, or `folder-shared` when the built-in theme draws the server folder as the ordinary folder | Local exports/etab and NFS mount types. A path below the export root is not itself a share root. |
 | rclone server mount root in the file pane (SFTP, FTP, SMB, WebDAV, HTTP) | as the share root of that protocol above | as the share root of that protocol above | as the share root of that protocol above | Decided by the remote's rclone type; file-pane mount roots only. Cloud row/tab icons use the rows below. |
-| rclone/cloud service mount root in the file pane | `folder-cloud.svg` -> generic cascade below | `folder-cloud` and its desktop aliases, then generic desktop cascade below | `folder-shared` | Cloud services (Google Drive, OneDrive, iCloud, Dropbox, S3...) and rclone mounts of an unknown remote; folders inside a cloud root are ordinary folders. File-pane mount roots only. |
+| rclone/cloud service mount root in the file pane | `folder-cloud.svg` -> generic cascade below | `folder-cloud` -> `folder-remote` -> `folder-network`, then generic desktop cascade below | `folder-shared` | Cloud services (Google Drive, OneDrive, iCloud, Dropbox, S3...) and rclone mounts of an unknown remote; folders inside a cloud root are ordinary folders. File-pane mount roots only. |
 | WebDAV share root | generic cascade below | generic desktop cascade below | `folder-public` | Apache DAV directories and `davfs` mount types; no protocol-specific candidate. |
 | Other detected share | generic cascade below | generic desktop cascade below | `folder-shared` | A mounted remote with no recognised protocol-specific candidate (for example 9p, AFS, Ceph, Gluster, S3, GVfs). |
 | Generic network location in tab and sidebar | `network-server.svg` -> selected network icon | `network-server` aliases, then selected network icon | Built-in network icon | Both surfaces use the same helper and candidate order. |
 | Mapped cloud service row/tab (rclone type in `g_cloud_types`) | `folder-cloud.svg` -> service logo | service logo (skips the `folder-cloud` folder cascade) | service logo | Google Drive, iCloud Drive, OneDrive, Dropbox, S3, Azure, Google Cloud, crypt, local; sidebar and tab share selection. |
 | rclone server remote row/tab (SFTP, FTP, HTTP, SMB) | `network-server.svg` (generic icons only) -> protocol logo | `network-server` aliases -> protocol logo if none draw | protocol logo (`server`, `network`, `nas`) | System routes these generic server remotes through `network-server`; built-in and custom themes keep the protocol's logo or `network-server` override. |
-| WebDAV rclone remote row/tab | `network-server.svg` -> generic network logo | `folder-remote` -> `folder-cloud` -> generic desktop cascade -> cloud logo | generic network logo | System uses the cloud fallback chain and never tries `folder-gdrive`; built-in and custom themes keep the generic network treatment. |
-| Unmapped rclone type row/tab (for example `b2`, `box`, `mega`) | `folder-cloud.svg` -> generic cloud logo | `folder-remote` -> `folder-cloud` -> generic desktop cascade -> cloud logo | generic cloud logo | System uses the same fallback chain as WebDAV, never `folder-gdrive`; built-in and custom themes keep the cloud-folder/service-logo treatment. |
+| WebDAV rclone remote row/tab | `network-server.svg` -> generic network logo | `folder-remote` -> `folder-cloud` -> generic desktop cascade -> cloud logo | generic network logo | System uses the cloud fallback chain; built-in and custom themes keep the generic network treatment. |
+| Unmapped rclone type row/tab (for example `b2`, `box`, `mega`) | `folder-cloud.svg` -> generic cloud logo | `folder-remote` -> `folder-cloud` -> generic desktop cascade -> cloud logo | generic cloud logo | System uses the same fallback chain as WebDAV; built-in and custom themes keep the cloud-folder/service-logo treatment. |
 
 The **generic shared-folder cascade** is attempted in this order until one
 candidate draws:
@@ -60,15 +60,15 @@ the cloud row/tab fallback has a separate chain:
 3. `folder-network`: `folder-network` -> `network-workgroup` -> `folder-remote`
 4. `folder-shared`: `folder-remote` -> `folder`
 5. System cloud row/tab fallback for WebDAV and unmapped rclone types:
-   `folder-remote` -> `folder-cloud` (never `folder-gdrive`).
+   `folder-remote` -> `folder-cloud`.
 
 Type-specific SMB, SSH, FTP, and NFS desktop names are exact candidates with no
 generic alias; if one is missing or cannot draw, the shared-folder cascade is
-tried. `folder-cloud` for file-pane mount roots keeps its existing desktop
-aliases (`folder-cloud` -> `folder-gdrive` -> `folder-remote` -> `folder-network`)
-before that cascade. Mapped cloud service rows/tabs skip the folder cascade
-and draw their service logos directly; System WebDAV and unmapped rclone
-rows/tabs use the separate `folder-remote` -> `folder-cloud` chain above.
+tried. `folder-cloud` for file-pane mount roots keeps its own desktop aliases
+(`folder-cloud` -> `folder-remote` -> `folder-network`) before that cascade.
+Mapped cloud service rows/tabs skip the folder cascade and draw their service
+logos directly; System WebDAV and unmapped rclone rows/tabs use the separate
+`folder-remote` -> `folder-cloud` chain above.
 
 The generic **custom** cascade uses the same order. A custom theme may provide
 `folder-remote.svg`, `folder-publicshare.svg`, or `folder-network.svg` as extra
