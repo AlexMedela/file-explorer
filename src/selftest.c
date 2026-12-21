@@ -1684,6 +1684,29 @@ static int run_selftest_m5(void) {
     ST_CHECK(A.pv->kind == PV_TEXT && A.pv->text && !strncmp(A.pv->text, "line 1\t", 7));
     st_shot("preview-text");
     ST_CHECK(!A.pv_media); // (no media details for text)
+    { // the wheel over its text box scrolls the text (in lines), not stuck at the top; another file starts at its top
+        st_frames(2);
+        ST_CHECK(A.r_pv_text.w > 0 && A.pv_text_total >= 50 && A.pv_text_scroll == 0);
+        if (A.pv_text_total > A.pv_text_vis) {
+            SDL_MouseWheelEvent wv;
+            SDL_zero(wv);
+            wv.mouse_x = A.r_pv_text.x + A.r_pv_text.w * 0.5f, wv.mouse_y = A.r_pv_text.y + S(30), wv.y = -1;
+            f32 pv0 = A.pv_scroll;
+            on_wheel(&wv);
+            for (int k = 0; k < 100 && A.pv_text_scroll < 2.99f; k++) st_frames(1);
+            ST_CHECK(A.pv_text_scroll > 2.99f && A.pv_text_scroll < 3.01f && A.pv_scroll == pv0); // (the panel stays)
+            st_shot("preview-text-scrolled");
+            for (int k = 0; k < 40; k++) { on_wheel(&wv); st_frames(1); }
+            for (int k = 0; k < 100; k++) st_frames(1);
+            ST_CHECK(fabsf(A.pv_text_scroll - (f32)(A.pv_text_total - A.pv_text_vis)) < 0.02f); // (stops at the end)
+            st_select(p, "sub");
+            ST_CHECK(st_wait_cond(c_pv_ready, 3000));
+            st_select(p, "notes.txt");
+            ST_CHECK(st_wait_cond(c_pv_ready, 3000));
+            st_frames(2);
+            ST_CHECK(A.pv_text_scroll == 0);
+        }
+    }
     // folder
     st_select(p, "sub");
     ST_CHECK(st_wait_cond(c_pv_ready, 3000));

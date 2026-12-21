@@ -1200,6 +1200,10 @@ static void wheel_route(SDL_MouseWheelEvent *w, f32 wy) {
         if (d && A.pal_n > PAL_VIS) pal_scroll_to(A.pal_top + d);
         return;
     }
+    if (A.preview_on && A.r_pv_text.w > 0 && A.pv_text_total > A.pv_text_vis && in_rect(A.r_pv_text, w->mouse_x, w->mouse_y)) {
+        glide_by_eps(&A.pv_text_scroll, -wy * 3, (f32)(A.pv_text_total - A.pv_text_vis), 0.01f); // its text, in lines
+        return;
+    }
     if (A.preview_on && in_rect(A.r_preview, w->mouse_x, w->mouse_y)) { // the details panel, when its rows don't fit
         glide_by(&A.pv_scroll, -wy * S(28) * 2, A.pv_content_h - A.r_pv_body.h);
         return;

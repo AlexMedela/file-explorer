@@ -4721,7 +4721,7 @@ static void pv_scroll_end(Rect r, f32 y, f32 pad) {
 }
 
 static void draw_preview(void) {
-    A.r_pv_close = A.r_pv_open = A.r_pv_ql = A.r_pv_track = A.r_pv_thumb = A.r_pv_body = (Rect){0};
+    A.r_pv_close = A.r_pv_open = A.r_pv_ql = A.r_pv_track = A.r_pv_thumb = A.r_pv_body = A.r_pv_text = (Rect){0};
     if (!A.preview_on || !A.ntabs) return;
     Rect r = A.r_preview;
     Pane *p = active_pane();
@@ -4925,18 +4925,31 @@ static void draw_preview(void) {
             f32 lh = roundf(fm->line_h * 1.15f), ty = box.y + S(8);
             f32 gw = text_width(fm, "00000", 5);
             const char *s0 = pv->text;
-            int lineno = pv->first_line > 0 ? pv->first_line : 1;
+            int first_ln = pv->first_line > 0 ? pv->first_line : 1, lineno = first_ln;
             // contents search: the line in the upper third, it and the matches highlighted
             Pane *ap = active_pane();
             const CQuery *cq = ap->L && ap->L->is_content && pv->want_line ? ap->L->cq : NULL;
-            if (pv->want_line) {
-                int vis = (int)((box.h - S(8)) / lh), skip_to = pv->want_line - vis / 3;
-                while (*s0 && lineno < skip_to) {
-                    const char *eol = strchr(s0, '\n');
-                    if (!eol) break;
-                    s0 = eol + 1;
-                    lineno++;
-                }
+            int vis = MAX(1, (int)((box.h - S(8)) / lh)), total = 1;
+            for (const char *c = pv->text; *c; c++) total += *c == '\n';
+            if (A.pv_text_for != pv) { // a new preview: at the match (upper third), else the top
+                A.pv_text_for = pv;
+                A.pv_text_scroll = pv->want_line ? (f32)MAX(0, pv->want_line - vis / 3 - first_ln) : 0.f;
+            }
+            A.pv_text_scroll = CLAMP(A.pv_text_scroll, 0.f, (f32)MAX(0, total - vis));
+            A.r_pv_text = box;
+            A.pv_text_total = total, A.pv_text_vis = vis;
+            int top = (int)A.pv_text_scroll; // (a fraction of a line while it glides)
+            ty -= roundf((A.pv_text_scroll - (f32)top) * lh);
+            while (*s0 && lineno < first_ln + top) {
+                const char *eol = strchr(s0, '\n');
+                if (!eol) break;
+                s0 = eol + 1;
+                lineno++;
+            }
+            if (total > vis) { // where it is in the text (a thin bar; the wheel scrolls)
+                f32 bw = roundf(S(4)), bh = box.h - S(8), th = MAX(roundf(S(24)), bh * (f32)vis / (f32)total);
+                f32 by = box.y + S(4) + (bh - th) * (A.pv_text_scroll / (f32)(total - vis));
+                draw_rrect(box.x + box.w - bw - S(4), by, bw, th, bw * 0.5f, C(COL_SCROLL));
             }
             while (*s0 && ty < box.y + box.h - S(4)) {
                 const char *eol = strchr(s0, '\n');
