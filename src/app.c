@@ -351,7 +351,7 @@ typedef struct Tab {
     int npanes, active;
     Panel *panel; // the panel whose tab bar shows this tab
     Rect r;       // rect in the panel's tab bar
-    bool pinned;  // compact icon-only tab on the left, protected from closing
+    bool pinned;  // kept on the left, protected from closing
     Term *term;   // a terminal tab (its pane just tracks the start folder)
     // the terminal panel under the folder (F4, like Dolphin): lives as long as the tab, shown or not
     Term *dock;
@@ -1276,35 +1276,27 @@ static void layout_panel(Panel *pn, Rect r) {
     f32 right = r.x + header_available_width(r.x, r.y, r.w); // a panel at the top right ends its tabs before the window buttons
     f32 split_x = right - bw - roundf(S(6));
     pn->splitbtn = tb ? (Rect){split_x, by, bw, bw} : (Rect){0};
-    int n = panel_ntabs(pn), npin = 0;
-    for (int i = 0; i < A.ntabs; i++)
-        if (A.tabs[i]->panel == pn && A.tabs[i]->pinned) npin++;
-    int nnorm = n - npin;
+    int n = panel_ntabs(pn);
     bool pills = A.tab_style == TABS_PILLS;
     f32 gap = pills ? roundf(S(4)) : 0; // (cards touch: the open one's flares cover the seams)
     f32 x0 = r.x + roundf(S(6));
     // Measure against the would-be split button even when the band is hidden: tabs_w decides whether a new tab fits.
     f32 avail = split_x - roundf(S(6)) - (bw + roundf(S(4))) - x0;
     pn->tabs_w = avail;
-    f32 pw = roundf(S(42));
-    if (npin && pw * (f32)npin > avail * 0.6f && nnorm) pw = MAX(roundf(S(32)), floorf(avail * 0.6f / (f32)npin));
-    f32 pin_total = npin ? pw * (f32)npin + gap * (f32)(npin - (nnorm ? 0 : 1)) : 0;
-    f32 rem = MAX(0.f, avail - pin_total);
-    f32 tw = nnorm ? MAX(roundf(S(48)), MIN(roundf(S(200)), roundf((rem - gap * (f32)(nnorm - 1)) / (f32)nnorm))) : 0;
-    f32 group = pin_total + (nnorm ? tw * (f32)nnorm + gap * (f32)(nnorm - 1) : 0);
+    f32 tw = n ? MAX(roundf(S(48)), MIN(roundf(S(200)), roundf((avail - gap * (f32)(n - 1)) / (f32)n))) : 0;
+    f32 group = n ? tw * (f32)n + gap * (f32)(n - 1) : 0;
     if (pills) x0 = MAX(x0, MIN(roundf(r.x + (right - r.x - group) * 0.5f), x0 + avail - group)); // centred, clear of + and split
     Rect body = {r.x, bands.content_y, r.w, r.h - (bands.content_y - r.y)};
     pn->body = body;
-    f32 cx = x0;
+    int k = 0;
     f32 pill_h = MIN(tb - roundf(S(18)), roundf(S(28)));
     f32 pill_y = bands.tabs_y + roundf((tb - pill_h) * 0.5f);
     for (int i = 0; i < A.ntabs; i++) {
         Tab *t = A.tabs[i];
         if (t->panel != pn) continue;
-        f32 w_tab = t->pinned ? pw : tw;
-        t->r = pills ? (Rect){cx, pill_y, w_tab, pill_h}
-                     : (Rect){cx, bands.tabs_y + roundf(S(6)), w_tab, tb - roundf(S(6))};
-        cx += w_tab + gap;
+        t->r = pills ? (Rect){x0 + k * (tw + gap), pill_y, tw, pill_h}
+                     : (Rect){x0 + k * tw, bands.tabs_y + roundf(S(6)), tw, tb - roundf(S(6))};
+        k++;
         Rect pb = r; // layout_pane needs the whole panel so the navigation band stays inside its hit rect
         t->dock_r = t->dock_div = t->dock_x = (Rect){0, 0, 0, 0};
         if (t->dock_on && !t->term) { // the terminal panel takes the bottom (the folder keeps at least a little)

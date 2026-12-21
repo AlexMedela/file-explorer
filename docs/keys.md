@@ -28,7 +28,7 @@ Every shortcut can be changed in Options → Keyboard (Ctrl+,).
 | Drag a tab | Onto a tab bar = reorder/move, onto a panel = move there, onto a panel edge = new split (snap overlay); Ctrl+drag duplicates |
 | Shift+F5 / Shift+F6 | Copy / move the selection to the previously active panel |
 | Ctrl+N | New window |
-| Right-click a tab | Duplicate, pin/unpin (compact icon tab, protected from closing), close others/left/right, move to split, open in new window, reopen closed |
+| Right-click a tab | Duplicate, pin/unpin (kept on the left, protected from closing), close others/left/right, move to split, open in new window, reopen closed |
 | Tab / Shift+Tab | Next / previous panel |
 | Ctrl+C / Ctrl+X / Ctrl+V | Copy / cut / paste (interoperates with Nautilus, Dolphin, Thunar…); pasting a copied image (screenshot, browser "Copy image") saves it as a new file |
 | F2 | Rename inline (stem pre-selected) |
