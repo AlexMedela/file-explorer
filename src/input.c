@@ -700,7 +700,7 @@ static void on_mouse_down(SDL_MouseButtonEvent *b) {
             A.pal_drag = true;
             A.pal_drag_off = y - A.pal_thumb.y;
         } else if (b->button == SDL_BUTTON_LEFT && A.pal_track.w > 0 && in_rect(A.pal_track, x, y)) {
-            A.pal_top = CLAMP(A.pal_top + (y < A.pal_thumb.y ? -8 : 8), 0, MAX(0, A.pal_n - 10));
+            pal_scroll_to(A.pal_top + (y < A.pal_thumb.y ? -(PAL_VIS - 2) : PAL_VIS - 2));
         } else if (in_rect(A.pal_list, x, y)) {
             int i = A.pal_top + (int)((y - A.pal_list.y) / roundf(S(40)));
             if (i < A.pal_n && b->button == SDL_BUTTON_LEFT) pal_run(i, SDL_GetModState() & SDL_KMOD_CTRL);
@@ -1052,8 +1052,8 @@ static void on_mouse_motion(SDL_MouseMotionEvent *m) {
     if (A.pal_drag) {
         Rect tr = A.pal_track;
         f32 room = tr.h - A.pal_thumb.h;
-        if (room > 0) A.pal_top = CLAMP((int)roundf((m->y - A.pal_drag_off - tr.y) / room * (f32)MAX(0, A.pal_n - 10)), 0, MAX(0, A.pal_n - 10));
-        A.mx = m->x; A.my = m->y;
+        A.mx = m->x; A.my = m->y; // (on the bar, not the list: the highlight stays on a shown row)
+        if (room > 0) pal_scroll_to((int)roundf((m->y - A.pal_drag_off - tr.y) / room * (f32)MAX(0, A.pal_n - PAL_VIS)));
         A.redraw = true;
         return;
     }
@@ -1192,8 +1192,12 @@ static void wheel_route(SDL_MouseWheelEvent *w, f32 wy) {
         }
         return;
     }
-    if (A.pal_open) {
-        if (A.pal_n > 10 && wy != 0) A.pal_top = CLAMP(A.pal_top - (int)roundf(wy * 3.f), 0, MAX(0, A.pal_n - 10));
+    if (A.pal_open) { // scrolls the list, the highlight stays under the pointer
+        static f32 acc; // (touchpads send fractions of a notch)
+        acc += -wy * 3.f;
+        int d = (int)acc;
+        acc -= (f32)d;
+        if (d && A.pal_n > PAL_VIS) pal_scroll_to(A.pal_top + d);
         return;
     }
     if (A.preview_on && in_rect(A.r_preview, w->mouse_x, w->mouse_y)) { // the details panel, when its rows don't fit
@@ -1224,10 +1228,6 @@ static void wheel_route(SDL_MouseWheelEvent *w, f32 wy) {
         Pane *zp = pane_at(w->mouse_x, w->mouse_y);
         if (zp) pane_size_step(zp, w->y > 0 ? 1 : -1);
         else set_zoom(A.zoom + (w->y > 0 ? 0.1f : -0.1f));
-        return;
-    }
-    if (A.pal_open) {
-        pal_move(w->y < 0 ? 3 : -3);
         return;
     }
     if (in_rect(A.r_sidebar, w->mouse_x, w->mouse_y)) {

@@ -4571,7 +4571,7 @@ static void draw_palette(void) {
     draw_rect(0, 0, (f32)A.W, (f32)A.H, CA(0x000000, 0.35f));
     Font *f = &A.font, *fs = &A.font_small;
     f32 w = roundf(MIN(S(680), A.W - S(60))), ih = roundf(S(44)), rh = roundf(S(40));
-    int vis = MIN(A.pal_n, 10);
+    int vis = MIN(A.pal_n, PAL_VIS);
     f32 h = ih + (A.pal_n ? vis * rh + S(12) : roundf(S(44)));
     f32 x = roundf((A.W - w) * 0.5f), y = roundf(A.r_content.y + S(24));
     A.pal_r = (Rect){x, y, w, h};
@@ -4607,10 +4607,8 @@ static void draw_palette(void) {
         return;
     }
     A.pal_top = CLAMP(A.pal_top, 0, MAX(0, A.pal_n - vis));
-    if (!A.pal_drag) {
-        if (A.pal_sel < A.pal_top) A.pal_top = A.pal_sel;
-        if (A.pal_sel >= A.pal_top + vis) A.pal_top = A.pal_sel - vis + 1;
-    }
+    if (A.pal_sel < A.pal_top) A.pal_top = A.pal_sel; // (the keys move the highlight; scrolling takes it along)
+    if (A.pal_sel >= A.pal_top + vis) A.pal_top = A.pal_sel - vis + 1;
     f32 rw = w - sbw;
     for (int vi = 0; vi < vis; vi++) {
         int i = A.pal_top + vi;
