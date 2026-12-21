@@ -4513,7 +4513,10 @@ static void draw_palette(void) {
     f32 h = ih + (A.pal_n ? vis * rh + S(12) : roundf(S(44)));
     f32 x = roundf((A.W - w) * 0.5f), y = roundf(A.r_content.y + S(24));
     A.pal_r = (Rect){x, y, w, h};
-    A.pal_list = (Rect){x, y + ih + S(6), w, vis * rh};
+    A.pal_track = A.pal_thumb = (Rect){0};
+    bool has_sb = A.pal_n > vis;
+    f32 sbw = has_sb ? roundf(S(12)) : 0;
+    A.pal_list = (Rect){x, y + ih + S(6), w - sbw, vis * rh};
     draw_rrect(x, y, w, h, S(12), C(COL_POPUP));
     draw_rrect_outline(x, y, w, h, S(12), 1, C(COL_CHIP));
     // input
@@ -4522,7 +4525,14 @@ static void draw_palette(void) {
     f32 r = roundf(S(5)), cx = in.x + S(12), cy = in.y + in.h * 0.5f - S(1);
     draw_rrect_outline(cx - r, cy - r, r * 2, r * 2, r, MAX(1.f, S(1.5f)), C(COL_ACCENT));
     draw_line(cx + r * 0.7f, cy + r * 0.7f, cx + r * 1.6f, cy + r * 1.6f, MAX(1.5f, S(1.6f)), C(COL_ACCENT));
-    Rect field = {in.x + S(26), in.y, in.w - S(26), in.h};
+    char cntbuf[32] = "";
+    f32 cntw = 0;
+    if (A.pal_n > 0) {
+        snprintf(cntbuf, sizeof cntbuf, "%d / %d", A.pal_sel + 1, A.pal_n);
+        cntw = text_width(fs, cntbuf, (int)strlen(cntbuf)) + S(12);
+        draw_text(fs, in.x + in.w - cntw + S(4), text_y(fs, in.y, in.h), cntbuf, (int)strlen(cntbuf), C(COL_TEXT_FAINT));
+    }
+    Rect field = {in.x + S(26), in.y, in.w - S(26) - cntw, in.h};
     te_draw(&A.pal_te, f, field, roundf(S(4)), C(COL_TEXT));
     if (!A.pal_te.buf[0]) {
         const char *ph = "Go to folder or file\xE2\x80\xA6   (> commands, @ tabs)";
@@ -4534,16 +4544,20 @@ static void draw_palette(void) {
         draw_text(fs, x + S(20), text_y(fs, y + ih, S(44)), m, (int)strlen(m), C(COL_TEXT_DIM));
         return;
     }
-    if (A.pal_sel < A.pal_top) A.pal_top = A.pal_sel;
-    if (A.pal_sel >= A.pal_top + vis) A.pal_top = A.pal_sel - vis + 1;
+    A.pal_top = CLAMP(A.pal_top, 0, MAX(0, A.pal_n - vis));
+    if (!A.pal_drag) {
+        if (A.pal_sel < A.pal_top) A.pal_top = A.pal_sel;
+        if (A.pal_sel >= A.pal_top + vis) A.pal_top = A.pal_sel - vis + 1;
+    }
+    f32 rw = w - sbw;
     for (int vi = 0; vi < vis; vi++) {
         int i = A.pal_top + vi;
         if (i >= A.pal_n) break;
         PalItem *it = &g_pal_items[i];
         f32 ry = A.pal_list.y + vi * rh;
         bool sel = i == A.pal_sel;
-        hot((Rect){x + S(6), ry, w - S(12), rh});
-        if (sel) draw_rrect(x + S(6), ry, w - S(12), rh, S(7), C(COL_SEL_FOCUS));
+        hot((Rect){x + S(6), ry, rw - S(12), rh});
+        if (sel) draw_rrect(x + S(6), ry, rw - S(12), rh, S(7), C(COL_SEL_FOCUS));
         f32 is = roundf(S(18)), ix = x + S(18), iy = roundf(ry + (rh - is) * 0.5f);
         if (it->kind == PI_CMD) {
             draw_rrect(ix, iy, is, is, S(4), C(sel ? COL_SEL_FOCUS : COL_CHIP));
@@ -4558,7 +4572,7 @@ static void draw_palette(void) {
         } else {
             draw_path_icon(ix, iy, is, it->text);
         }
-        f32 tx = ix + is + S(12), avail = w - (tx - x) - S(20);
+        f32 tx = ix + is + S(12), avail = rw - (tx - x) - S(20);
         Color tc = C(sel ? COL_SEL_TEXT : COL_TEXT), hc = C(sel ? COL_SEL_HL : COL_ACCENT), dc = C(sel ? COL_SEL_DIM : COL_TEXT_FAINT);
         // right-hand hint
         const char *hint = "";
@@ -4578,7 +4592,7 @@ static void draw_palette(void) {
         default: break;
         }
         f32 hw = text_width(fs, hint, (int)strlen(hint));
-        draw_text(fs, x + w - S(20) - hw, text_y(fs, ry, rh), hint, (int)strlen(hint), dc);
+        draw_text(fs, x + rw - S(20) - hw, text_y(fs, ry, rh), hint, (int)strlen(hint), dc);
         avail -= hw + S(16);
         f32 ty = text_y(f, ry, rh);
         if (it->kind == PI_CMD) {
@@ -4596,6 +4610,17 @@ static void draw_palette(void) {
         tilde_path(it->kind == PI_PLACE ? it->text : par, tp, sizeof tp);
         f32 rem = avail - (ex - tx) - S(12);
         if (rem > S(40)) draw_text_fit(fs, ex + S(12), text_y(fs, ry, rh), rem, tp, (int)strlen(tp), dc, 0);
+    }
+    if (has_sb) {
+        f32 tw = roundf(S(8));
+        Rect tr = {x + w - tw - S(4), A.pal_list.y + S(2), tw, A.pal_list.h - S(4)};
+        f32 th = MAX(roundf(S(24)), tr.h * (f32)vis / (f32)A.pal_n);
+        f32 ty0 = tr.y + (tr.h - th) * ((f32)A.pal_top / (f32)MAX(1, A.pal_n - vis));
+        A.pal_track = tr;
+        A.pal_thumb = (Rect){tr.x, roundf(ty0), tw, th};
+        bool sh = A.pal_drag || (A.mouse_in && in_rect(tr, A.mx, A.my));
+        draw_rrect(tr.x + tw * 0.25f, tr.y, tw * 0.5f, tr.h, tw * 0.25f, CA(COL_TEXT, 0.05f));
+        draw_rrect(tr.x + (sh ? S(1) : tw * 0.25f), A.pal_thumb.y, sh ? tw - S(2) : tw * 0.5f, th, S(4), C(sh ? COL_SCROLL_HOVER : COL_SCROLL));
     }
 }
 
@@ -4617,17 +4642,26 @@ static f32 pv_row(Font *f, f32 x, f32 y, f32 w, const char *label, const char *v
     return y + h;
 }
 
-// The details panel's scrolling: its content's height (from where it ended, y), the offset kept in range, a thin bar.
+// The details panel's scrolling: its content's height (from where it ended, y), the offset kept in range, clickable bar.
 static void pv_scroll_end(Rect r, f32 y, f32 pad) {
+    A.r_pv_track = A.r_pv_thumb = (Rect){0};
     A.pv_content_h = y + A.pv_scroll + pad - r.y;
     f32 hi = MAX(0.f, A.pv_content_h - r.h);
     if (A.pv_scroll > hi) { A.pv_scroll = hi; A.redraw = true; }
     if (hi <= 0) return;
-    f32 th = MAX(roundf(S(32)), r.h * r.h / A.pv_content_h), ty = r.y + (r.h - th) * (A.pv_scroll / hi), bw = roundf(S(4));
-    draw_rrect(r.x + r.w - bw - S(3), ty, bw, th, bw * 0.5f, C(COL_SCROLL));
+    f32 sbw = roundf(S(10));
+    Rect tr = {r.x + r.w - sbw - S(2), r.y + S(4), sbw, r.h - S(8)};
+    f32 th = MAX(roundf(S(32)), tr.h * r.h / A.pv_content_h);
+    f32 ty = tr.y + (tr.h - th) * (A.pv_scroll / hi);
+    A.r_pv_track = tr;
+    A.r_pv_thumb = (Rect){tr.x, roundf(ty), sbw, th};
+    bool sh = A.pv_drag || (A.mouse_in && in_rect(tr, A.mx, A.my));
+    draw_rrect(tr.x + sbw * 0.25f, tr.y, sbw * 0.5f, tr.h, sbw * 0.25f, CA(COL_TEXT, 0.05f));
+    draw_rrect(tr.x + (sh ? S(1) : sbw * 0.25f), A.r_pv_thumb.y, sh ? sbw - S(2) : sbw * 0.5f, th, S(4), C(sh ? COL_SCROLL_HOVER : COL_SCROLL));
 }
 
 static void draw_preview(void) {
+    A.r_pv_close = A.r_pv_open = A.r_pv_ql = A.r_pv_track = A.r_pv_thumb = A.r_pv_body = (Rect){0};
     if (!A.preview_on || !A.ntabs) return;
     Rect r = A.r_preview;
     Pane *p = active_pane();
@@ -4635,6 +4669,30 @@ static void draw_preview(void) {
     draw_rect(r.x, r.y, r.w, r.h, C(COL_PREVIEW_BG));
     bool dh = A.drag == DRAG_PREVIEW || (A.mouse_in && in_rect(A.r_pdiv, A.mx, A.my));
     if (g_separators || dh) draw_rect(r.x, r.y, 1, r.h, C(dh ? COL_ACCENT : COL_BORDER));
+    // compact fixed header: label + Quick Look / Open / Close buttons
+    f32 hh = roundf(S(34)), bs = roundf(S(24)), by = roundf(r.y + (hh - bs) * 0.5f), rx = r.x + r.w - S(8);
+    draw_text(fs, r.x + S(14), text_y(fs, r.y, hh), "Preview", 7, C(COL_TEXT_DIM));
+    A.r_pv_close = (Rect){rx - bs, by, bs, bs};
+    if (hot(A.r_pv_close)) draw_rrect(A.r_pv_close.x, A.r_pv_close.y, bs, bs, S(5), C(COL_CHIP));
+    draw_cross(A.r_pv_close.x + bs * 0.5f, A.r_pv_close.y + bs * 0.5f, S(6.5f), MAX(1.f, S(1.3f)), C(hot(A.r_pv_close) ? COL_TEXT : COL_TEXT_DIM));
+    fit_tip_offer_box(A.r_pv_close.x, A.r_pv_close.y, bs, bs, "Close preview panel (Ctrl+I)", 28);
+    rx -= bs + S(2);
+    if (A.pv_want[0] && p->sel_count <= 1) {
+        f32 is = roundf(S(14));
+        A.r_pv_open = (Rect){rx - bs, by, bs, bs};
+        if (hot(A.r_pv_open)) draw_rrect(A.r_pv_open.x, A.r_pv_open.y, bs, bs, S(5), C(COL_CHIP));
+        draw_ui_icon(UI_EXTERNAL_LINK, roundf(A.r_pv_open.x + (bs - is) * 0.5f), roundf(A.r_pv_open.y + (bs - is) * 0.5f), is, C(hot(A.r_pv_open) ? COL_TEXT : COL_TEXT_DIM));
+        fit_tip_offer_box(A.r_pv_open.x, A.r_pv_open.y, bs, bs, "Open (Enter)", 12);
+        rx -= bs + S(2);
+        A.r_pv_ql = (Rect){rx - bs, by, bs, bs};
+        if (hot(A.r_pv_ql)) draw_rrect(A.r_pv_ql.x, A.r_pv_ql.y, bs, bs, S(5), C(COL_CHIP));
+        draw_ui_icon(UI_MAXIMIZE_2, roundf(A.r_pv_ql.x + (bs - is) * 0.5f), roundf(A.r_pv_ql.y + (bs - is) * 0.5f), is, C(hot(A.r_pv_ql) ? COL_TEXT : COL_TEXT_DIM));
+        fit_tip_offer_box(A.r_pv_ql.x, A.r_pv_ql.y, bs, bs, "Quick Look (Space)", 18);
+    }
+    if (g_separators) draw_rect(r.x + 1, r.y + hh - 1, r.w - 1, 1, C(COL_BORDER));
+    Rect body = {r.x, r.y + hh, r.w, MAX(0.f, r.h - hh)};
+    A.r_pv_body = body;
+    r = body;
     if (A.pv_scroll < 0) A.pv_scroll = 0;
     f32 pad = roundf(S(16)), x = r.x + pad, w = r.w - pad * 2, y = roundf(r.y + pad - A.pv_scroll);
     ClipSave cs = draw_clip_push((SDL_Rect){(int)r.x + 1, (int)r.y, (int)r.w - 1, (int)r.h});
@@ -4653,7 +4711,8 @@ static void draw_preview(void) {
         y += roundf(f->line_h * 2);
         struct PaneTotals *t = pane_totals(p, PT_SEL);
         u32 nd = t->sel_dirs;
-        fmt_size(b, sizeof b, t->sel_size);
+        if (!t->sel_ready) snprintf(b, sizeof b, "Measuring\xE2\x80\xA6");
+        else fmt_size(b, sizeof b, t->sel_size);
         y = pv_row(fs, x, y, w, "Total size", b);
         snprintf(line, sizeof line, "%u folder%s, %u file%s", nd, nd == 1 ? "" : "s", p->sel_count - nd, p->sel_count - nd == 1 ? "" : "s");
         y = pv_row(fs, x, y, w, "Contains", line);

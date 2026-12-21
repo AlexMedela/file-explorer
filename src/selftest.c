@@ -1608,8 +1608,24 @@ static int run_selftest_m5(void) {
         wv.mouse_y = A.r_preview.y + A.r_preview.h * 0.5f;
         on_wheel(&wv);
         st_settle();
-        ST_CHECK(A.pv_scroll > 0 && A.pv_scroll <= A.pv_content_h - A.r_preview.h + 1 && (i64)p->scroll == top0);
+        ST_CHECK(A.pv_scroll > 0 && A.pv_scroll <= A.pv_content_h - A.r_pv_body.h + 1 && (i64)p->scroll == top0);
         st_shot("preview-scrolled");
+        // double-click preview divider resets width to default (340)
+        A.preview_w = 460;
+        layout();
+        st_frames(1);
+        st_mouse(SDL_EVENT_MOUSE_BUTTON_DOWN, A.r_pdiv.x + A.r_pdiv.w * 0.5f, A.r_pdiv.y + S(40), SDL_BUTTON_LEFT, 2, 0);
+        st_mouse(SDL_EVENT_MOUSE_BUTTON_UP, A.r_pdiv.x + A.r_pdiv.w * 0.5f, A.r_pdiv.y + S(40), SDL_BUTTON_LEFT, 2, 0);
+        ST_CHECK(fabsf(A.preview_w - 340.f) < 1.f);
+        // preview header close button hides the preview panel
+        st_frames(1);
+        ST_CHECK(A.r_pv_close.w > 0);
+        st_mouse(SDL_EVENT_MOUSE_BUTTON_DOWN, A.r_pv_close.x + 4, A.r_pv_close.y + 4, SDL_BUTTON_LEFT, 1, 0);
+        st_mouse(SDL_EVENT_MOUSE_BUTTON_UP, A.r_pv_close.x + 4, A.r_pv_close.y + 4, SDL_BUTTON_LEFT, 1, 0);
+        ST_CHECK(!A.preview_on);
+        st_key(SDLK_I, SDL_KMOD_CTRL); // back on for the rest of m5
+        ST_CHECK(A.preview_on);
+        st_frames(1);
         st_select(p, "notes.txt");
         st_frames(2);
         ST_CHECK(A.pv_scroll == 0);

@@ -676,7 +676,12 @@ static void on_mouse_down(SDL_MouseButtonEvent *b) {
     }
     if (A.qa_edit_g >= 0 && !in_rect(A.r_sidebar, x, y)) qa_edit_commit();
     if (A.pal_open) {
-        if (in_rect(A.pal_list, x, y)) {
+        if (b->button == SDL_BUTTON_LEFT && A.pal_thumb.w > 0 && in_rect(A.pal_thumb, x, y)) {
+            A.pal_drag = true;
+            A.pal_drag_off = y - A.pal_thumb.y;
+        } else if (b->button == SDL_BUTTON_LEFT && A.pal_track.w > 0 && in_rect(A.pal_track, x, y)) {
+            A.pal_top = CLAMP(A.pal_top + (y < A.pal_thumb.y ? -8 : 8), 0, MAX(0, A.pal_n - 10));
+        } else if (in_rect(A.pal_list, x, y)) {
             int i = A.pal_top + (int)((y - A.pal_list.y) / roundf(S(40)));
             if (i < A.pal_n && b->button == SDL_BUTTON_LEFT) pal_run(i, SDL_GetModState() & SDL_KMOD_CTRL);
         } else if (!in_rect(A.pal_r, x, y)) {
@@ -787,11 +792,23 @@ static void on_mouse_down(SDL_MouseButtonEvent *b) {
         return;
     }
     if (A.r_pdiv.w > 0 && in_rect(A.r_pdiv, x, y) && b->button == SDL_BUTTON_LEFT) {
-        A.drag = DRAG_PREVIEW;
+        if (b->clicks >= 2) { A.preview_w = 340; A.settings_dirty = true; layout(); }
+        else A.drag = DRAG_PREVIEW;
         return;
     }
     if (A.preview_on && in_rect(A.r_preview, x, y)) {
-        if (b->button == SDL_BUTTON_LEFT && b->clicks >= 2 && A.pv_want[0]) open_path(A.pv_want);
+        if (b->button == SDL_BUTTON_LEFT) {
+            if (in_rect(A.r_pv_close, x, y)) { do_action(active_pane(), ACT_PREVIEW); return; }
+            if (A.r_pv_open.w > 0 && in_rect(A.r_pv_open, x, y) && A.pv_want[0]) { open_path(A.pv_want); return; }
+            if (A.r_pv_ql.w > 0 && in_rect(A.r_pv_ql, x, y)) { ql_toggle(); return; }
+            if (A.r_pv_thumb.w > 0 && in_rect(A.r_pv_thumb, x, y)) { A.pv_drag = true; A.pv_drag_off = y - A.r_pv_thumb.y; return; }
+            if (A.r_pv_track.w > 0 && in_rect(A.r_pv_track, x, y)) {
+                f32 hi = MAX(0.f, A.pv_content_h - A.r_pv_body.h);
+                A.pv_scroll = CLAMP(A.pv_scroll + (y < A.r_pv_thumb.y ? -A.r_pv_body.h * 0.85f : A.r_pv_body.h * 0.85f), 0.f, hi);
+                return;
+            }
+            if (b->clicks >= 2 && in_rect(A.r_pv_body, x, y) && A.pv_want[0]) open_path(A.pv_want);
+        }
         return;
     }
 
@@ -894,6 +911,8 @@ static void on_mouse_down(SDL_MouseButtonEvent *b) {
 
 static void on_mouse_up(void) {
     if (A.ql_drag) { A.ql_drag = false; A.redraw = true; return; }
+    if (A.pal_drag) { A.pal_drag = false; A.redraw = true; return; }
+    if (A.pv_drag) { A.pv_drag = false; A.redraw = true; return; }
     if (medv_up()) return;
     if (pdfv_up()) return;
     if (imgv_up()) return;
@@ -1001,6 +1020,22 @@ static void on_mouse_motion(SDL_MouseMotionEvent *m) {
         Rect tr = A.r_ql_track;
         f32 room = tr.h - A.r_ql_thumb.h;
         if (room > 0) A.ql_scroll = (m->y - A.ql_drag_off - tr.y) / room * (f32)MAX(0, A.ql_total - A.ql_vis);
+        A.redraw = true;
+        return;
+    }
+    if (A.pal_drag) {
+        Rect tr = A.pal_track;
+        f32 room = tr.h - A.pal_thumb.h;
+        if (room > 0) A.pal_top = CLAMP((int)roundf((m->y - A.pal_drag_off - tr.y) / room * (f32)MAX(0, A.pal_n - 10)), 0, MAX(0, A.pal_n - 10));
+        A.mx = m->x; A.my = m->y;
+        A.redraw = true;
+        return;
+    }
+    if (A.pv_drag) {
+        Rect tr = A.r_pv_track;
+        f32 room = tr.h - A.r_pv_thumb.h, hi = MAX(0.f, A.pv_content_h - A.r_pv_body.h);
+        if (room > 0) A.pv_scroll = CLAMP((m->y - A.pv_drag_off - tr.y) / room * hi, 0.f, hi);
+        A.mx = m->x; A.my = m->y;
         A.redraw = true;
         return;
     }
@@ -1131,8 +1166,12 @@ static void wheel_route(SDL_MouseWheelEvent *w, f32 wy) {
         }
         return;
     }
+    if (A.pal_open) {
+        if (A.pal_n > 10 && wy != 0) A.pal_top = CLAMP(A.pal_top - (int)roundf(wy * 3.f), 0, MAX(0, A.pal_n - 10));
+        return;
+    }
     if (A.preview_on && in_rect(A.r_preview, w->mouse_x, w->mouse_y)) { // the details panel, when its rows don't fit
-        glide_by(&A.pv_scroll, -wy * S(28) * 2, A.pv_content_h - A.r_preview.h);
+        glide_by(&A.pv_scroll, -wy * S(28) * 2, A.pv_content_h - A.r_pv_body.h);
         return;
     }
     {

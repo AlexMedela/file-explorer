@@ -658,7 +658,9 @@ static struct {
     char pal_last[PATH_MAX];
     u32 pal_gen;
     int pal_n, pal_sel, pal_top;
-    Rect pal_r, pal_list;
+    Rect pal_r, pal_list, pal_track, pal_thumb;
+    bool pal_drag;
+    f32 pal_drag_off;
     int def_view, def_icon, def_list_icon, def_listv_icon, def_sidebar_icon, def_group; // (sizes: the last ones picked, per view)
     bool view_per_folder; // off: a tab keeps its view (layout, icon size) while browsing; new tabs start in def_view
     char icon_theme_name[64]; // from settings, applied once the renderer exists (custom themes are scanned first)
@@ -708,6 +710,9 @@ static struct {
     f32 side_w;    // sidebar width, logical px (drag its edge)
     Rect r_sdiv;   // the sidebar's draggable edge
     Rect r_preview, r_pdiv;
+    Rect r_pv_body, r_pv_close, r_pv_open, r_pv_ql, r_pv_track, r_pv_thumb;
+    bool pv_drag;
+    f32 pv_drag_off;
     char pv_want[PATH_MAX], pv_path[PATH_MAX];
     i64 pv_mtime;
     int pv_line; // contents search: the line the preview shows
