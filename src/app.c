@@ -716,6 +716,17 @@ static struct {
     f32 preview_w; // logical px
     f32 side_w;    // sidebar width, logical px (drag its edge)
     Rect r_sdiv;   // the sidebar's draggable edge
+    bool side_auto;  // icons only while the window is narrow (setting)
+    bool side_mini;  // icons only, whatever the window's width: its edge was dragged all the way left (remembered)
+    bool side_compact; // layout(): icons only now (one of the two above)
+    bool side_open;  // ...and shown whole, as a card over the files, while the pointer is on it (side_tick)
+    f32 side_e;      // how far the card is out, 0..1 (only its looks: the mouse goes by side_open)
+    u64 side_due;    // when the pointer has rested on it / been away long enough to change that (0: nothing pending)
+    f32 side_w0, side_grab_x; // dragging its edge: the width before, where it was pressed
+    bool side_mini0;          // ...whether it was side_mini
+    bool side_card0;          // ...and whether that was the open compact one's edge
+    bool side_hold;  // just dragged to icons only: stays closed until the pointer has left it once
+    bool ext_over;   // files dragged from another app are over the window, at ext_x, ext_y
     Rect r_preview, r_pdiv;
     Rect r_pv_body, r_pv_close, r_pv_open, r_pv_ql, r_pv_track, r_pv_thumb;
     bool pv_drag;
@@ -1382,16 +1393,41 @@ static const char *picker_title(void);
 
 #include "winbuttons.c"
 
+#define SIDE_NARROW 1000.f // Auto-compact sidebar: windows below this width (logical px; half a 1080p screen is)
+#define SIDE_SNAP 100.f    // its edge dragged further left than this: icons only
+
+// The compact sidebar's width: its rows' icons, where they sit in the whole one (nothing moves when it opens).
+static f32 side_rail_w(void) { return roundf(S((f32)(A.def_sidebar_icon ? A.def_sidebar_icon : 16) + 36.f)); }
+
+// Open, it's a card this far from the window's edges and the status bar.
+static f32 side_card_m(void) { return roundf(S(3)); }
+
+// The compact sidebar is open and covers this point: what lies under it (files, tabs, preview) gets no mouse there
+// (nor in the gap round it: a pointer running to the window's edge stays on it).
+static bool side_over(f32 x, f32 y) {
+    return A.side_compact && A.side_open && x >= 0 && y >= 0 && x <= A.r_sidebar.x + A.r_sidebar.w && y < A.r_status.y;
+}
+
+static bool side_auto_on(void) { return A.side_auto && (f32)A.W < S(SIDE_NARROW); }
+
 static void layout(void) {
     f32 W = (f32)A.W, H = (f32)A.H;
     // the sidebar keeps >= 520 px for the panels when the window is narrow
     f32 tb = 0, st = picker_active() ? picker_bar_h() : roundf(S(28)), sb = roundf(MIN(S(CLAMP(A.side_w, 150.f, 480.f)), MAX(S(150), W - S(520))));
-    sb = MAX(sb, MIN(wb_brand_min_width(), roundf(W * 0.5f))); // GNOME buttons in the name row's corner: the whole name still fits
+    // (the file chooser's title sits under the sidebar: always whole there)
+    A.side_compact = !picker_active() && (A.side_mini || side_auto_on());
+    f32 dw = 0, cm = 0; // the width it's drawn at (more than it takes while the compact one is open), the card's margin
+    if (A.side_compact) {
+        sb = side_rail_w();
+        if (A.side_open) cm = side_card_m();
+        dw = A.side_open ? MAX(sb, MIN(roundf(S(CLAMP(A.side_w, 150.f, 480.f))), W - S(40))) : sb;
+    } else dw = sb = MAX(sb, MIN(wb_brand_min_width(), roundf(W * 0.5f))); // GNOME buttons in the name row's corner: the whole name still fits
     f32 bh = A.brand_name == BRAND_HIDDEN ? 0 : roundf(S(44)); // logo centred on the tab strip
-    A.r_brand = (Rect){0, 0, sb, bh};
-    A.r_sidebar = (Rect){0, bh, sb, H - st - bh};
+    f32 st_y = MAX(bh, cm); // (no name row: the card's top)
+    A.r_brand = (Rect){cm, 0, dw, bh};
+    A.r_sidebar = (Rect){cm, st_y, dw, H - st - st_y - cm};
     if (picker_active()) A.r_sidebar.h -= picker_tab_h(); // the picker bar's title tab sits under the sidebar
-    A.r_sdiv = (Rect){sb - roundf(S(5)), 0, roundf(S(5)) + 1, H - st}; // on the sidebar side: clicks at the list's edge stay the list's
+    A.r_sdiv = (Rect){cm + dw - roundf(S(5)), cm, roundf(S(5)) + 1, H - st - 2 * cm}; // on the sidebar side: clicks at the list's edge stay the list's
     A.r_content = (Rect){sb, tb, W - sb, H - tb - st};
     if (A.preview_on) {
         f32 pw = roundf(CLAMP(S(A.preview_w), S(220), MAX(S(220), (W - sb) - S(380)))); // keep >= 380 px for files
@@ -2066,7 +2102,9 @@ static void shadow_draw(void) {
 // each tab band outside its tabs and buttons (the band follows the tab position setting).
 static bool titlebar_drag_at(f32 x, f32 y) {
     if (!A.csd || in_rect(A.r_wctl, x, y) || in_rect(A.r_wctl_l, x, y)) return false;
-    if (in_rect(A.r_brand, x, y) || in_rect(A.r_wstrip, x, y)) return true;
+    if (in_rect(A.r_brand, x, y)) return true;
+    if (side_over(x, y)) return false; // (the open compact sidebar, over a tab strip)
+    if (in_rect(A.r_wstrip, x, y)) return true;
     for (int i = 0; i < A.npanels; i++) {
         Panel *pn = A.panels[i];
         if (!in_rect(pn->bar, x, y)) continue;
@@ -4922,6 +4960,7 @@ static void set_active_pane(Pane *p) {
 }
 
 static Pane *pane_at(f32 x, f32 y) {
+    if (side_over(x, y)) return NULL;
     for (int i = 0; i < A.npanels; i++) {
         Panel *pn = A.panels[i];
         if (pn->cur && in_rect(pn->cur->pane[0].ly.area, x, y)) return &pn->cur->pane[0];
@@ -4930,6 +4969,7 @@ static Pane *pane_at(f32 x, f32 y) {
 }
 
 static Panel *panel_at(f32 x, f32 y) {
+    if (side_over(x, y)) return NULL;
     for (int i = 0; i < A.npanels; i++)
         if (in_rect(A.panels[i]->area, x, y)) return A.panels[i];
     return NULL;
@@ -14473,6 +14513,7 @@ static bool menu_autoscrolling(void) {
 
 static bool animating(void) {
     if (g_caret_anim || band_autoscrolling() || menu_autoscrolling()) return true;
+    if (A.side_compact && A.side_e != (A.side_open ? 1.f : 0.f)) return true;
     if (fabsf(A.side_scroll_target - A.side_scroll) > 0.5f || glide_on() || wheel_busy()) return true;
     for (int i = 0; i < A.npanels; i++) {
         Pane *p = A.panels[i]->cur ? &A.panels[i]->cur->pane[0] : NULL;
@@ -14503,6 +14544,8 @@ static void frame_draw(void) {
     // While a menu, the palette, a sheet or a dialog is open, nothing underneath reacts to the mouse.
     bool mouse_in = A.mouse_in;
     if (overlay_open()) A.mouse_in = false;
+    bool under = A.mouse_in; // the open compact sidebar has the mouse: nothing under it reacts either
+    if (side_over(A.mx, A.my)) A.mouse_in = false;
     fit_tip_mouse(A.mouse_in && A.drag == DRAG_NONE);
     bool multi = A.npanels > 1;
     for (int i = 0; i < A.npanels; i++) {
@@ -14531,9 +14574,14 @@ static void frame_draw(void) {
     draw_node_dividers(A.root);
     draw_ribbon_drop();
     draw_preview();
-    draw_sidebar();
-    draw_brand();
-    draw_sidebar_edge();
+    A.mouse_in = under;
+    fit_tip_mouse(A.mouse_in && A.drag == DRAG_NONE);
+    if (A.side_compact && A.side_e > 0) draw_side_card();
+    else {
+        draw_sidebar();
+        draw_brand();
+        draw_sidebar_edge();
+    }
     draw_window_controls();
     draw_status();
     draw_ops();
@@ -14843,6 +14891,7 @@ static void frame(void) {
     }
     wheel_tick(dt);
     glide_step(dt);
+    side_anim_step(dt);
     layout();
 
     // If the glyph atlas fills up mid-frame, that frame would show missing text (a flicker):
@@ -15547,6 +15596,8 @@ int main(int argc, char **argv) {
         SDL_Event e;
         bool got;
         int tip_ms = A.win_hidden ? 0 : fit_tip_wait_ms(); // the full text of a cut-off label, due soon
+        int side_ms = A.win_hidden ? 0 : side_wait_ms(); // or the compact sidebar about to open or close
+        if (side_ms > 0 && (tip_ms <= 0 || side_ms < tip_ms)) tip_ms = side_ms;
         if (hold_ms) got = SDL_WaitEventTimeout(&e, hold_ms); // the listing's progress wakes us
         else if ((A.redraw || animating()) && !A.win_hidden) got = SDL_PollEvent(&e);
         else if (loading || A.screenshot || ops_busy() || watch_pending() || A.search_due || A.pal_pending || sheet_busy())
@@ -15591,6 +15642,7 @@ int main(int argc, char **argv) {
         disk_health_tick();
         medv_tick(); // (the playing time moves on: Quick Look's time and bar)
         tray_sync();
+        side_tick();
         layout();
         for (int i = 0; i < A.ntabs; i++)
             for (int j = 0; j < A.tabs[i]->npanes; j++) pane_poll(&A.tabs[i]->pane[j]);

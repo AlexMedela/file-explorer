@@ -65,6 +65,7 @@ static bool te_pointer_down(SDL_MouseButtonEvent *b) {
         TextFieldHit *field = &g_text_fields[i];
         if (field->layer != te_pointer_layer() || !in_rect(field->hit, b->x, b->y)) continue;
         TextEdit *t = field->edit;
+        if (t != &A.qa_te && field->layer == 0 && side_over(b->x, b->y)) continue; // (under the open compact sidebar)
         // A queued key event may have closed one of these editors since drawing.
         if ((t == &A.edit && !A.edit_pane) || (t == &A.ren_te && !A.ren_pane) || (t == &A.search_te && !A.search_pane) ||
             (t == &A.qa_te && A.qa_edit_g < 0))
