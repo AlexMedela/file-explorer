@@ -14140,6 +14140,7 @@ static void preview_toggle(void) {
     if (!A.preview_on) preview_media_drop();
     A.pv_want[0] = 0;
     A.pv_path[0] = 0;
+    A.pv_due = 0;
     A.settings_dirty = true;
     A.redraw = true;
 }
@@ -14151,6 +14152,7 @@ static void medv_close(void);
 static void medv_shutdown(void);
 static bool medv_sync(const char *path);
 static bool medv_active(void);
+static bool medv_failed(const char *path);
 static bool medv_busy(void);
 static bool medv_dims(int *w, int *h);
 static bool medv_audio_only(void);
@@ -14239,6 +14241,7 @@ static void ql_toggle(void) {
     A.ql_key_repeat = false;
     A.pv_want[0] = 0;
     A.pv_path[0] = 0;
+    A.pv_due = 0;
     A.redraw = true;
 }
 
@@ -14266,17 +14269,27 @@ static void preview_done_cb(void *arg) {
     A.redraw = true;
 }
 
-static int preview_wait_ms(void) {
-    if (!A.pv_due) return 0;
+// Is there a file to preview? (An archive's members aren't real files.)
+static bool preview_follows(void) { return (A.preview_on || A.ql_on) && A.ntabs && !pane_is_archive(active_pane()); }
+
+static int preview_wait_ms(void) { // until the preview is due; 0: nothing to wait for
+    if (!A.pv_due || !preview_follows()) return 0;
     u64 now = now_ns();
     return A.pv_due > now ? (int)((A.pv_due - now) / 1000000) + 1 : 1;
 }
 
+// Ask for the preview of A.pv_path. Quick Look plays videos and songs itself: for those only a thumbnail that's
+// already there is used, no thumbnailer is started - unless the player couldn't open the file.
+static void preview_ask(void) {
+    int max_px = A.ql_on ? (int)CLAMP((f32)MAX(A.W, A.H), 256.f, 4096.f) : (int)CLAMP(A.r_preview.w * 1.25f, 256.f, 2048.f);
+    bool plays = A.ql_on && !A.preview_on && mv_kind(A.pv_path, A.pv_mtime) != 0 && medv_lib() && !medv_failed(A.pv_path);
+    preview_request(++A.pv_gen, A.pv_path, max_px, A.pv_line, plays);
+}
+
 // Track the active pane's cursor; request a preview once it rests for a moment.
 static void preview_update(void) {
-    if ((!A.preview_on && !A.ql_on) || !A.ntabs) return;
+    if (!preview_follows()) return;
     Pane *p = active_pane();
-    if (pane_is_archive(p)) return; // members aren't real files
     char path[PATH_MAX];
     i64 mtime = 0;
     int line = 0; // contents search: the matching line (a file's first one)
@@ -14300,8 +14313,8 @@ static void preview_update(void) {
         A.pv_mtime = mtime;
         A.pv_line = line;
         u64 delay = first ? 0 : 90000000ull;
-        if (A.ql_on && mv_kind(path, mtime) != 0)
-            delay = (!first && A.ql_key_repeat) ? 60000000ull : 0; // immediate on tap, short wait while holding arrow
+        if (!first && A.ql_on && A.ql_key_repeat) delay = 60000000ull; // an arrow key held: files going by aren't opened
+        else if (!first && A.ql_on && mv_kind(path, mtime) != 0) delay = 0; // one step to something it plays: at once
         A.ql_key_repeat = false;
         A.pv_due = now + delay;
         A.pv_path[0] = 0;
@@ -14312,9 +14325,7 @@ static void preview_update(void) {
     if (A.pv_due && now >= A.pv_due) {
         A.pv_due = 0;
         snprintf(A.pv_path, sizeof A.pv_path, "%s", A.pv_want);
-        int max_px = A.ql_on ? (int)CLAMP((f32)MAX(A.W, A.H), 256.f, 4096.f) : (int)CLAMP(A.r_preview.w * 1.25f, 256.f, 2048.f);
-        bool no_spawn = A.ql_on && !A.preview_on && mv_kind(A.pv_path, A.pv_mtime) != 0 && medv_lib();
-        preview_request(++A.pv_gen, A.pv_path, max_px, A.pv_line, no_spawn);
+        preview_ask();
         preview_media_start(A.pv_path);
     }
 }

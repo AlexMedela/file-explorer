@@ -1623,6 +1623,42 @@ static bool c_pv_ready(void) {
     return A.pv && !strcmp(A.pv_want, cur) && !strcmp(A.pv->path, A.pv_want) && !A.pv_due;
 }
 
+// An 8x8 GIF of two frames in one colour (0xRRGGBB), 0.1 s each. Every pixel is its own code after a clear code, so
+// the codes stay 3 bits wide.
+static void st_write_gif(const char *path, u32 rgb) {
+    FILE *f = fopen(path, "wb");
+    if (!f) return;
+    u8 head[25] = {'G','I','F','8','9','a', 8,0, 8,0, 0x81,0,0, (u8)(rgb >> 16), (u8)(rgb >> 8), (u8)rgb};
+    fwrite(head, 1, sizeof head, f);
+    for (int fr = 0; fr < 2; fr++) {
+        u8 d[64] = {0};
+        int bit = 0;
+        for (int i = 0; i < 129; i++) { // clear, colour 0, clear, colour 0..., end
+            int code = i == 128 ? 5 : i & 1 ? 0 : 4;
+            for (int b = 0; b < 3; b++, bit++) if (code >> b & 1) d[bit / 8] |= (u8)(1 << (bit % 8));
+        }
+        u8 pre[19] = {0x21,0xF9,4,0,10,0,0,0, 0x2C,0,0,0,0,8,0,8,0,0, 2};
+        fwrite(pre, 1, sizeof pre, f);
+        fputc((bit + 7) / 8, f);
+        fwrite(d, 1, (size_t)(bit + 7) / 8, f);
+        fputc(0, f);
+    }
+    fputc(0x3B, f);
+    fclose(f);
+}
+
+// The middle of the frame the player shows (0xRRGGBB).
+static u32 st_mv_pixel(void) {
+    MvPlayer *pl = g_mv.pl;
+    u32 c = 0;
+    if (!pl) return 0;
+    pthread_mutex_lock(&pl->mtx);
+    int f = pl->front;
+    if (pl->buf[f] && pl->bw[f] > 0) memcpy(&c, pl->buf[f] + (size_t)(pl->bh[f] / 2) * pl->stride[f] + (size_t)(pl->bw[f] / 2) * 4, 4);
+    pthread_mutex_unlock(&pl->mtx);
+    return c & 0xFFFFFF;
+}
+
 static int run_selftest_m5(void) {
     st_make_bmp(M5_BASE "/photo.bmp", 640, 480);
     pane_refresh(active_pane());
@@ -1929,8 +1965,77 @@ static int run_selftest_m5(void) {
         A.ql_mute = old_mute;
         unlink(M5_BASE "/tone.wav");
         unlink(M5_BASE "/tone2.wav");
+        { // animated pictures: looping keeps the picture on, and a switch never shows the last file's frame
+            const char *gifs[2] = {M5_BASE "/anim1.gif", M5_BASE "/anim2.gif"};
+            st_write_gif(gifs[0], 0xFF0000);
+            st_write_gif(gifs[1], 0x0000FF);
+            pane_reload(p, NULL, 0, NULL);
+            st_wait();
+            st_select(p, "anim1.gif");
+            st_key(SDLK_SPACE, SDL_KMOD_NONE);
+            on_text(" ");
+            for (int k = 0; k < 400 && !g_mv.has_frame; k++) { st_frames(1); SDL_Delay(5); }
+            int w = 0, h = 0;
+            ST_CHECK(medv_active() && medv_anim() && g_mv.has_frame && medv_dims(&w, &h) && w == 8 && h == 8);
+            u32 c = st_mv_pixel();
+            ST_CHECK((c >> 16 & 0xFF) > 200 && (c & 0xFF) < 60);
+            bool lost = false;
+            for (int k = 0; k < 160; k++) { st_frames(1); lost |= medv_busy() || !medv_dims(&w, &h) || medv_audio_only(); SDL_Delay(5); } // (several loops)
+            ST_CHECK(!lost);
+            MvPlayer *pl1 = g_mv.pl;
+            st_select(p, "anim2.gif");
+            bool seen = false, stale = false;
+            for (int k = 0; k < 400 && !(seen && k > 100); k++) {
+                st_frames(1);
+                if (!strcmp(g_mv.path, gifs[1]) && g_mv.has_frame) { seen = true; stale |= (st_mv_pixel() & 0xFF) < 200; }
+                SDL_Delay(2);
+            }
+            ST_CHECK(seen && !stale && g_mv.pl == pl1);
+            st_key(SDLK_ESCAPE, SDL_KMOD_NONE);
+            unlink(gifs[0]);
+            unlink(gifs[1]);
+        }
+        { // a video that can't be played: its preview is asked for again as without the player, whose memory goes
+            FILE *bf = fopen(M5_BASE "/broken.mp4", "wb");
+            if (bf) { for (int k = 0; k < 4000; k++) fputs("not a video ", bf); fclose(bf); }
+            pane_reload(p, NULL, 0, NULL);
+            st_wait();
+            if (A.preview_on) preview_toggle();
+            st_select(p, "broken.mp4");
+            st_key(SDLK_SPACE, SDL_KMOD_NONE);
+            on_text(" ");
+            for (int k = 0; k < 400 && !(medv_failed(M5_BASE "/broken.mp4") && A.pv && !strcmp(A.pv->path, M5_BASE "/broken.mp4") && !A.pv->no_spawn_thumb); k++) { st_frames(1); SDL_Delay(5); }
+            ST_CHECK(medv_failed(M5_BASE "/broken.mp4") && !medv_active() && A.pv && !A.pv->no_spawn_thumb);
+            ST_CHECK(!g_mv.tex && mv_idle() && medv_wait_ms() > 0);
+            u32 gen = A.pv_gen;
+            st_frames(5);
+            ST_CHECK(A.pv_gen == gen); // (once)
+            g_mv.idle_since = now_ns() - MV_IDLE_REAP_NS;
+            medv_tick();
+            ST_CHECK(!g_mv.pl);
+            st_frames(2);
+            st_key(SDLK_ESCAPE, SDL_KMOD_NONE);
+            preview_toggle();
+            unlink(M5_BASE "/broken.mp4");
+        }
         pane_reload(p, NULL, 0, NULL);
         st_wait();
+    }
+    { // a preview still due when the panel / Quick Look closes: nothing keeps the main loop waking
+        A.pv_due = now_ns() + 50000000ull;
+        ST_CHECK(A.preview_on && preview_wait_ms() > 0 && preview_wait_ms() <= 60);
+        ql_toggle();
+        ST_CHECK(A.ql_on && !A.pv_due);
+        A.pv_due = now_ns() + 50000000ull;
+        ql_toggle();
+        ST_CHECK(!A.ql_on && !A.pv_due && preview_wait_ms() == 0);
+        A.pv_due = 1;
+        preview_toggle();
+        ST_CHECK(!A.preview_on && !A.pv_due && preview_wait_ms() == 0);
+        A.pv_due = 1; // (whatever sets it)
+        ST_CHECK(preview_wait_ms() == 0);
+        preview_toggle();
+        st_wait_cond(c_pv_ready, 3000);
     }
     st_key(SDLK_I, SDL_KMOD_CTRL);
     ST_CHECK(!A.preview_on && !A.pv_media);

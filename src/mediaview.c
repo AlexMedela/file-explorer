@@ -11,6 +11,7 @@
 #endif
 
 enum { MV_NONE, MV_LOADING, MV_PLAYING, MV_FAILED };
+enum { MV_PIC_UNKNOWN, MV_PIC_NO, MV_PIC_YES }; // (unknown until mpv says so, after the file opened)
 
 typedef struct { int type; void *data; } MvParam; // mpv_render_param
 typedef struct { int event_id; int error; u64 reply_userdata; void *data; } MvEvent; // mpv_event
@@ -64,7 +65,8 @@ static struct {
     i64 active_eid;        // playlist_entry_id of the active file
     u64 idle_since;        // when player went idle (reaped after 30 s)
     bool loaded;           // the file is open (its tracks are known)
-    bool video;            // it has a picture (a video, or a song's cover)
+    bool started;          // it plays: what mpv draws and says from here on is this file's, not the one before
+    int video;             // MV_PIC_*: does it have a picture (a video, or a song's cover)?
     bool anim;             // an animated picture: loops, no sound, no bar
     SDL_Texture *tex;
     int tw, th;
@@ -222,12 +224,11 @@ static void *mv_thread(void *arg) {
         pthread_mutex_lock(&pl->mtx);
         while (!pl->update && !pl->resize && !pl->drop_bufs && !pl->quit) pthread_cond_wait(&pl->cv, &pl->mtx);
         if (pl->quit) { pthread_mutex_unlock(&pl->mtx); break; }
-        if (pl->drop_bufs) {
+        bool drop = pl->drop_bufs;
+        u8 *old[2] = {NULL, NULL};
+        if (drop) {
             pl->drop_bufs = false;
-            for (int i = 0; i < 2; i++) { free(pl->buf[i]); pl->buf[i] = NULL; pl->cap[i] = 0; }
-#ifdef __GLIBC__
-            malloc_trim(0);
-#endif
+            for (int i = 0; i < 2; i++) { old[i] = pl->buf[i]; pl->buf[i] = NULL; pl->cap[i] = 0; }
         }
         bool resize = pl->resize;
         bool accept = pl->accept_frames;
@@ -235,8 +236,20 @@ static void *mv_thread(void *arg) {
         pl->update = pl->resize = false;
         int w = pl->want_w, h = pl->want_h, back = 1 - pl->front;
         pthread_mutex_unlock(&pl->mtx);
+        if (drop) { // (freed here: the window never waits for it)
+            for (int i = 0; i < 2; i++) free(old[i]);
+#ifdef __GLIBC__
+            malloc_trim(0);
+#endif
+        }
         uint64_t fl = g_mpl.rc_update(pl->ctx);
-        if (!accept || (!(fl & 1) && !resize) || w <= 0 || h <= 0) continue;
+        if (!accept || w <= 0 || h <= 0) { // not to be shown (yet): taken all the same, mpv waits for each frame to be
+            int skip = 1;
+            MvParam p[] = {{13, &skip}, {0, NULL}}; // MPV_RENDER_PARAM_SKIP_RENDERING
+            if (fl & 1) g_mpl.rc_render(pl->ctx, p);
+            continue;
+        }
+        if (!(fl & 1) && !resize) continue;
         size_t stride = ((size_t)w * 4 + 63) & ~(size_t)63, need = stride * (size_t)h;
         if (pl->cap[back] < need) {
             free(pl->buf[back]);
@@ -335,7 +348,6 @@ static MvPlayer *mv_create_player(bool anim, const char *shot) {
     g_mpl.set_option_string(h, "input-default-bindings", "no");
     g_mpl.set_option_string(h, "osc", "no");
     g_mpl.set_option_string(h, "ytdl", "no");
-    g_mpl.set_option_string(h, "sub-auto", "no");
     g_mpl.set_option_string(h, "audio-file-auto", "no");
     g_mpl.set_option_string(h, "audio-display", "embedded-first"); // a song's cover as its picture
     g_mpl.set_option_string(h, "volume", vol);
@@ -391,12 +403,29 @@ static void mv_set_target_size(MvPlayer *pl, i64 vw, i64 vh) {
     pthread_mutex_unlock(&pl->mtx);
 }
 
-// Stop playback and drop GPU/RAM frame buffers immediately without blocking; keep mpv idle briefly for fast reopen.
-static void medv_close(void) {
+// Nothing to show from the player any more: its frames go (texture and buffers), and mpv itself after a while idle.
+static void mv_drop_frames(void) {
     if (g_mv.tex) { SDL_DestroyTexture(g_mv.tex); g_mv.tex = NULL; }
     g_mv.tw = g_mv.th = 0;
     g_mv.has_frame = false;
-    g_mv.loaded = g_mv.video = g_mv.eof = g_mv.paused = false;
+    if (!g_mv.pl) return;
+    MvPlayer *pl = g_mv.pl;
+    pthread_mutex_lock(&pl->mtx);
+    pl->frame_gen++;
+    pl->accept_frames = false;
+    pl->fresh = false;
+    pl->drop_bufs = true;
+    pl->want_w = pl->want_h = 0;
+    pthread_cond_signal(&pl->cv);
+    pthread_mutex_unlock(&pl->mtx);
+    g_mv.idle_since = now_ns();
+}
+
+// Stop playback and drop GPU/RAM frame buffers immediately without blocking; keep mpv idle briefly for fast reopen.
+static void medv_close(void) {
+    mv_drop_frames();
+    g_mv.loaded = g_mv.started = g_mv.eof = g_mv.paused = false;
+    g_mv.video = MV_PIC_UNKNOWN;
     g_mv.cmd_done = g_mv.file_started = false;
     g_mv.active_eid = 0;
     g_mv.pos = g_mv.dur = 0;
@@ -404,20 +433,25 @@ static void medv_close(void) {
     g_mv.drag = 0;
     g_mv.state = MV_NONE;
     g_mv.path[0] = 0;
-    if (g_mv.pl) {
-        MvPlayer *pl = g_mv.pl;
-        pthread_mutex_lock(&pl->mtx);
-        pl->frame_gen++;
-        pl->accept_frames = false;
-        pl->fresh = false;
-        pl->drop_bufs = true;
-        pl->want_w = pl->want_h = 0;
-        pthread_cond_signal(&pl->cv);
-        pthread_mutex_unlock(&pl->mtx);
-        mv_cmd_async(pl->mpv, 0, "stop", NULL, NULL);
-        g_mv.idle_since = now_ns();
-    }
+    if (g_mv.pl) mv_cmd_async(g_mv.pl->mpv, 0, "stop", NULL, NULL);
 }
+
+// It can't be played: the thumbnail or icon instead, as without libmpv. The preview was asked for without running a
+// thumbnailer (the player was to show the file), so it's asked for again (posted: not from inside a frame).
+static void mv_failed_cb(void *arg) {
+    char *path = arg;
+    if (A.ql_on && g_mv.state == MV_FAILED && !strcmp(path, g_mv.path) && !strcmp(path, A.pv_path)) preview_ask();
+    A.redraw = true;
+    free(path);
+}
+
+static void mv_fail(void) {
+    g_mv.state = MV_FAILED;
+    mv_drop_frames();
+    main_post(mv_failed_cb, strdup(g_mv.path));
+}
+
+static bool medv_failed(const char *path) { return g_mv.state == MV_FAILED && !strcmp(g_mv.path, path); }
 
 static void medv_shutdown(void) { // at exit: the player stops now, and the ones still stopping get a moment
     if (g_mv.tex) { SDL_DestroyTexture(g_mv.tex); g_mv.tex = NULL; }
@@ -441,14 +475,15 @@ static void mv_open(const char *path, bool anim) {
     snprintf(g_mv.path, sizeof g_mv.path, "%s", path);
     g_mv.anim = anim;
     g_mv.idle_since = 0;
-    g_mv.loaded = g_mv.video = g_mv.has_frame = g_mv.eof = false;
+    g_mv.loaded = g_mv.started = g_mv.has_frame = g_mv.eof = false;
+    g_mv.video = MV_PIC_UNKNOWN;
     g_mv.paused = need_shot;
     g_mv.pos = g_mv.dur = 0;
     g_mv.vw = g_mv.vh = 0;
     g_mv.drag = 0;
     g_mv.cmd_done = g_mv.file_started = false;
     g_mv.active_eid = 0;
-    if (!g_mv.pl) { g_mv.state = MV_FAILED; return; }
+    if (!g_mv.pl) { mv_fail(); return; }
     MvPlayer *pl = g_mv.pl;
     pthread_mutex_lock(&pl->mtx);
     pl->frame_gen++;
@@ -468,6 +503,8 @@ static void mv_open(const char *path, bool anim) {
     g_mv.state = MV_LOADING;
 }
 
+static void mv_poll(void);
+
 // Each frame Quick Look is up: the player follows its file. True when it plays it.
 static bool medv_sync(const char *path) {
     int kind = A.ql_on && path[0] ? mv_kind(path, A.pv_mtime) : 0;
@@ -476,34 +513,31 @@ static bool medv_sync(const char *path) {
         return false;
     }
     if (strcmp(path, g_mv.path) || g_mv.state == MV_NONE) mv_open(path, kind == 2);
+    mv_poll(); // (before the card is sized to it)
     return g_mv.state == MV_LOADING || g_mv.state == MV_PLAYING;
 }
 
 static bool medv_active(void) { return A.ql_on && (g_mv.state == MV_LOADING || g_mv.state == MV_PLAYING) && !strcmp(g_mv.path, A.pv_path); }
-static bool medv_busy(void) { return medv_active() && (!g_mv.loaded || (g_mv.video && !g_mv.has_frame)); }
+static bool medv_busy(void) { return medv_active() && (!g_mv.loaded || (g_mv.video != MV_PIC_NO && !g_mv.has_frame)); }
 
 // The picture's size (once known), for the card; false: none (yet).
 static bool medv_dims(int *w, int *h) {
-    if (!g_mv.video || g_mv.vw <= 0 || g_mv.vh <= 0) return false;
+    if (g_mv.video != MV_PIC_YES || g_mv.vw <= 0 || g_mv.vh <= 0) return false;
     *w = (int)g_mv.vw, *h = (int)g_mv.vh;
     return true;
 }
-static bool medv_audio_only(void) { return g_mv.loaded && !g_mv.video; }
+static bool medv_audio_only(void) { return g_mv.loaded && g_mv.video == MV_PIC_NO; }
 static bool medv_anim(void) { return g_mv.anim; }
 static f32 medv_bar_h(void) { return g_mv.anim ? 0.f : roundf(S(48)); }
 
 static void mv_poll(void) { // non-blocking event drain (never calls synchronous mpv_get_property)
-    if (!g_mv.pl || !g_mv.pl->mpv) return;
+    if (!g_mv.pl || !g_mv.pl->mpv || g_mv.state == MV_FAILED) return;
     MvPlayer *pl = g_mv.pl;
     for (;;) {
         MvEvent *ev = g_mpl.wait_event(pl->mpv, 0);
         if (!ev || ev->event_id == 0) break;
         if (ev->event_id == 5 && ev->reply_userdata == g_mv.load_seq) { // MPV_EVENT_COMMAND_REPLY
-            if (ev->error < 0) {
-                g_mv.state = MV_FAILED;
-                main_post(mv_redraw, NULL);
-                return;
-            }
+            if (ev->error < 0) { mv_fail(); return; }
             g_mv.cmd_done = true;
         } else if (ev->event_id == 6 && g_mv.cmd_done) { // MPV_EVENT_START_FILE
             MvStartFile *sf = ev->data;
@@ -512,25 +546,27 @@ static void mv_poll(void) { // non-blocking event drain (never calls synchronous
         } else if (ev->event_id == 8 && g_mv.file_started) { // MPV_EVENT_FILE_LOADED
             g_mv.loaded = true;
             g_mv.state = MV_PLAYING;
-            pthread_mutex_lock(&pl->mtx);
-            pl->accept_frames = true;
-            pl->resize = true;
-            pthread_cond_signal(&pl->cv);
-            pthread_mutex_unlock(&pl->mtx);
             // Request current properties asynchronously: mpv_observe_property omits unchanged values
             // (e.g. switching between two 4K videos with identical dwidth/dheight and video track id).
             g_mpl.get_property_async(pl->mpv, 2, "duration", 5);
             g_mpl.get_property_async(pl->mpv, 3, "pause", 3);
             g_mpl.get_property_async(pl->mpv, 4, "eof-reached", 3);
+            g_mpl.get_property_async(pl->mpv, 7, "current-tracks/video/id", 4);
+        } else if (ev->event_id == 21 && g_mv.loaded && !g_mv.started) { // MPV_EVENT_PLAYBACK_RESTART: its first frame is there
+            // (until now mpv may still hand out the last frame and size of the file before; an animation starts over
+            // with each loop, so only the first time counts)
+            g_mv.started = true;
             g_mpl.get_property_async(pl->mpv, 5, "dwidth", 4);
             g_mpl.get_property_async(pl->mpv, 6, "dheight", 4);
-            g_mpl.get_property_async(pl->mpv, 7, "current-tracks/video/id", 4);
-            if (g_mv.vw > 0 && g_mv.vh > 0) mv_set_target_size(pl, g_mv.vw, g_mv.vh);
+            pthread_mutex_lock(&pl->mtx);
+            pl->accept_frames = true;
+            pl->resize = true; // (paused, or a cover: no other frame comes)
+            pthread_cond_signal(&pl->cv);
+            pthread_mutex_unlock(&pl->mtx);
         } else if (ev->event_id == 7 && ev->data) { // MPV_EVENT_END_FILE
             MvEndFile *ef = ev->data;
             if (ef->reason == 4 && g_mv.file_started && (!g_mv.active_eid || ef->playlist_entry_id == g_mv.active_eid)) {
-                g_mv.state = MV_FAILED;
-                main_post(mv_redraw, NULL);
+                mv_fail();
                 return;
             }
         } else if ((ev->event_id == 22 || ev->event_id == 3) && ev->data && g_mv.file_started) { // PROPERTY_CHANGE / GET_PROPERTY_REPLY
@@ -540,16 +576,15 @@ static void mv_poll(void) { // non-blocking event drain (never calls synchronous
             case 2: g_mv.dur = (pr->format == 5 && pr->data) ? *(f64 *)pr->data : 0; break;
             case 3: if (pr->format == 3 && pr->data) g_mv.paused = *(int *)pr->data != 0; break;
             case 4: g_mv.eof = (pr->format == 3 && pr->data) && *(int *)pr->data != 0; break;
-            case 5:
-                g_mv.vw = (pr->format == 4 && pr->data) ? *(i64 *)pr->data : 0;
-                if (g_mv.vw > 0 && g_mv.vh > 0) { g_mv.video = true; mv_set_target_size(pl, g_mv.vw, g_mv.vh); }
+            case 5: case 6: // (gone for a moment when an animation starts over: the size it had stays)
+                if (!g_mv.started || pr->format != 4 || !pr->data || *(i64 *)pr->data <= 0) break;
+                if (ev->reply_userdata == 5) g_mv.vw = *(i64 *)pr->data;
+                else g_mv.vh = *(i64 *)pr->data;
+                if (g_mv.vw > 0 && g_mv.vh > 0) { g_mv.video = MV_PIC_YES; mv_set_target_size(pl, g_mv.vw, g_mv.vh); }
                 break;
-            case 6:
-                g_mv.vh = (pr->format == 4 && pr->data) ? *(i64 *)pr->data : 0;
-                if (g_mv.vw > 0 && g_mv.vh > 0) { g_mv.video = true; mv_set_target_size(pl, g_mv.vw, g_mv.vh); }
-                break;
-            case 7:
-                g_mv.video = (pr->format == 4 && pr->data && *(i64 *)pr->data > 0);
+            case 7: // (only the answer asked for once the file is open can say there's none: a change may be the last file's end)
+                if (pr->format == 4 && pr->data && *(i64 *)pr->data > 0) { if (g_mv.loaded) g_mv.video = MV_PIC_YES; }
+                else if (ev->event_id == 3 && g_mv.loaded && g_mv.video == MV_PIC_UNKNOWN) g_mv.video = MV_PIC_NO;
                 break;
             }
         }
@@ -651,9 +686,7 @@ static bool mv_draw_placeholder_thumb(Rect v) {
 
 // The picture (or the song's icon) and the controls under it, in Quick Look's body b.
 static void medv_draw(Rect b, f32 icon_x, f32 icon_y, f32 icon_s, const char *name) {
-    if (g_mv.state == MV_NONE || !g_mv.pl) return;
-    mv_poll();
-    if (g_mv.state == MV_FAILED || !g_mv.pl) return;
+    if ((g_mv.state != MV_LOADING && g_mv.state != MV_PLAYING) || !g_mv.pl) return;
     MvPlayer *pl = g_mv.pl;
     f32 bar = medv_bar_h();
     Rect v = {b.x, b.y, b.w, b.h - bar};
@@ -673,7 +706,7 @@ static void medv_draw(Rect b, f32 icon_x, f32 icon_y, f32 icon_s, const char *na
     }
     pthread_mutex_unlock(&pl->mtx);
     // the picture, fitted in v; the thread draws it at that size
-    if (g_mv.video && g_mv.vw > 0 && g_mv.vh > 0) {
+    if (g_mv.video == MV_PIC_YES && g_mv.vw > 0 && g_mv.vh > 0) {
         f32 sc = MIN(v.w / (f32)g_mv.vw, v.h / (f32)g_mv.vh);
         int dw = MAX(1, (int)roundf((f32)g_mv.vw * sc)), dh = MAX(1, (int)roundf((f32)g_mv.vh * sc));
         if (dw != pl->want_w || dh != pl->want_h) {
@@ -690,11 +723,11 @@ static void medv_draw(Rect b, f32 icon_x, f32 icon_y, f32 icon_s, const char *na
         } else if (!mv_draw_placeholder_thumb(v)) {
             draw_rect(dst.x, dst.y, dst.w, dst.h, (Color){0, 0, 0, 1});
         }
-    } else if (!g_mv.loaded && mv_draw_placeholder_thumb(v)) {
+    } else if (!medv_audio_only() && mv_draw_placeholder_thumb(v)) {
         // cached thumbnail shown immediately while mpv opens the video
     } else { // a song without a cover (or not loaded yet with no thumbnail): its icon
         if (!draw_icon_for_name(icon_x, icon_y, icon_s, name, false)) draw_file_icon(icon_x, icon_y, icon_s, 0x8C8F99);
-        if (!g_mv.loaded) {
+        if (medv_busy()) {
             const char *t = "Loading\xE2\x80\xA6";
             draw_text(&A.font, roundf(v.x + (v.w - text_width(&A.font, t, (int)strlen(t))) * 0.5f), icon_y + icon_s + S(24), t, (int)strlen(t), C(COL_TEXT_DIM));
         }
@@ -764,11 +797,13 @@ static u64 g_mv_tick_at;
 
 static bool mv_ticking(void) { return medv_active() && g_mv.pl && !g_mv.anim && g_mv.loaded && !g_mv.paused && !g_mv.eof; }
 
+static bool mv_idle(void) { return g_mv.pl && (g_mv.state == MV_NONE || g_mv.state == MV_FAILED) && g_mv.idle_since; }
+
 static int medv_wait_ms(void) {
     u64 now = now_ns();
     int w = 0;
     if (mv_ticking()) w = g_mv_tick_at > now ? (int)((g_mv_tick_at - now) / 1000000) + 1 : 1;
-    if (g_mv.pl && g_mv.state == MV_NONE && g_mv.idle_since) {
+    if (mv_idle()) {
         u64 due = g_mv.idle_since + MV_IDLE_REAP_NS;
         int iw = due > now ? (int)((due - now) / 1000000) + 1 : 1;
         w = w > 0 ? MIN(w, iw) : iw;
@@ -778,7 +813,7 @@ static int medv_wait_ms(void) {
 
 static void medv_tick(void) {
     u64 now = now_ns();
-    if (g_mv.pl && g_mv.state == MV_NONE && g_mv.idle_since && now >= g_mv.idle_since + MV_IDLE_REAP_NS) {
+    if (mv_idle() && now >= g_mv.idle_since + MV_IDLE_REAP_NS) {
         MvPlayer *old = g_mv.pl;
         g_mv.pl = NULL;
         g_mv.idle_since = 0;
@@ -816,7 +851,7 @@ static bool medv_click(f32 x, f32 y, int button) {
     else if (in_rect(g_mv.r_loop, x, y)) mv_toggle_loop();
     else if (in_rect(g_mv.r_mute, x, y)) mv_toggle_mute();
     else if (in_rect(g_mv.r_vol, x, y)) { g_mv.drag = 2; mv_set_volume(mv_vol_at(x)); }
-    else if (in_rect(g_mv.r_video, x, y) && g_mv.video) mv_toggle();
+    else if (in_rect(g_mv.r_video, x, y) && g_mv.video == MV_PIC_YES) mv_toggle();
     else return false;
     A.redraw = true;
     return true;
