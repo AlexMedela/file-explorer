@@ -814,7 +814,7 @@ static void draw_panel_bar(Panel *pn) {
     Rect pr = pn->plus;
     if (pills) { // Tab style Pills: enclosure only; pills have fill only on hover/focus
         Tab *first = panel_tab(pn, 0), *last = panel_tab(pn, -1);
-        f32 padx = roundf(S(10)), pady = roundf(S(5));
+        f32 padx = roundf(TAB_BOX_PAD), pady = roundf(S(5));
         if (first && last) {
             Rect box = {first->r.x - padx, first->r.y - pady, last->r.x + last->r.w - first->r.x + padx * 2, first->r.h + pady * 2};
             draw_rrect(box.x, box.y, box.w, box.h, S(10), C(tab_container_color()));
@@ -877,7 +877,8 @@ static void draw_panel_bar(Panel *pn) {
         prev = t;
         if (A.drop_tab == t) draw_rrect_outline(r.x + S(1), r.y + S(1), r.w - S(2), r.h - S(4), S(6), MAX(1.f, S(1.3f)), C(COL_ACCENT));
         if (dragging) g_alpha = 0.45f;
-        f32 is = roundf(S(15)), ix = roundf(r.x + S(12)), iy = roundf(r.y + (r.h - is) * 0.5f);
+        bool tiny = r.w < roundf(S(48)); // (pills in a narrow window) only its icon fits, centred
+        f32 is = roundf(S(15)), ix = roundf(tiny ? r.x + (r.w - is) * 0.5f : r.x + S(12)), iy = roundf(r.y + (r.h - is) * 0.5f);
         char dnb[NAME_MAX + 1];
         const char *label = t->term ? term_label(t->term) : tab_place_name(p->path);
         if (!label) label = disp_name(p->path, dnb, sizeof dnb);
@@ -902,11 +903,11 @@ static void draw_panel_bar(Panel *pn) {
         if (on_term) tc_u = active_panel || !multi ? tfg : rgb_mix(tfg, tbg, 0.25f);
         else if (cur) tc_u = surface_foreground_color(tc_u, tab_bg);
         Color tc = C(tc_u);
-        draw_text_fit(f, tx, text_y(f, r.y, r.h), maxw, label, (int)strlen(label), tc, 0);
+        if (!tiny) draw_text_fit(f, tx, text_y(f, r.y, r.h), maxw, label, (int)strlen(label), tc, 0);
         Rect c = {r.x + r.w - csz - roundf(S(8)), r.y + (r.h - csz) * 0.5f, csz, csz};
         bool on_close = !t->pinned && show_close && A.mouse_in && in_rect(c, A.mx, A.my);
-        if (!on_close && !t->term) fit_tip_offer_box(r.x, r.y, show_close || t->pinned ? c.x - r.x : r.w, r.h, p->path, (int)strlen(p->path));
-        if (t->pinned) {
+        if (!on_close && !t->term) fit_tip_offer_box(r.x, r.y, show_close || (t->pinned && !tiny) ? c.x - r.x : r.w, r.h, p->path, (int)strlen(p->path));
+        if (t->pinned && !tiny) {
             draw_ui_icon(UI_PIN, roundf(r.x + r.w - ps - S(9)), roundf(r.y + (r.h - ps) * 0.5f), ps, C(cur ? COL_ACCENT : COL_TEXT_DIM));
         } else if (show_close) {
             if (on_close) draw_rrect(c.x, c.y, c.w, c.h, S(4), on_term ? C(rgb_mix(tbg, tfg, 0.14f)) : C(COL_CHIP));
