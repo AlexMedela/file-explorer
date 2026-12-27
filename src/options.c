@@ -56,7 +56,7 @@ static const OptDef g_opts[] = {
     {OC_APPEARANCE, OK_CHOICE, OPT_BRAND_NAME, "Name above the sidebar", "Explorer, this computer's name, your own text, or none (the sidebar then starts at the top)"},
     {OC_APPEARANCE, OK_BOOL, OPT_BRAND_LOGO, "Logo", "Show the icon before the name above the sidebar; off hides a custom title bar icon too"},
     {OC_APPEARANCE, OK_INT, OPT_SIDEBAR_ICON_SIZE, "Sidebar icon size", "Size of icons in the sidebar places list (16-32 px); useful for icon themes with small/large variants"},
-    {OC_APPEARANCE, OK_BOOL, OPT_SIDE_AUTO, "Auto-compact sidebar", "Only its icons while the window is narrow; point at it to open it as a card over the files. Any time: drag its edge all the way left, or back out"},
+    {OC_APPEARANCE, OK_BOOL, OPT_SIDE_AUTO, "Auto-compact sidebar", "Only its icons while the window is under 45% of the screen's width; point at it to open it as a card over the files. Any time: drag its edge all the way left, or back out"},
     {OC_APPEARANCE, OK_TEXT, OPT_BRAND_TEXT, "Your own name", "Shown above the sidebar instead of Explorer"},
     {OC_APPEARANCE, OK_BOOL, OPT_UNIFIED, "Unified surfaces", "Sidebar, header, preview and status bar take the file area's background; the lines between them stay"},
     {OC_APPEARANCE, OK_BOOL, OPT_SEPARATORS, "Separator lines", "Lines between the sidebar, header, columns, preview and status bar (an edge you can drag shows on hover)"},
@@ -554,7 +554,7 @@ static void opt_bool_toggle(int id) {
         break;
     case OPT_BRAND_LOGO: A.brand_logo = !A.brand_logo; break;
     case OPT_SEPARATORS: g_separators = !g_separators; break;
-    case OPT_SIDE_AUTO: A.side_auto = !A.side_auto; layout(); break;
+    case OPT_SIDE_AUTO: A.side_auto = !A.side_auto; window_min_size_update(); layout(); break;
     case OPT_TRANSPARENT_PATHBAR: g_transparent_pathbar = !g_transparent_pathbar; break;
     case OPT_PATH_TEXT: A.path_text = !A.path_text; break;
     case OPT_RIBBON: A.ribbon = !A.ribbon; break;

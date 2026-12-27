@@ -1598,7 +1598,10 @@ static void handle_event(SDL_Event *e) {
         shadow_on_resized(e->window.data1, e->window.data2);
         A.redraw = true;
         break;
-    case SDL_EVENT_WINDOW_DISPLAY_CHANGED: window_min_size_update(); break;
+    case SDL_EVENT_WINDOW_DISPLAY_CHANGED:
+        window_min_size_update();
+        A.redraw = true; // (the compact sidebar goes by the screen's width)
+        break;
     case SDL_EVENT_WINDOW_DISPLAY_SCALE_CHANGED: {
         window_min_size_update();
         f32 s = SDL_GetWindowDisplayScale(A.win);

@@ -76,7 +76,7 @@ name, your own `brand_text=` (typed under it in Options), or nothing: the sideba
 `brand_logo=0` (Options -> Appearance -> Logo) shows that name without the logo.
 `sidebar_icon_size=16` (Options -> Appearance -> Sidebar icon size, 16-32 px) sizes the icons of the sidebar's places.
 `sidebar_auto_compact=1` (Options -> Appearance -> Auto-compact sidebar, off by default) shows only the sidebar's icons
-while the window is narrower than 1000 px (at 100% zoom), and the whole sidebar again when it's wider. Resting the
+while the window is narrower than 45% of its screen's width, and the whole sidebar again when it's wider; the window may then be made narrower too, down to 30% of the screen (at least 480 px; 760 px without it). Resting the
 pointer on the icons opens it as a card over the files; it folds back when the pointer leaves. `sidebar_compact=1` keeps it that way
 at any window width: set by dragging the sidebar's edge all the way to the left, cleared by dragging it back out (or
 double-clicking it); dragging the open card's edge inwards only makes it narrower. `sidebar_width` is the width of the whole one either way. GNOME-style window buttons in the left

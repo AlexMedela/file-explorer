@@ -459,7 +459,7 @@ static void settings_load(void) {
         free(old);
         settings_migrate(g_settings_file_version);
     }
-    A.win_w = CLAMP(A.win_w, 760, 10000);
+    A.win_w = CLAMP(A.win_w, 480, 10000); // (window_min_size_update has the last word)
     A.win_h = CLAMP(A.win_h, 420, 10000);
 }
 

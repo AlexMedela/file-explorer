@@ -1393,7 +1393,7 @@ static const char *picker_title(void);
 
 #include "winbuttons.c"
 
-#define SIDE_NARROW 1000.f // Auto-compact sidebar: windows below this width (logical px; half a 1080p screen is)
+#define SIDE_NARROW 0.45f  // Auto-compact sidebar: windows below this part of their screen's width (a third is, half isn't)
 #define SIDE_SNAP 100.f    // its edge dragged further left than this: icons only
 
 // The compact sidebar's width: its rows' icons, where they sit in the whole one (nothing moves when it opens).
@@ -1408,7 +1408,17 @@ static bool side_over(f32 x, f32 y) {
     return A.side_compact && A.side_open && x >= 0 && y >= 0 && x <= A.r_sidebar.x + A.r_sidebar.w && y < A.r_status.y;
 }
 
-static bool side_auto_on(void) { return A.side_auto && (f32)A.W < S(SIDE_NARROW); }
+// The width of the screen the window is on, in A.W's pixels (0: not known).
+static f32 g_side_screen_w; // (self-tests: this instead)
+static f32 side_screen_w(void) {
+    if (g_side_screen_w > 0) return g_side_screen_w;
+    SDL_Rect b;
+    SDL_DisplayID d = SDL_GetDisplayForWindow(A.win);
+    f32 dens = SDL_GetWindowPixelDensity(A.win);
+    return d && SDL_GetDisplayBounds(d, &b) && b.w > 0 ? (f32)b.w * (dens > 0 ? dens : 1.f) : 0;
+}
+
+static bool side_auto_on(void) { return A.side_auto && (f32)A.W < side_screen_w() * SIDE_NARROW; }
 
 static void layout(void) {
     f32 W = (f32)A.W, H = (f32)A.H;
@@ -1573,12 +1583,16 @@ static void window_size_update(void) {
     if (A.ren) SDL_SetRenderViewport(A.ren, m ? &(SDL_Rect){m, m, A.W, A.H} : NULL);
 }
 
-// Min size is 760x420, capped at half the display so a snapped window fits on small screens.
+// Min size is 760x420, capped at half the display so a snapped window fits on small screens. With Auto-compact sidebar
+// it may get narrow enough for a third of the screen (else many screens never get to the compact one).
 static void window_min_size_update(void) {
     SDL_Rect b;
     SDL_DisplayID d = SDL_GetDisplayForWindow(A.win);
     int w = 760, h = 420;
-    if (d && SDL_GetDisplayUsableBounds(d, &b) && b.w > 0 && b.h > 0) w = MIN(w, b.w / 2), h = MIN(h, b.h / 2);
+    if (d && SDL_GetDisplayUsableBounds(d, &b) && b.w > 0 && b.h > 0) {
+        w = MIN(w, b.w / 2), h = MIN(h, b.h / 2);
+        if (A.side_auto && !picker_active()) w = MIN(w, MAX(480, b.w * 3 / 10));
+    }
     SDL_SetWindowMinimumSize(A.win, w, h);
 }
 

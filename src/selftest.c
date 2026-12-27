@@ -8380,11 +8380,29 @@ static int run_selftest_m11(void) {
         #define ST_AWAY() do { \
             st_mouse(SDL_EVENT_MOUSE_MOTION, A.W - S(60), A.H * 0.6f, 0, 0, 0); \
             SDL_Delay(220); st_frames(2); } while (0)
-        // auto: by the window's width alone
+        // auto: by how much of the screen's width the window has
+        ST_CHECK(side_screen_w() > 0);
         A.W = (int)S(900);
+        g_side_screen_w = A.W * 3.f;
         st_frames(1);
         ST_CHECK(!A.side_compact); // (off by default)
+        int mw0 = 0, mw1 = 0;
+        SDL_GetWindowMinimumSize(A.win, &mw0, NULL);
         opt_bool_toggle(OPT_SIDE_AUTO);
+        SDL_GetWindowMinimumSize(A.win, &mw1, NULL);
+        SDL_Rect sb;
+        if (SDL_GetDisplayUsableBounds(SDL_GetDisplayForWindow(A.win), &sb)) // (the window can get that narrow)
+            ST_CHECK(mw1 <= mw0 && (mw1 == 480 || mw1 < sb.w * SIDE_NARROW || mw1 == sb.w / 2));
+        g_side_screen_w = A.W * 2.f; // half of it: whole
+        st_frames(1);
+        ST_CHECK(!A.side_compact);
+        g_side_screen_w = A.W / 0.46f;
+        st_frames(1);
+        ST_CHECK(!A.side_compact);
+        g_side_screen_w = A.W / 0.44f;
+        st_frames(1);
+        ST_CHECK(A.side_compact);
+        g_side_screen_w = A.W * 3.f;
         ST_AWAY();
         ST_CHECK(opt_bool_get(OPT_SIDE_AUTO) && A.side_compact && !A.side_open && A.r_sidebar.w == rail && A.r_content.x == rail && A.r_brand.w == rail);
         ST_SETTLE();
@@ -8495,6 +8513,7 @@ static int run_selftest_m11(void) {
         ST_CHECK(A.side_compact && !A.side_mini && fabsf(A.side_w - 260) <= 1 && A.r_content.x == rail);
         ST_AWAY();
         // wide again: the whole one, at that width
+        g_side_screen_w = w0 * 2.f;
         A.W = w0;
         st_frames(1);
         ST_CHECK(!A.side_compact && !A.side_open && fabsf(A.r_sidebar.w - S(260)) <= 1 && A.r_content.x == A.r_sidebar.w);
