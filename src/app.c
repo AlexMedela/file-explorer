@@ -4332,9 +4332,17 @@ static void pane_set_sort(Pane *p, int key) {
 
 static bool ssh_target_for(const char *path, SshTarget *t); // terminals: "user@host" + the folder there, for an SFTP folder
 
+// A rescan that was already running when a rename began waits for it: swapping the listing would close the box and lose
+// what was typed. (One that failed doesn't: the folder is gone.)
+static bool pane_swap_held(const Pane *p) {
+    return p->L_next && A.ren_pane == p && A.ren_L == p->L && atomic_load(&p->L_next->state) != LST_ERROR;
+}
+
 // Called every frame: adopt finished scans, kick off follow-up sorts.
 static void pane_poll(Pane *p) {
-    if (p->L_next && p->L_next->is_search) {
+    if (pane_swap_held(p)) {
+        // (swapped in once the rename is done)
+    } else if (p->L_next && p->L_next->is_search) {
         if (atomic_load(&p->L_next->state) == LST_COMPLETE || now_ns() - p->L_next->t_start > 400000000ull) search_swap(p);
     } else if (p->L_next) {
         int s2 = atomic_load(&p->L_next->state);

@@ -37,7 +37,7 @@ static void st_wait(void) {
         for (int i = 0; i < A.ntabs; i++)
             for (int j = 0; j < A.tabs[i]->npanes; j++) {
                 Pane *p = &A.tabs[i]->pane[j];
-                if ((p->L && atomic_load(&p->L->state) < LST_COMPLETE) || p->sort_pending || !p->order || p->L_next) busy = true;
+                if ((p->L && atomic_load(&p->L->state) < LST_COMPLETE) || p->sort_pending || !p->order || (p->L_next && !pane_swap_held(p))) busy = true;
                 if (p->L && atomic_load(&p->L->state) == LST_ERROR) busy = false;
             }
         st_frames(1);
@@ -698,6 +698,28 @@ static int run_selftest_ops(void) {
     ST_CHECK(st_exists(ST_BASE "/renamed.txt") && st_size(ST_BASE "/b.txt") == 10);
     st_key(SDLK_ESCAPE, SDL_KMOD_NONE);
     ST_CHECK(!A.ren_pane);
+    st_wait();
+    // a rescan already running when the rename begins doesn't close the box; what it found shows once that's done
+    st_write(ST_BASE "/meanwhile.txt", 3);
+    pane_refresh(p);
+    Listing *rl = p->L_next;
+    st_key(SDLK_F2, SDL_KMOD_NONE);
+    ST_CHECK(rl && A.ren_pane == p);
+    on_text("half");
+    for (int k = 0; k < 400 && rl && atomic_load(&rl->state) < LST_COMPLETE; k++) SDL_Delay(5);
+    st_frames(3);
+    ST_CHECK(A.ren_pane == p && !strcmp(A.ren_te.buf, "half.txt") && p->L_next == rl);
+    A.ren_pane = NULL; // (Escape, without the frames after it: the folder's watch may rescan again in those)
+    pane_poll(p);
+    ST_CHECK(p->L == rl && !p->L_next);
+    st_wait();
+    ST_CHECK(!strcmp(st_cursor_name(p), "renamed.txt"));
+    bool seen = false;
+    for (u32 i = 0; i < p->count; i++) seen |= !strcmp(p->L->entries[p->order[i]].name, "meanwhile.txt");
+    ST_CHECK(seen);
+    unlink(ST_BASE "/meanwhile.txt");
+    pane_refresh(p);
+    st_wait();
     // undo rename
     st_key(SDLK_Z, SDL_KMOD_CTRL);
     st_wait();
