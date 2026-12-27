@@ -1769,7 +1769,7 @@ static void secret_prompt_draw(void) {
         draw_rrect(sc.x, sc.y, sc.w, sc.h, S(7), C(props_well()));
         f32 gs = roundf(S(16));
         const char *sicon = ""; // a saved server: its icon
-        for (int i = 0; j && i < A.nservers; i++) if (!strcmp(A.servers[i].uri, j->target)) sicon = A.servers[i].icon;
+        for (int i = 0; j && i < A.nservers; i++) if (!strcmp(A.servers[i].uri, dev_net_saved(j))) sicon = A.servers[i].icon;
         if (bo) draw_ui_icon(UI_ROTATE_CCW_CLOCK, sc.x + S(9), sc.y + (sc.h - gs) * 0.5f, gs, C(COL_TEXT_DIM));
         else draw_net_icon(sc.x + S(9), sc.y + (sc.h - gs) * 0.5f, gs, sicon, 1.f);
         draw_text_fit(fs, sc.x + S(10) + gs + S(8), text_y(fs, sc.y, sc.h), sc.w - gs - S(30), host, (int)strlen(host), C(COL_TEXT), 0);

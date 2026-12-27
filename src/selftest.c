@@ -8451,6 +8451,13 @@ static void st_setup_m10(void) {
           "[1] Log In Anyway\\n[2] Cancel Login\\nChoice: '; read c; [ \"$c\" = 1 ] || { echo \"gio: $2: Login dialog cancelled\"; exit 2; };; esac\n"
           "case \"$2\" in *secure*|*newhost*) printf 'Authentication Required\\nEnter password for \\\"x\\\" on box:\\nPassword: '; read pw;\n"
           "  if [ \"$pw\" != s3cret ]; then printf 'Password: '; read pw; [ \"$pw\" = s3cret ] || { echo \"gio: $2: Failed to mount: Permission denied\"; exit 2; }; fi;; esac\n"
+          "case \"$2\" in *pin-*)\n" // pin-*.lan: named as GVfs does (port, share, TLS), with a folder films in it
+          "  s=${2%%://*}; r=${2#*://}; au=${r%%/*}; pa=${r#*/}; u=; case \"$au\" in *@*) u=,user=${au%@*};; esac\n"
+          "  hp=${au#*@}; h=${hp%%:*}; po=; case \"$hp\" in *:*) po=,port=${hp##*:};; esac\n"
+          "  case \"$h\" in pin-slow.lan) sleep 0.6;; pin-moved.lan) h=pin-elsewhere.lan;; esac\n"
+          "  case $s in smb) n=smb-share:server=$h,share=${pa%%/*}$u;; davs) n=dav:host=$h,ssl=true$u,prefix=%2Fdav;; dav) n=dav:host=$h$u,prefix=%2Fdav;; *) n=$s:host=$h$po$u;; esac\n"
+          "  mkdir -p \"" M10_BASE "/gvfs/$n/films\"; exit 0;;\n"
+          "esac\n"
           "h=$(echo \"$2\" | sed -E 's|^[a-z]+://([^@/]*@)?([^:/]*).*|\\2|')\n"
           "s=$(echo \"$2\" | sed -E 's|^([a-z]+)://.*|\\1|')\n"
           "mkdir -p \"" M10_BASE "/gvfs/$s:host=$h,user=me\"\n"
@@ -8575,6 +8582,17 @@ static Tab *st_tab_at(const char *path) {
 }
 
 static bool st_settings_saved(void) { return !settings_save_busy(); }
+
+static int st_pin_row(const char *path) { // a Quick Access pin's row
+    for (int k = 0; k < A.nplaces; k++) if (A.places[k].group >= 0 && !strcmp(A.places[k].path, path)) return k;
+    return -1;
+}
+
+static void st_pin_click(int row, int button) {
+    Rect r = place_rect(row);
+    st_mouse(SDL_EVENT_MOUSE_BUTTON_DOWN, r.x + S(40), r.y + r.h * 0.5f, button, 1, 0);
+    st_mouse(SDL_EVENT_MOUSE_BUTTON_UP, r.x + S(40), r.y + r.h * 0.5f, button, 1, 0);
+}
 
 static int run_selftest_m10(void) {
     st_wait();
@@ -9683,42 +9701,100 @@ static int run_selftest_m10(void) {
         net_connect_saved(vi);
         for (int k = 0; k < 600 && A.dev_busy; k++) { st_frames(1); SDL_Delay(5); ST_CHECK(g_sheet.kind != SHEET_SECRET); if (g_sheet.kind == SHEET_SECRET) break; }
         ST_CHECK(st_exists(M10_BASE "/gvfs/sftp:host=secure-vault.lan,user=me"));
-        // pinned SFTP subfolder after reboot (unmounted): clicking it auto-connects with saved password and opens the subfolder
-        {
+        { // a pinned folder on a server that isn't connected (after a reboot): a click connects and opens that folder
             const char *pinned = M10_BASE "/gvfs/sftp:host=secure-vault.lan,user=me/projects";
             pin_toggle(pinned);
-            if (system("rm -rf '" M10_BASE "/gvfs/sftp:host=secure-vault.lan,user=me'")) {}
-            A.nnets = 0;
-            pane_navigate(active_pane(), M10_BASE, false);
-            st_wait();
-            init_places();
-            int pi = -1;
-            for (int k = 0; k < A.nplaces; k++)
-                if (A.places[k].group >= 0 && !strcmp(A.places[k].path, pinned)) pi = k;
+            if (system("rm -rf " M10_BASE "/gvfs/*")) {}
+            #define ST_PIN_IDLE() do { \
+                for (int k = 0; k < 900 && A.dev_busy; k++) { st_frames(1); SDL_Delay(5); if (g_sheet.kind == SHEET_SECRET) break; } \
+                ST_CHECK(g_sheet.kind != SHEET_SECRET && !A.dev_busy); st_wait(); } while (0)
+            #define ST_PIN_OFF() do { if (system("rm -rf " M10_BASE "/gvfs/*")) {} \
+                pane_navigate(active_pane(), M10_BASE, false); st_wait(); \
+                for (int k = 0; k < 400 && A.dev_scanning; k++) { st_frames(1); SDL_Delay(5); } \
+                A.nnets = 0; init_places(); st_frames(2); } while (0)
+            ST_PIN_OFF();
+            int pi = st_pin_row(pinned);
             ST_CHECK(pi >= 0);
             if (pi >= 0) {
-                open_place_folder(&A.places[pi], pinned);
-                for (int k = 0; k < 600 && A.dev_busy; k++) { st_frames(1); SDL_Delay(5); ST_CHECK(g_sheet.kind != SHEET_SECRET); if (g_sheet.kind == SHEET_SECRET) break; }
-                st_wait();
-                ST_CHECK(st_exists(pinned) && !strcmp(active_pane()->path, pinned));
-                ST_CHECK(st_select(active_pane(), "hello.txt"));
-                // middle-click on an unmounted pinned SFTP folder opens the subfolder in a new tab after connecting
-                int nt0 = A.ntabs;
-                pane_navigate(active_pane(), M10_BASE, false);
-                st_wait();
-                if (system("rm -rf '" M10_BASE "/gvfs/sftp:host=secure-vault.lan,user=me'")) {}
-                A.nnets = 0;
-                init_places();
-                ST_CHECK(net_connect_gvfs_path(&A.places[pi], pinned, true, false));
-                for (int k = 0; k < 600 && A.dev_busy; k++) { st_frames(1); SDL_Delay(5); ST_CHECK(g_sheet.kind != SHEET_SECRET); if (g_sheet.kind == SHEET_SECRET) break; }
-                st_wait();
-                ST_CHECK(A.ntabs == nt0 + 1);
-                bool found_tab = false;
-                for (int k = 0; k < A.ntabs; k++)
-                    if (!strcmp(A.tabs[k]->pane[0].path, pinned)) { found_tab = true; tab_close(k); break; }
-                ST_CHECK(found_tab);
+                PlaceIcon want = place_icon_of(&A.places[pi]);
+                st_pin_click(pi, SDL_BUTTON_LEFT); // the keyring's password, nothing asked
+                ST_PIN_IDLE();
+                ST_CHECK(st_exists(pinned) && !strcmp(active_pane()->path, pinned) && st_select(active_pane(), "hello.txt"));
+                ST_CHECK(active_pane()->place_icon.valid && active_pane()->place_icon.kind == want.kind);
+                // the middle button: a new tab behind this one, "Open in new tab": one in front
+                for (int way = 0; way < 2; way++) {
+                    ST_PIN_OFF();
+                    int nt0 = A.ntabs, cur0 = A.cur;
+                    pi = st_pin_row(pinned);
+                    if (way == 0) st_pin_click(pi, SDL_BUTTON_MIDDLE);
+                    else { A.menu_place = pi; do_action(active_pane(), ACT_PLACE_NEW_TAB); }
+                    A.dev_open_tab = true; // (a drive being mounted meanwhile keeps its own)
+                    ST_PIN_IDLE();
+                    ST_CHECK(A.dev_open_tab);
+                    A.dev_open_tab = false;
+                    ST_CHECK(A.ntabs == nt0 + 1 && (way == 0) == (A.cur == cur0) && !strcmp(A.tabs[cur0 + 1]->pane[0].path, pinned) &&
+                             A.tabs[cur0 + 1]->pane[0].place_icon.valid);
+                    if (A.ntabs == nt0 + 1) tab_close(cur0 + 1);
+                }
             }
             pin_toggle(pinned);
+        }
+        { // which server, share, port and encryption: those of the pinned folder, or none
+            static const struct { const char *saved, *pin, *mounted; } tc[] = {
+                {"smb://me@pin-nas.lan/", "smb-share:server=pin-nas.lan,share=media,user=me", "smb://me@pin-nas.lan/media/"},
+                {"smb://pin-nas.lan/music/", "smb-share:server=pin-nas.lan,share=media", NULL},
+                {"smb://pin-nas.lan/", "smb-share:server=pin-nas.lan,share=media,user=me", "smb://me@pin-nas.lan/media/"},
+                {"sftp://me@pin-box.lan/", "sftp:host=pin-box.lan,port=2222,user=me", "sftp://me@pin-box.lan:2222/"}, // (as an unsaved one)
+                {"sftp://me@pin-box.lan:22/", "sftp:host=pin-box.lan,user=me", "sftp://me@pin-box.lan:22/"},
+                {"davs://me@pin-dav.lan/dav/files/me/", "dav:host=pin-dav.lan,ssl=true,user=me,prefix=%2Fdav", "davs://me@pin-dav.lan/dav/files/me/"},
+                {"dav://me@pin-dav.lan/dav/", "dav:host=pin-dav.lan,ssl=true,user=me,prefix=%2Fdav", NULL},
+                {"davs://me@pin-dav.lan/other/", "dav:host=pin-dav.lan,ssl=true,user=me,prefix=%2Fdav", NULL},
+                {"ftps://me@pin-ftp.lan/", "ftp:host=pin-ftp.lan,user=me", NULL},
+                {"sftp://you@pin-box.lan/", "sftp:host=pin-box.lan,user=me%40corp", "sftp://me%40corp@pin-box.lan/"}, // (unsaved, its name decoded)
+                {"sftp://me@pin-moved.lan/", "sftp:host=pin-moved.lan,user=me", "sftp://me@pin-moved.lan/"}, // (another mount appears: not opened)
+            };
+            for (size_t c = 0; c < ARRAY_COUNT(tc); c++) {
+                ST_PIN_OFF();
+                unlink(M10_BASE "/tools/log");
+                net_server_save("pin-test", tc[c].saved, "");
+                int si = A.nservers - 1;
+                char pp[PATH_MAX], at[PATH_MAX], line[1024], addr[1024] = "";
+                snprintf(pp, sizeof pp, "%s/gvfs/%s/films", M10_BASE, tc[c].pin);
+                snprintf(at, sizeof at, "%s", active_pane()->path);
+                Place pl = {.group = 0};
+                bool started = net_connect_gvfs_path(&pl, pp, false, true);
+                ST_PIN_IDLE();
+                FILE *lf = fopen(M10_BASE "/tools/log", "r");
+                while (lf && fgets(line, sizeof line, lf)) if (!strncmp(line, "gio mount ", 10)) snprintf(addr, sizeof addr, "%.*s", (int)strcspn(line + 10, "\n"), line + 10);
+                if (lf) fclose(lf);
+                bool ok = started == (tc[c].mounted != NULL) && !strcmp(addr, tc[c].mounted ? tc[c].mounted : "");
+                bool opened = started && !strstr(tc[c].saved, "pin-moved");
+                if (opened && !strstr(tc[c].saved, ":22/") && !strstr(tc[c].pin, "%40")) ok = ok && !strcmp(active_pane()->path, pp);
+                if (!opened) ok = ok && !strcmp(active_pane()->path, at);
+                if (started && !opened) ok = ok && strstr(A.toast, "isn't on it");
+                if (!ok) fprintf(stderr, "PIN %s with %s: %s, at %s, \"%s\"\n", tc[c].pin, tc[c].saved, addr, active_pane()->path, A.toast);
+                ST_CHECK(ok);
+                net_server_forget(si);
+            }
+            // clicked again while it connects: said so, and only one connection; a password typed meanwhile gets its own
+            ST_PIN_OFF();
+            unlink(M10_BASE "/tools/log");
+            int b0 = A.dev_busy;
+            Place pl = {.group = 0};
+            const char *slow = M10_BASE "/gvfs/sftp:host=pin-slow.lan,user=me/films";
+            ST_CHECK(net_connect_gvfs_path(&pl, slow, false, true) && A.dev_busy == b0 + 1);
+            ST_CHECK(net_connect_gvfs_path(&pl, slow, false, true) && A.dev_busy == b0 + 1 && strstr(A.toast, "Still connecting to pin-slow.lan"));
+            dev_start_net("sftp://me@pin-slow.lan/", "me", "", "typed", false, false);
+            ST_CHECK(A.dev_busy == b0 + 2 && g_net_njobs == 2);
+            ST_PIN_IDLE();
+            ST_CHECK(g_net_njobs == 0);
+            ST_PIN_OFF();
+            ST_CHECK(net_connect_gvfs_path(&pl, slow, false, true)); // (and it can be tried again)
+            ST_PIN_IDLE();
+            ST_CHECK(!strcmp(active_pane()->path, slow));
+            ST_PIN_OFF();
+            #undef ST_PIN_IDLE
+            #undef ST_PIN_OFF
         }
         // a stale keyring password: asked once ("not accepted"), cancel = no login
         sf = fopen(vs, "w");

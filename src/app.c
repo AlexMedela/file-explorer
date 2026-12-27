@@ -2732,7 +2732,16 @@ static void open_folder(const char *path) {
 // Mount / unmount / eject the drive (or disconnect the network place) of a sidebar row.
 static const char *place_open_path(const Place *p, char *buf, size_t cap); // remote servers
 static void net_server_folder(const char *uri, const char *mount, char *out, size_t cap); // remote servers
-static char g_net_connecting[1024]; // DEV_NET_MOUNT URI currently connecting (avoids duplicate clicks)
+
+// A pinned folder on a network mount that isn't there (yet): what to open once its server is connected.
+struct NetPin {
+    char root[PATH_MAX]; // the mount's folder in the FUSE bridge
+    char sub[PATH_MAX];  // the folder in it ("": the mount itself)
+    PlaceIcon icon;
+    bool new_tab, activate;
+};
+static DevJob *g_net_jobs[16]; // the server connections being made
+static int g_net_njobs;
 
 // A disc or disk image a loop device can show (.iso, .img): "Mount" in its menu.
 static bool is_disc_image(const char *name) {
@@ -2924,38 +2933,46 @@ static void dev_job_done(void *arg) {
         const NetMount *now = j->nets; // (read by the job, see dev_job)
         int n = j->nets ? j->nnets : 0;
         const char *open = NULL;
-        for (int pass = 0; pass < 3 && !open; pass++)
+        if (j->pin) { // a pinned folder: the mount it's on, never another one
+            int k = net_pin_mount(j->pin, now, n);
+            if (k >= 0) open = now[k].path;
+        }
+        for (int pass = 0; pass < 3 && !open && !j->pin; pass++)
             for (int k = 0; k < n && !open; k++) {
                 bool old = false;
                 for (int m = 0; m < A.nnets; m++) old |= !strcmp(A.nets[m].path, now[k].path);
                 bool match = net_server_is_mount(j->target, now[k].path);
                 if ((pass == 0 && !old && match) || (pass == 1 && match) || (pass == 2 && !old)) open = now[k].path;
             }
-        if (open) {
+        if (open && j->pin) {
+            const NetPin *pin = j->pin;
+            char dir[PATH_MAX * 2];
+            snprintf(dir, sizeof dir, "%s%s%s", open, pin->sub[0] ? "/" : "", pin->sub);
+            nets_apply(now, n);
+            init_places();
+            if (pin->new_tab) tab_new_with_icon_source(dir, A.cur + 1, pin->activate, &pin->icon);
+            else open_folder_with_icon_source(dir, pin->icon.valid ? &pin->icon : NULL);
+        } else if (open) {
             char dir[PATH_MAX];
-            if (j->open_sub_set) {
-                if (j->open_sub[0]) snprintf(dir, sizeof dir, "%s/%s", open, j->open_sub);
-                else snprintf(dir, sizeof dir, "%s", open);
-            } else net_server_folder(j->target, open, dir, sizeof dir); // the folder in the address, not the server's root
-            if (now) { nets_apply(now, n); init_places(); }
-            if (j->open_tab || A.dev_open_tab) tab_new_pending_place(dir, A.cur + 1, j->open_tab ? j->open_tab_activate : true);
-            else {
-                PlaceIcon pi = A.dev_place_icon;
-                A.dev_place_icon = (PlaceIcon){0};
-                open_folder_with_icon_source(dir, pi.valid ? &pi : NULL);
-            }
+            net_server_folder(j->target, open, dir, sizeof dir); // the folder in the address, not the server's root
+            open_folder(dir);
         } else if (!j->fuse_ok) toast("Connected, but GVfs's file bridge (gvfsd-fuse) isn't running, so its files can't be shown");
+        else if (j->pin) toast("Connected, but the folder pinned as \xE2\x80\x9C%s\xE2\x80\x9D isn't on it", path_basename(j->pin->sub[0] ? j->pin->sub : j->pin->root));
         else toast("Connected");
         devices_refresh(); // the Network section shows it
     }
-    if (j->kind == DEV_NET_MOUNT && !strcmp(g_net_connecting, j->target)) g_net_connecting[0] = 0;
-    A.dev_open_tab = false;
-    A.dev_place_icon = (PlaceIcon){0};
+    for (int k = 0; k < g_net_njobs; k++)
+        if (g_net_jobs[k] == j) { g_net_jobs[k] = g_net_jobs[--g_net_njobs]; break; }
+    if (j->kind != DEV_NET_MOUNT || j->phone) { // (a server's say where to open themselves: a drive or phone may still be waiting)
+        A.dev_open_tab = false;
+        A.dev_place_icon = (PlaceIcon){0};
+    }
     if (j->kind == DEV_NET_MOUNT || j->kind == DEV_OWN_MOUNT) {
         pthread_mutex_destroy(&j->qmtx);
         pthread_cond_destroy(&j->qcond);
     }
     free(j->nets);
+    free(j->pin);
     free(j);
     devices_refresh();
 }
@@ -3223,33 +3240,38 @@ static void net_server_forget(int i) {
     A.settings_dirty = true;
 }
 
-static void dev_start_net_ex(const char *uri, const char *user, const char *domain, const char *password, bool lookup, bool store,
-                             const char *open_sub, bool open_sub_set, bool open_tab, bool open_tab_activate) {
-    if (g_net_connecting[0] && !strcmp(g_net_connecting, uri)) return;
+// saved: the saved server's address when uri isn't quite it (NULL: it is, or none). pin: the folder to open (taken over,
+// NULL: the one in the address). A second click while the same address is connecting doesn't connect twice, unless it
+// brings a password (the first one may have been wrong).
+static void dev_start_net_ex(const char *uri, const char *saved, const char *user, const char *domain, const char *password,
+                             bool lookup, bool store, NetPin *pin) {
+    for (int k = 0; k < g_net_njobs && !(password && password[0]); k++)
+        if (!strcmp(g_net_jobs[k]->target, uri)) {
+            NetAddr a;
+            toast("Still connecting to %s\xE2\x80\xA6", net_parse(uri, &a) ? a.host : uri);
+            free(pin);
+            return;
+        }
     DevJob *j = xcalloc(1, sizeof *j);
     j->lookup_secret = lookup;
     j->store_secret = store;
     j->kind = DEV_NET_MOUNT;
     snprintf(j->target, sizeof j->target, "%s", uri);
+    snprintf(j->saved_uri, sizeof j->saved_uri, "%s", saved ? saved : "");
     snprintf(j->user, sizeof j->user, "%s", user ? user : "");
     snprintf(j->domain, sizeof j->domain, "%s", domain ? domain : "");
     snprintf(j->password, sizeof j->password, "%s", password ? password : "");
-    if (open_sub_set) {
-        j->open_sub_set = true;
-        snprintf(j->open_sub, sizeof j->open_sub, "%s", open_sub ? open_sub : "");
-    }
-    j->open_tab = open_tab;
-    j->open_tab_activate = open_tab_activate;
+    j->pin = pin;
     pthread_mutex_init(&j->qmtx, NULL);
     pthread_cond_init(&j->qcond, NULL);
     j->open_after = true;
-    snprintf(g_net_connecting, sizeof g_net_connecting, "%s", uri);
+    if (g_net_njobs < (int)ARRAY_COUNT(g_net_jobs)) g_net_jobs[g_net_njobs++] = j;
     A.dev_busy++;
     pool_submit(dev_job, j);
 }
 
 static void dev_start_net(const char *uri, const char *user, const char *domain, const char *password, bool lookup, bool store) {
-    dev_start_net_ex(uri, user, domain, password, lookup, store, NULL, false, false, true);
+    dev_start_net_ex(uri, NULL, user, domain, password, lookup, store, NULL);
 }
 
 static bool net_gvfs_kv(const char *comp, const char *key, char *out, size_t cap) {
@@ -3289,83 +3311,138 @@ static bool net_gvfs_split(const char *path, char *mount_root, size_t mcap, char
     return true;
 }
 
+// What tells one connection from another, from an address or from the name of a GVfs mount: the same way for both.
+typedef struct {
+    char scheme[8], host[256], port[8], user[128], domain[128]; // (port: the protocol's own when none is given)
+    char share[256]; // SMB
+    char dir[512];   // WebDAV, NFS: the folder it starts at, without slashes around it
+} NetId;
+
+static void net_id_finish(NetId *id) {
+    size_t l = strlen(id->host);
+    if (l > 2 && id->host[0] == '[' && id->host[l - 1] == ']') { memmove(id->host, id->host + 1, l - 2); id->host[l - 2] = 0; } // IPv6
+    for (int i = 0; i < NET_PROTO_COUNT && !id->port[0]; i++)
+        if (!strcmp(g_net_protos[i].scheme, id->scheme)) snprintf(id->port, sizeof id->port, "%d", g_net_protos[i].port);
+    size_t skip = strspn(id->dir, "/");
+    memmove(id->dir, id->dir + skip, strlen(id->dir + skip) + 1);
+    for (l = strlen(id->dir); l && id->dir[l - 1] == '/'; l--) id->dir[l - 1] = 0;
+}
+
+static void net_addr_id(const NetAddr *a, NetId *id) {
+    memset(id, 0, sizeof *id);
+    snprintf(id->scheme, sizeof id->scheme, "%s", g_net_protos[a->proto].scheme);
+    snprintf(id->host, sizeof id->host, "%s", a->host);
+    snprintf(id->port, sizeof id->port, "%s", a->port);
+    snprintf(id->user, sizeof id->user, "%s", a->user);
+    snprintf(id->domain, sizeof id->domain, "%s", a->domain);
+    const char *d = a->path + strspn(a->path, "/");
+    if (!strcmp(id->scheme, "smb")) snprintf(id->share, sizeof id->share, "%.*s", (int)strcspn(d, "/"), d);
+    else if (!strncmp(id->scheme, "dav", 3) || !strcmp(id->scheme, "nfs")) snprintf(id->dir, sizeof id->dir, "%s", d);
+    net_id_finish(id);
+}
+
+// "sftp:host=box,port=2222,user=me", "smb-share:server=nas,share=media", "dav:host=cloud,ssl=true,prefix=%2Fdav"
+static bool net_gvfs_id(const char *mount_root, NetId *id) {
+    const char *comp = path_basename(mount_root), *colon = strchr(comp, ':');
+    char type[32], ssl[8] = "";
+    if (!colon) return false;
+    memset(id, 0, sizeof *id);
+    snprintf(type, sizeof type, "%.*s", (int)(colon - comp), comp);
+    net_gvfs_kv(comp, "ssl", ssl, sizeof ssl);
+    if (!strcmp(type, "smb-share")) snprintf(type, sizeof type, "smb");
+    else if (!strcmp(type, "dav") && !strcasecmp(ssl, "true")) snprintf(type, sizeof type, "davs");
+    bool known = false;
+    for (int i = 0; i < NET_PROTO_COUNT; i++) known |= !strcmp(g_net_protos[i].scheme, type);
+    if (!known) return false;
+    snprintf(id->scheme, sizeof id->scheme, "%s", type);
+    if (!net_gvfs_kv(comp, "host", id->host, sizeof id->host) && !net_gvfs_kv(comp, "server", id->host, sizeof id->host)) return false;
+    net_gvfs_kv(comp, "port", id->port, sizeof id->port);
+    net_gvfs_kv(comp, "user", id->user, sizeof id->user);
+    net_gvfs_kv(comp, "domain", id->domain, sizeof id->domain);
+    net_gvfs_kv(comp, "share", id->share, sizeof id->share);
+    net_gvfs_kv(comp, "prefix", id->dir, sizeof id->dir);
+    net_id_finish(id);
+    return true;
+}
+
+static bool net_id_same_server(const NetId *a, const NetId *b) {
+    return !strcmp(a->scheme, b->scheme) && !strcasecmp(a->host, b->host) && !strcmp(a->port, b->port);
+}
+
+// The mount a pinned folder is on: by name, else the same connection called a little differently (nothing else: the
+// same folder on another server or share isn't the one that was pinned). Also runs on the job's thread.
+static int net_pin_mount(const NetPin *pin, const NetMount *nets, int n) {
+    for (int k = 0; k < n; k++) if (!strcmp(nets[k].path, pin->root)) return k;
+    NetId want, id;
+    if (!net_gvfs_id(pin->root, &want)) return -1;
+    for (int k = 0; k < n; k++)
+        if (net_gvfs_id(nets[k].path, &id) && net_id_same_server(&id, &want) && !strcasecmp(id.share, want.share) &&
+            !strcmp(id.dir, want.dir) && (!want.user[0] || !strcmp(id.user, want.user))) return k;
+    return -1;
+}
+
+// The saved server a GVfs mount belongs to, -1: none. Port and encryption have to be the same; what only one of them
+// says (a user, an SMB share) doesn't count against it, but another one that agrees wins.
 static int net_server_match_gvfs(const char *mount_root) {
-    const char *comp = path_basename(mount_root);
-    const char *colon = strchr(comp, ':');
-    if (!colon) return -1;
-    char gscheme[32];
-    snprintf(gscheme, sizeof gscheme, "%.*s", (int)MIN(sizeof gscheme - 1, (size_t)(colon - comp)), comp);
-    char mhost[256] = "", muser[128] = "", mport[16] = "", mshare[256] = "", mssl[16] = "";
-    if (!net_gvfs_kv(comp, "host", mhost, sizeof mhost) && !net_gvfs_kv(comp, "server", mhost, sizeof mhost)) return -1;
-    net_gvfs_kv(comp, "user", muser, sizeof muser);
-    net_gvfs_kv(comp, "port", mport, sizeof mport);
-    net_gvfs_kv(comp, "share", mshare, sizeof mshare);
-    net_gvfs_kv(comp, "ssl", mssl, sizeof mssl);
+    NetId m, id;
+    if (!net_gvfs_id(mount_root, &m)) return -1;
     int best = -1, best_score = 0;
     for (int i = 0; i < A.nservers; i++) {
         NetAddr a;
         if (!net_parse(A.servers[i].uri, &a)) continue;
-        const char *sc = g_net_protos[a.proto].scheme;
-        bool proto_ok = false;
-        if (!strcmp(gscheme, "sftp")) proto_ok = !strcmp(sc, "sftp");
-        else if (!strcmp(gscheme, "smb-share")) proto_ok = !strcmp(sc, "smb");
-        else if (!strcmp(gscheme, "ftp") || !strcmp(gscheme, "ftps")) proto_ok = !strcmp(sc, "ftp") || !strcmp(sc, "ftps");
-        else if (!strcmp(gscheme, "dav")) proto_ok = !strcmp(sc, "dav") || !strcmp(sc, "davs");
-        else if (!strcmp(gscheme, "nfs")) proto_ok = !strcmp(sc, "nfs");
-        if (!proto_ok || strcasecmp(a.host, mhost) != 0) continue;
-        if (!strcmp(sc, "smb") && mshare[0] && a.path[0]) {
-            char ash[256];
-            snprintf(ash, sizeof ash, "%.*s", (int)MIN(sizeof ash - 1, strcspn(a.path, "/")), a.path);
-            if (strcasecmp(ash, mshare) != 0) continue;
-        }
-        if (muser[0] && a.user[0] && strcmp(muser, a.user) != 0) continue;
-        if (mport[0] && a.port[0] && strcmp(mport, a.port) != 0) continue;
+        net_addr_id(&a, &id);
+        if (!net_id_same_server(&id, &m)) continue;
+        if (m.user[0] && id.user[0] && strcmp(m.user, id.user)) continue;
+        if (m.share[0] && id.share[0] && strcasecmp(m.share, id.share)) continue;
+        size_t dl = strlen(m.dir); // (GVfs starts at the server's topmost WebDAV folder: the address may point below it)
+        if (dl && (strncmp(id.dir, m.dir, dl) || (id.dir[dl] && id.dir[dl] != '/'))) continue;
         int score = 1;
-        if (muser[0] && !strcmp(muser, a.user)) score += 4;
-        if (mport[0] && !strcmp(mport, a.port)) score += 2;
-        if (!strcmp(gscheme, "dav") && mssl[0]) {
-            bool want_ssl = !strcasecmp(mssl, "true");
-            if (want_ssl == (!strcmp(sc, "davs"))) score += 2;
-        }
+        if (m.user[0] && id.user[0]) score += 4;
+        if (m.share[0] && id.share[0]) score += 2;
         if (score > best_score) { best_score = score; best = i; }
     }
     return best;
 }
 
 // A pinned folder inside an unmounted GVfs network mount (e.g. after a reboot): auto-connect using its saved server
-// (and keyring password if stored), then open the exact pinned subfolder. Returns true if a connection was started.
+// (and keyring password if stored), then open the exact pinned subfolder. An SFTP server that isn't saved is connected
+// to as well (a key, or a password that's asked for). Returns true if it's being connected to.
 static bool net_connect_gvfs_path(const Place *place, const char *path, bool new_tab, bool activate) {
-    char mount_root[PATH_MAX], sub[PATH_MAX];
+    char mount_root[PATH_MAX], sub[PATH_MAX], uri[1600];
     if (!net_gvfs_split(path, mount_root, sizeof mount_root, sub, sizeof sub)) return false;
     for (int k = 0; k < A.nnets; k++)
         if (!strcmp(A.nets[k].path, mount_root)) return false; // already mounted: navigate directly
+    NetId m;
+    if (!net_gvfs_id(mount_root, &m)) return false;
+    NetAddr a = {0};
     int si = net_server_match_gvfs(mount_root);
-    if (si >= 0) {
-        NetAddr a;
+    const char *saved = NULL, *name = m.host;
+    if (si >= 0) { // its address, with what the mount says and it doesn't: "smb://nas/" has no share to connect to
         if (!net_parse(A.servers[si].uri, &a)) return false;
-        char muser[128] = "";
-        net_gvfs_kv(path_basename(mount_root), "user", muser, sizeof muser);
-        const char *user = a.user[0] ? a.user : muser;
-        A.dev_place_icon = place ? place_icon_of(place) : (PlaceIcon){0};
-        toast("Connecting to %s\xE2\x80\xA6", A.servers[si].name);
-        dev_start_net_ex(A.servers[si].uri, user, a.domain, "", true, false, sub, true, new_tab, activate);
-        return true;
-    }
-    SshTarget t;
-    if (ssh_target_gvfs(mount_root, &t)) { // unsaved SFTP mount (e.g. SSH key or password prompt)
-        NetAddr a = {0};
+        name = A.servers[si].name;
+        snprintf(uri, sizeof uri, "%s", A.servers[si].uri);
+        bool add_user = m.user[0] && !a.user[0], add_share = m.share[0] && !a.path[strspn(a.path, "/")];
+        if (add_user) snprintf(a.user, sizeof a.user, "%s", m.user);
+        if (add_user && !a.domain[0]) snprintf(a.domain, sizeof a.domain, "%s", m.domain);
+        if (add_share) snprintf(a.path, sizeof a.path, "%s/", m.share);
+        if (add_user || add_share) { net_uri(&a, uri, sizeof uri); saved = A.servers[si].uri; }
+    } else {
+        if (strcmp(m.scheme, "sftp")) return false;
         a.proto = 0; // SFTP
-        snprintf(a.host, sizeof a.host, "%s", t.host);
-        snprintf(a.user, sizeof a.user, "%s", t.user);
-        snprintf(a.port, sizeof a.port, "%s", t.port);
-        char uri[1024];
+        snprintf(a.host, sizeof a.host, "%s", m.host);
+        snprintf(a.user, sizeof a.user, "%s", m.user);
+        net_gvfs_kv(path_basename(mount_root), "port", a.port, sizeof a.port);
         net_uri(&a, uri, sizeof uri);
-        A.dev_place_icon = place ? place_icon_of(place) : (PlaceIcon){0};
-        toast("Connecting to %s\xE2\x80\xA6", t.host);
-        dev_start_net_ex(uri, t.user, "", "", true, false, sub, true, new_tab, activate);
-        return true;
     }
-    return false;
+    NetPin *pin = xcalloc(1, sizeof *pin);
+    snprintf(pin->root, sizeof pin->root, "%s", mount_root);
+    snprintf(pin->sub, sizeof pin->sub, "%s", sub);
+    if (place) pin->icon = place_icon_of(place);
+    pin->new_tab = new_tab;
+    pin->activate = activate;
+    toast("Connecting to %s\xE2\x80\xA6", name);
+    dev_start_net_ex(uri, saved, a.user, a.domain, "", true, false, pin);
+    return true;
 }
 
 static void secret_prompt_open(DevJob *j); // ui_tools.c
