@@ -14141,6 +14141,7 @@ static void preview_toggle(void) {
     if (!A.preview_on) preview_media_drop();
     A.pv_want[0] = 0;
     A.pv_path[0] = 0;
+    A.pv_due = 0;
     A.settings_dirty = true;
     A.redraw = true;
 }
@@ -14227,13 +14228,12 @@ static bool imgv_up(void);
 #include <malloc.h>
 #endif
 
-enum { QL_CACHE_MAX = 24 };
-#define QL_CACHE_BYTES (64u * 1024u * 1024u)
+enum { QL_CACHE_MAX = 24, QL_NEAR_MAX = 6 };
 
 typedef struct {
     bool used;
     char path[PATH_MAX];
-    i64 mtime;
+    i64 mtime, mtime_ns, fsize;
     int max_px;
     int w, h, src_w, src_h;
     bool from_thumb;
@@ -14246,9 +14246,30 @@ static QlCacheItem g_ql_cache[QL_CACHE_MAX];
 static size_t g_ql_cache_bytes;
 static u64 g_ql_cache_clock;
 
+// The pictures around the cursor, the likeliest next one first: read ahead in this order, and kept in it.
+static struct { char path[PATH_MAX]; i64 mtime; } g_ql_near[QL_NEAR_MAX];
+static int g_ql_nnear;
+
+static int ql_near_rank(const char *path) {
+    for (int i = 0; i < g_ql_nnear; i++) if (!strcmp(g_ql_near[i].path, path)) return i;
+    return QL_NEAR_MAX; // not one of them
+}
+
+static int preview_max_px(void) { // the size a preview is asked for at
+    return A.ql_on ? (int)CLAMP((f32)MAX(A.W, A.H), 256.f, 4096.f) : (int)CLAMP(A.r_preview.w * 1.25f, 256.f, 2048.f);
+}
+
+// Asked for at least this large (it's what a new decode would give), or already all its pixels.
 static bool ql_res_ok(int cached_max_px, int w, int h, int src_w, int src_h, bool from_thumb, int want_max_px) {
     if (cached_max_px >= want_max_px) return true;
     return !from_thumb && src_w > 0 && w == src_w && h == src_h;
+}
+
+// Still the file that was read? (Asked once, before a kept picture is shown; not on a network folder, that could wait.)
+static bool ql_file_same(const char *path, i64 mtime_ns, i64 fsize) {
+    struct stat st;
+    if (!mtime_ns || path_is_remote(path)) return true;
+    return stat(path, &st) == 0 && (i64)st.st_mtim.tv_sec * 1000000000 + st.st_mtim.tv_nsec == mtime_ns && (i64)st.st_size == fsize;
 }
 
 static void ql_cache_drop_slot(int i) {
@@ -14261,6 +14282,11 @@ static void ql_cache_drop_slot(int i) {
 static void ql_cache_clear(void) {
     for (int i = 0; i < QL_CACHE_MAX; i++) ql_cache_drop_slot(i);
     g_ql_cache_bytes = 0;
+    g_ql_nnear = 0;
+}
+
+static void ql_trim_job(void *arg) { // hands the pictures' memory back (on a worker: it can take a while)
+    (void)arg;
 #ifdef __GLIBC__
     malloc_trim(0);
 #endif
@@ -14277,41 +14303,40 @@ static int ql_cache_find(const char *path, i64 mtime, int max_px) {
     return -1;
 }
 
-static void ql_cache_put_tex(const char *path, i64 mtime, int max_px, int w, int h, int src_w, int src_h,
-                             bool from_thumb, SDL_Texture *tex) {
-    if (!tex || !path[0] || w <= 0 || h <= 0) { if (tex) SDL_DestroyTexture(tex); return; }
-    size_t bytes = (size_t)w * (size_t)h * 4;
-    if (bytes > QL_CACHE_BYTES / 2) { SDL_DestroyTexture(tex); return; }
-    int slot = -1;
-    for (int i = 0; i < QL_CACHE_MAX; i++) {
-        if (g_ql_cache[i].used && !strcmp(g_ql_cache[i].path, path)) { ql_cache_drop_slot(i); slot = i; break; }
+// A slot with room for bytes of path's picture, -1: none. What's further from the cursor than it goes for it (of those
+// not near at all, the oldest first), never something nearer.
+static int ql_cache_room(const char *path, size_t bytes) {
+    int rank = ql_near_rank(path);
+    for (int i = 0; i < QL_CACHE_MAX; i++)
+        if (g_ql_cache[i].used && !strcmp(g_ql_cache[i].path, path)) ql_cache_drop_slot(i);
+    if (bytes > QL_CACHE_ITEM_BYTES) return -1;
+    for (;;) {
+        int slot = -1, worst = -1, wrank = -1;
+        for (int i = 0; i < QL_CACHE_MAX; i++) {
+            if (!g_ql_cache[i].used) { slot = i; continue; }
+            int rk = ql_near_rank(g_ql_cache[i].path);
+            if (rk > wrank || (rk == wrank && g_ql_cache[i].clock < g_ql_cache[worst].clock)) worst = i, wrank = rk;
+        }
+        if (slot >= 0 && g_ql_cache_bytes + bytes <= QL_CACHE_BYTES) return slot;
+        if (worst < 0 || wrank < rank || (wrank == rank && rank != QL_NEAR_MAX)) return -1;
+        ql_cache_drop_slot(worst);
     }
-    while (g_ql_cache_bytes + bytes > QL_CACHE_BYTES) {
-        int ev = -1;
-        for (int i = 0; i < QL_CACHE_MAX; i++)
-            if (g_ql_cache[i].used && (ev < 0 || g_ql_cache[i].clock < g_ql_cache[ev].clock)) ev = i;
-        if (ev < 0) break;
-        ql_cache_drop_slot(ev);
-    }
-    if (slot < 0) {
-        for (int i = 0; i < QL_CACHE_MAX; i++)
-            if (!g_ql_cache[i].used) { slot = i; break; }
-    }
-    if (slot < 0) {
-        int ev = 0;
-        for (int i = 1; i < QL_CACHE_MAX; i++)
-            if (g_ql_cache[i].clock < g_ql_cache[ev].clock) ev = i;
-        ql_cache_drop_slot(ev);
-        slot = ev;
-    }
+}
+
+static void ql_cache_put_tex(const PreviewResult *r, SDL_Texture *tex) { // (tex is the cache's from here on)
+    size_t bytes = (size_t)MAX(0, r->w) * (size_t)MAX(0, r->h) * 4;
+    int slot = tex && r->path[0] && bytes ? ql_cache_room(r->path, bytes) : -1;
+    if (slot < 0) { if (tex) SDL_DestroyTexture(tex); return; }
     QlCacheItem *c = &g_ql_cache[slot];
     c->used = true;
-    snprintf(c->path, sizeof c->path, "%s", path);
-    c->mtime = mtime;
-    c->max_px = max_px;
-    c->w = w; c->h = h;
-    c->src_w = src_w; c->src_h = src_h;
-    c->from_thumb = from_thumb;
+    snprintf(c->path, sizeof c->path, "%s", r->path);
+    c->mtime = r->mtime;
+    c->mtime_ns = r->mtime_ns;
+    c->fsize = r->fsize;
+    c->max_px = r->max_px;
+    c->w = r->w; c->h = r->h;
+    c->src_w = r->src_w; c->src_h = r->src_h;
+    c->from_thumb = r->from_thumb;
     c->bytes = bytes;
     c->clock = ++g_ql_cache_clock;
     c->tex = tex;
@@ -14322,9 +14347,12 @@ static bool ql_cache_take(const char *path, i64 mtime, int max_px, PreviewResult
     int i = ql_cache_find(path, mtime, max_px);
     if (i < 0) return false;
     QlCacheItem *c = &g_ql_cache[i];
+    if (!ql_file_same(c->path, c->mtime_ns, c->fsize)) { ql_cache_drop_slot(i); return false; }
     PreviewResult *r = xcalloc(1, sizeof *r);
     snprintf(r->path, sizeof r->path, "%s", c->path);
     r->mtime = c->mtime;
+    r->mtime_ns = c->mtime_ns;
+    r->fsize = c->fsize;
     r->max_px = c->max_px;
     r->kind = PV_IMAGE;
     r->w = c->w; r->h = c->h;
@@ -14339,8 +14367,7 @@ static bool ql_cache_take(const char *path, i64 mtime, int max_px, PreviewResult
 
 static void ql_demote_current(void) {
     if (A.ql_on && A.pv && A.pv->kind == PV_IMAGE && A.pv_tex && !A.pv->from_thumb) {
-        ql_cache_put_tex(A.pv->path, A.pv->mtime, A.pv->max_px, A.pv->w, A.pv->h, A.pv->src_w, A.pv->src_h,
-                         A.pv->from_thumb, A.pv_tex);
+        ql_cache_put_tex(A.pv, A.pv_tex);
         A.pv_tex = NULL;
     }
 }
@@ -14360,24 +14387,34 @@ static void ql_install_image(PreviewResult *r, SDL_Texture *tex) {
     A.redraw = true;
 }
 
-static void ql_prefetch_schedule(void) {
+static void ql_near_update(void) { // the cursor moved: which pictures are next to it now
+    g_ql_nnear = 0;
     if (!A.ql_on || !A.ntabs) return;
     Pane *p = active_pane();
     if (!p || pane_is_archive(p) || pane_du_on(p) || !p->order || p->count <= 1 || p->cursor < 0) return;
-    ql_prefetch_clear_queue(false);
-    int max_px = (int)CLAMP((f32)MAX(A.W, A.H), 256.f, 4096.f);
-    static const int fwd[6] = {1, 2, -1, 3, -2, 4};
-    static const int bwd[6] = {-1, -2, 1, -3, 2, -4};
+    static const int fwd[QL_NEAR_MAX] = {1, 2, -1, 3, -2, 4};
+    static const int bwd[QL_NEAR_MAX] = {-1, -2, 1, -3, 2, -4};
     const int *offs = A.ql_step_dir < 0 ? bwd : fwd;
-    for (int i = 0; i < 6; i++) {
+    for (int i = 0; i < QL_NEAR_MAX; i++) {
         i64 idx = p->cursor + offs[i];
         if (idx < 0 || idx >= (i64)p->count) continue;
         Entry *e = &p->L->entries[p->order[idx]];
-        if ((e->flags & (ENT_DIR | ENT_MATCH)) || !preview_is_image_ext(e->name)) continue;
-        char full[PATH_MAX];
-        path_join(full, sizeof full, p->path, e->name);
-        if (path_is_remote(full)) continue;
-        i64 mt = atomic_load_explicit(&e->meta, memory_order_acquire) == META_READY ? e->mtime : 0;
+        if ((e->flags & (ENT_DIR | ENT_MATCH)) || !preview_is_quick_ext(e->name)) continue;
+        path_join(g_ql_near[g_ql_nnear].path, PATH_MAX, p->path, e->name);
+        if (path_is_remote(g_ql_near[g_ql_nnear].path)) continue;
+        g_ql_near[g_ql_nnear++].mtime = atomic_load_explicit(&e->meta, memory_order_acquire) == META_READY ? e->mtime : 0;
+    }
+}
+
+static void ql_prefetch_schedule(void) {
+    ql_prefetch_clear_queue(false);
+    ql_near_update();
+    int max_px = preview_max_px(), n = g_ql_nnear;
+    if (A.pv && A.pv->kind == PV_IMAGE && A.pv->w > 0 && A.pv->h > 0) // only as many as fit, taking them to be like this one
+        n = MIN(n, (int)MAX(1, QL_CACHE_BYTES / ((size_t)A.pv->w * (size_t)A.pv->h * 4)));
+    for (int i = 0; i < n; i++) {
+        const char *full = g_ql_near[i].path;
+        i64 mt = g_ql_near[i].mtime;
         if (A.pv && !strcmp(A.pv->path, full) && (!mt || !A.pv->mtime || A.pv->mtime == mt) &&
             ql_res_ok(A.pv->max_px, A.pv->w, A.pv->h, A.pv->src_w, A.pv->src_h, A.pv->from_thumb, max_px))
             continue;
@@ -14388,10 +14425,17 @@ static void ql_prefetch_schedule(void) {
 
 static void ql_prefetch_done_cb(void *arg) {
     PreviewResult *r = arg;
-    if (!A.ql_on || r->gen != atomic_load(&g_qlpf.session) || r->kind != PV_IMAGE || !r->rgba) {
+    // (made for a smaller window than it is now: too coarse, it's read again)
+    if (!A.ql_on || r->gen != atomic_load(&g_qlpf.session) || r->kind != PV_IMAGE || !r->rgba ||
+        !ql_res_ok(r->max_px, r->w, r->h, r->src_w, r->src_h, r->from_thumb, preview_max_px())) {
         preview_result_free(r);
         return;
     }
+    // If the user already stepped onto this image while it was prefetching, display it immediately.
+    bool show = !strcmp(r->path, A.pv_want) && !A.pv_line && (!A.pv_mtime || !r->mtime || r->mtime == A.pv_mtime) &&
+                (!A.pv || strcmp(A.pv->path, A.pv_want) != 0 || A.pv->kind != PV_IMAGE || !A.pv_tex ||
+                 !ql_res_ok(A.pv->max_px, A.pv->w, A.pv->h, A.pv->src_w, A.pv->src_h, A.pv->from_thumb, r->max_px));
+    if (!show && ql_cache_room(r->path, (size_t)r->w * (size_t)r->h * 4) < 0) { preview_result_free(r); return; }
     SDL_Texture *tex = SDL_CreateTexture(A.ren, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_STATIC, r->w, r->h);
     if (tex) {
         SDL_UpdateTexture(tex, NULL, r->rgba, r->w * 4);
@@ -14401,18 +14445,16 @@ static void ql_prefetch_done_cb(void *arg) {
     stbi_image_free(r->rgba);
     r->rgba = NULL;
     if (!tex) { preview_result_free(r); return; }
-    // If the user already stepped onto this image while it was prefetching, display it immediately.
-    if (!strcmp(r->path, A.pv_want) && !A.pv_line && (!A.pv_mtime || !r->mtime || r->mtime == A.pv_mtime) &&
-        (!A.pv || strcmp(A.pv->path, A.pv_want) != 0 || A.pv->kind != PV_IMAGE || !A.pv_tex ||
-         !ql_res_ok(A.pv->max_px, A.pv->w, A.pv->h, A.pv->src_w, A.pv->src_h, A.pv->from_thumb, r->max_px))) {
+    if (show) {
         A.pv_due = 0;
         snprintf(A.pv_path, sizeof A.pv_path, "%s", A.pv_want);
         r->gen = ++A.pv_gen;
+        ql_near_update();
         ql_install_image(r, tex);
         ql_prefetch_schedule();
         return;
     }
-    ql_cache_put_tex(r->path, r->mtime, r->max_px, r->w, r->h, r->src_w, r->src_h, r->from_thumb, tex);
+    ql_cache_put_tex(r, tex);
     preview_result_free(r);
 }
 
@@ -14429,6 +14471,7 @@ static void ql_toggle(void) {
         imgv_close();
         ql_prefetch_clear_queue(true);
         ql_cache_clear();
+        pool_submit(ql_trim_job, NULL);
     }
     qlt_reset();
     A.ql_scroll = 0;
@@ -14460,7 +14503,11 @@ static void preview_done_cb(void *arg) {
     ql_install_image(r, tex);
 }
 
-static int preview_wait_ms(void) {
+// Is there a file to preview? (An archive's members aren't real files.)
+static bool preview_follows(void) { return (A.preview_on || A.ql_on) && A.ntabs && !pane_is_archive(active_pane()); }
+
+static int preview_wait_ms(void) { // until the preview is due (or the picture held meanwhile goes); 0: nothing to wait for
+    if (!preview_follows()) return 0;
     u64 due = 0;
     if (A.pv_due) due = A.pv_due;
     if (A.ql_on && A.ql_hold_until && (!due || A.ql_hold_until < due)) due = A.ql_hold_until;
@@ -14469,12 +14516,10 @@ static int preview_wait_ms(void) {
     return due > now ? (int)((due - now) / 1000000) + 1 : 1;
 }
 
-// Track the active pane's cursor; request a preview immediately in Quick Look (short repeat debounce for videos)
-// or once the cursor rests in the side preview panel.
+// Track the active pane's cursor; request a preview once it rests for a moment (a picture in Quick Look: at once).
 static void preview_update(void) {
-    if ((!A.preview_on && !A.ql_on) || !A.ntabs) return;
+    if (!preview_follows()) return;
     Pane *p = active_pane();
-    if (pane_is_archive(p)) return; // members aren't real files
     char path[PATH_MAX];
     i64 mtime = 0;
     int line = 0; // contents search: the matching line (a file's first one)
@@ -14501,16 +14546,11 @@ static void preview_update(void) {
         snprintf(A.pv_want, sizeof A.pv_want, "%s", path);
         A.pv_mtime = mtime;
         A.pv_line = line;
-        u64 delay = 0;
-        if (A.ql_on) {
-            if (!first && mv_kind(path, mtime) == 1) delay = 90000000ull; // keep rest wait for video/audio
-            if (!first && A.pv && A.pv->kind == PV_IMAGE && A.pv_tex && preview_is_image_ext(path))
-                A.ql_hold_until = now + 120000000ull; // keep previous image briefly while next decodes
-            else A.ql_hold_until = 0;
-        } else {
-            delay = first ? 0 : 90000000ull; // don't decode every row while holding an arrow key
-            A.ql_hold_until = 0;
-        }
+        // Not every row passed while an arrow key is held is opened: videos, thumbnailers and slow folders wait for a
+        // rest. Local still pictures don't, stepping through them shows each one; the last one stays up meanwhile.
+        u64 delay = first || (A.ql_on && preview_is_quick_ext(path) && !path_is_remote(path)) ? 0 : 90000000ull;
+        bool hold = A.ql_on && !first && A.pv && A.pv->kind == PV_IMAGE && A.pv_tex && preview_is_image_ext(path);
+        A.ql_hold_until = hold ? now + delay + 120000000ull : 0;
         A.pv_due = now + delay;
         A.pv_path[0] = 0;
         A.ql_scroll = 0;
@@ -14520,11 +14560,13 @@ static void preview_update(void) {
     if (A.pv_due && now >= A.pv_due) {
         A.pv_due = 0;
         snprintf(A.pv_path, sizeof A.pv_path, "%s", A.pv_want);
-        int max_px = A.ql_on ? (int)CLAMP((f32)MAX(A.W, A.H), 256.f, 4096.f) : (int)CLAMP(A.r_preview.w * 1.25f, 256.f, 2048.f);
+        int max_px = preview_max_px();
+        if (A.ql_on) ql_near_update(); // (before the picture shown now is put away)
         // 1. Already loaded in A.pv at sufficient resolution: reuse immediately.
         bool reuse_cur = A.pv && !strcmp(A.pv->path, A.pv_path) && A.pv->want_line == A.pv_line &&
                          (!A.pv_mtime || !A.pv->mtime || A.pv->mtime == A.pv_mtime) &&
-                         (A.pv->kind != PV_IMAGE || (A.pv_tex && ql_res_ok(A.pv->max_px, A.pv->w, A.pv->h, A.pv->src_w, A.pv->src_h, A.pv->from_thumb, max_px)));
+                         (A.pv->kind != PV_IMAGE || (A.pv_tex && ql_res_ok(A.pv->max_px, A.pv->w, A.pv->h, A.pv->src_w, A.pv->src_h, A.pv->from_thumb, max_px))) &&
+                         ql_file_same(A.pv->path, A.pv->mtime_ns, A.pv->fsize);
         if (reuse_cur) {
             A.ql_hold_until = 0;
             ++A.pv_gen;

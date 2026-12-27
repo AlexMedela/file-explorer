@@ -5318,7 +5318,7 @@ static void draw_quicklook(void) {
             sc = MIN(MIN((maxw - pad * 2) / (f32)vw, (maxh - hh - pad * 2 - bar) / (f32)vh), 1.f);
             cw = CLAMP(roundf((f32)vw * sc) + pad * 2, MIN(maxw, roundf(S(560))), maxw);
             ch = CLAMP(roundf((f32)vh * sc) + hh + pad * 2 + bar, minh, maxh);
-        } else if (A.ql_last_w > 0) {
+        } else if (A.ql_last_w > 0 && !medv_audio_only()) {
             cw = CLAMP(A.ql_last_w, MIN(maxw, roundf(S(560))), maxw);
             ch = CLAMP(A.ql_last_h, minh, maxh);
         } else cw = MIN(maxw, roundf(S(560))), ch = minh;
