@@ -15614,6 +15614,7 @@ int main(int argc, char **argv) {
     recent_save();
     if (!A.screenshot) settings_save();
     borg_shutdown();
+    if (dragout_conn_lost()) _exit(1); // (all saved; closing the window would wait for the compositor forever)
     free(g_fit_tip);
     free(g_fit_tip_prev);
     SDL_DestroyRenderer(A.ren);

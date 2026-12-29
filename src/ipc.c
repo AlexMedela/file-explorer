@@ -2,11 +2,15 @@
 // connect, hand over their (already resolved) arguments as text lines and exit.
 //
 // Message: lines of "<verb>\t<argument>", e.g. "open\t/home/me/Downloads", "split\t/tmp", "token\t<xdg token>".
-// The server answers "ok\n" once the message is queued for the main thread.
+// The server answers "ok\n" once its main thread takes the message. A window that hangs doesn't answer, and the later
+// launch opens its own.
 
 #include <sys/socket.h>
 #include <sys/un.h>
 #include <poll.h>
+
+#define IPC_CLIENT_MS 3000 // a launch waits this long for the answer
+#define IPC_TAKE_MS 2000   // the main thread has this long to take a message (less: the launch hears "no", not nothing)
 
 static int g_ipc_fd = -1;
 static char g_ipc_path[108];
@@ -51,15 +55,67 @@ static bool ipc_send(const char *msg) {
     shutdown(fd, SHUT_WR);
     char ack[8] = {0};
     struct pollfd pf = {fd, POLLIN, 0};
-    if (ok && poll(&pf, 1, 3000) == 1) ok = read(fd, ack, sizeof ack - 1) >= 2 && !strncmp(ack, "ok", 2);
+    if (ok && poll(&pf, 1, IPC_CLIENT_MS) == 1) ok = read(fd, ack, sizeof ack - 1) >= 2 && !strncmp(ack, "ok", 2);
     else ok = false;
     close(fd);
     return ok;
 }
 
+// A message on its way to the main thread. Whoever comes second frees it: the main thread when the listener gave up.
+typedef struct {
+    pthread_mutex_t mtx;
+    pthread_cond_t cv;
+    char *msg;
+    int fd;             // the client, answered by the main thread
+    bool taken, given_up;
+} IpcMsg;
+
+static void ipc_msg_free(IpcMsg *m) {
+    pthread_mutex_destroy(&m->mtx);
+    pthread_cond_destroy(&m->cv);
+    free(m->msg);
+    free(m);
+}
+
 static void ipc_deliver(void *arg) {
-    if (g_ipc_handler) g_ipc_handler(arg);
-    else free(arg);
+    IpcMsg *m = arg;
+    pthread_mutex_lock(&m->mtx);
+    if (m->given_up) { // too late: that launch has its own window by now
+        pthread_mutex_unlock(&m->mtx);
+        ipc_msg_free(m);
+        return;
+    }
+    char *msg = m->msg;
+    m->msg = NULL;
+    ipc_write_all(m->fd, "ok\n", 3); // (before the handler: it may restart the app)
+    m->taken = true;
+    pthread_cond_signal(&m->cv);
+    pthread_mutex_unlock(&m->mtx); // (the listener frees m)
+    if (g_ipc_handler) g_ipc_handler(msg);
+    else free(msg);
+}
+
+// Listener: hand msg (owned) to the main thread, which answers on fd. Returns when it did, or didn't in time.
+static void ipc_hand_over(char *msg, int fd) {
+    IpcMsg *m = xcalloc(1, sizeof *m);
+    pthread_mutex_init(&m->mtx, NULL);
+    pthread_condattr_t ca;
+    pthread_condattr_init(&ca);
+    pthread_condattr_setclock(&ca, CLOCK_MONOTONIC);
+    pthread_cond_init(&m->cv, &ca);
+    pthread_condattr_destroy(&ca);
+    m->msg = msg;
+    m->fd = fd;
+    struct timespec dl;
+    clock_gettime(CLOCK_MONOTONIC, &dl);
+    dl.tv_sec += IPC_TAKE_MS / 1000;
+    main_post(ipc_deliver, m);
+    pthread_mutex_lock(&m->mtx);
+    while (!m->taken) if (pthread_cond_timedwait(&m->cv, &m->mtx, &dl) == ETIMEDOUT) break;
+    bool taken = m->taken;
+    m->given_up = !taken;
+    pthread_mutex_unlock(&m->mtx);
+    if (taken) ipc_msg_free(m);
 }
 
 static void *ipc_thread(void *arg) {
@@ -86,12 +142,9 @@ static void *ipc_thread(void *arg) {
             n += (size_t)r;
         }
         buf[n] = 0;
-        if (n) { // empty: just a probe ("is anyone serving?")
-            main_post(ipc_deliver, buf);
-            ipc_write_all(c, "ok\n", 3);
-        } else {
-            free(buf);
-        }
+        struct pollfd gone = {c, 0, 0}; // POLLHUP: it stopped waiting (behind another one a hung window kept) and opened a window
+        if (n && !(poll(&gone, 1, 0) == 1 && (gone.revents & POLLHUP))) ipc_hand_over(buf, c);
+        else free(buf); // (empty: just a probe, "is anyone serving?")
         close(c);
     }
     return NULL;

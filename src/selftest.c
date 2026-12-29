@@ -8563,6 +8563,18 @@ static int st_place_row(int kind, const char *label) {
         if (A.places[i].kind == kind && (!label || !strcmp(A.places[i].label, label))) return i;
     return -1;
 }
+// ipc_send as another launch does it: from outside the main thread, which has to take the message.
+static _Atomic int g_st_ipc; // 0 waiting, 1 accepted, -1 not
+static void *st_ipc_thread(void *msg) { atomic_store(&g_st_ipc, ipc_send(msg) ? 1 : -1); return NULL; }
+static bool c_st_ipc(void) { return atomic_load(&g_st_ipc) != 0; }
+static bool st_ipc_send(const char *msg, bool hung) { // hung: the main thread doesn't get to it
+    atomic_store(&g_st_ipc, 0);
+    pthread_t t;
+    if (pthread_create(&t, NULL, st_ipc_thread, (void *)msg)) return false;
+    if (!hung) st_wait_cond(c_st_ipc, 5000);
+    pthread_join(t, NULL);
+    return atomic_load(&g_st_ipc) == 1;
+}
 static bool c_ipc_two(void) { return A.ipc_count >= 2; }
 static bool c_ipc_three(void) { return A.ipc_count >= 3; }
 static bool c_ipc_four(void) { return A.ipc_count >= 4; }
@@ -8607,22 +8619,26 @@ static int run_selftest_m10(void) {
         ST_CHECK(!strcmp(st_cursor_name(active_pane()), "c.txt"));
     }
     // talking to it directly: a split
-    ST_CHECK(ipc_send("split\t" M10_BASE "/a\nraise\t1\n"));
+    ST_CHECK(st_ipc_send("split\t" M10_BASE "/a\nraise\t1\n", false));
     ST_CHECK(st_wait_cond(c_ipc_two, 5000));
     st_wait();
     ST_CHECK(A.npanels == 2 && !strcmp(active_pane()->path, M10_BASE "/a"));
     st_shot("m10-ipc");
     // launched again without folders: a new window (in home), unless ours is hidden in the tray
     A.last_opened[0] = 0;
-    ST_CHECK(ipc_send("raise\t1\n"));
+    ST_CHECK(st_ipc_send("raise\t1\n", false));
     ST_CHECK(st_wait_cond(c_ipc_three, 5000));
     ST_CHECK(!strncmp(A.last_opened, "window:", 7));
     A.last_opened[0] = 0;
     SDL_HideWindow(A.win);
-    ST_CHECK(ipc_send("raise\t1\n"));
+    ST_CHECK(st_ipc_send("raise\t1\n", false));
     ST_CHECK(st_wait_cond(c_ipc_four, 5000));
     ST_CHECK(!A.last_opened[0]);
     SDL_ShowWindow(A.win);
+    // a window that hangs doesn't accept it (the launch opens its own), nor acts on it once it's back
+    ST_CHECK(!st_ipc_send("open\t" M10_BASE "/a\n", true));
+    st_frames(5);
+    ST_CHECK(A.ipc_count == 4);
     ipc_shutdown();
     ST_CHECK(!st_exists("/tmp/fe-m10-run/file-explorer.sock"));
     ST_CHECK(!ipc_send("raise\t1\n")); // nobody listening: a new launch would start its own window
