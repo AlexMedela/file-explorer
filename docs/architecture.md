@@ -37,6 +37,7 @@
 - `src/borg.c` – Borg backup repositories: recognised by their top files (Borg 1 and 2), mounted with `borg mount` on a
   worker thread (passphrase through our askpass, `ssh://` for repositories in SFTP folders), mount points and labels.
 - `src/git.c` – finds a folder's repository, runs `git status --porcelain=v2` for the repository on its own threads (on the server over ssh in SFTP folders) and parses it into per-path states, plus remotes, last commit and stashes; reads branch + remote of the subfolders that are repositories.
+- `src/sysfont.c` – the desktop's monospace font and GNOME's terminals' fonts, from GSettings on a worker, for the code previews and the built-in terminal.
 - `src/app.c` – layout, input, virtualized list, navigation, tabs, dialogs, menus, progress cards, transfer queue, undo.
   `src/input.c` (keyboard/mouse), `src/render.c` (drawing), `src/settings.c` (config files) and
   `src/selftest.c` (self-tests) are included from it.

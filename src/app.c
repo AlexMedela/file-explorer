@@ -14440,6 +14440,7 @@ static void window_close_requested(void) {
     A.quit = true;
 }
 
+#include "sysfont.c"
 #include "term.c"
 // integration.c reacts to desktop icon-theme changes, and Options (ui_tools.c / options.c) applies the app icon before
 // these two are defined below.
@@ -15427,8 +15428,7 @@ int main(int argc, char **argv) {
     icon_themes_reload();
     icon_set_theme(MAX(0, icon_theme_find(A.icon_theme_name)));
     desktop_look_sync(); // (Theme or File icons "System", the desktop's accent)
-    const char *mono[] = {"JetBrains Mono", "Cascadia Code", "Fira Code", "DejaVu Sans Mono", "Noto Sans Mono", "monospace"};
-    A.mono_path = find_font_file(mono, (int)ARRAY_COUNT(mono));
+    A.mono_path = mono_font_file(); // (the desktop's comes in a moment: sysfont_tick)
     char *bold = font_weight_file(A.font_path, FC_WEIGHT_SEMIBOLD);
     if (!font_init(&A.font_brand, bold ? bold : A.font_path, (int)roundf((f32)(A.font_size + 3) * A.scale))) {
         fprintf(stderr, "could not load a UI font\n");
@@ -15436,6 +15436,7 @@ int main(int argc, char **argv) {
     }
     free(bold);
     if (A.mono_path && !font_init(&A.font_mono, A.mono_path, (int)roundf((f32)(A.font_size - 1) * A.scale))) A.mono_path = NULL;
+    sysfont_tick();
 
     init_places();
     if (any_selftest) g_trash_mountinfo = ""; // (no real drives' trashes in tests; a suite may give its own mount table)
@@ -15577,6 +15578,7 @@ int main(int argc, char **argv) {
         }
         if (g_recent_dirty && now_ns() - g_recent_saved > 5000000000ull) recent_save();
         settings_save_tick(); // (on a worker, a few seconds after a change)
+        sysfont_tick();
         term_tick();
         dragout_tick();
         picker_tick();

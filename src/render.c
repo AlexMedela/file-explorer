@@ -5019,6 +5019,7 @@ static struct {
     const char *text;
     f32 built_w;
     int built_px;
+    u32 built_gen; // (another font family)
     bool built_wrap;
     QlRow *rows;
     int nrows, cap_rows;
@@ -5075,13 +5076,14 @@ static f32 qlt_raw_width(Font *fm, const char *s, int len) {
 
 static void qlt_build(const PreviewResult *pv, Font *fm, f32 maxw) {
     if (g_qlt.pv == pv && g_qlt.text == pv->text && fabsf(g_qlt.built_w - maxw) < 0.5f &&
-        g_qlt.built_px == fm->px && g_qlt.built_wrap == g_qlt.wrap)
+        g_qlt.built_px == fm->px && g_qlt.built_gen == g_text_gen && g_qlt.built_wrap == g_qlt.wrap)
         return;
     if (g_qlt.pv != pv || g_qlt.text != pv->text) qlt_reset();
     g_qlt.pv = pv;
     g_qlt.text = pv->text;
     g_qlt.built_w = maxw;
     g_qlt.built_px = fm->px;
+    g_qlt.built_gen = g_text_gen;
     g_qlt.built_wrap = g_qlt.wrap;
     g_qlt.nrows = 0;
     const char *base = pv->text;

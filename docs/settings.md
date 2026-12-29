@@ -218,7 +218,10 @@ the terminals installed instead, or type an executable name or absolute path (no
 press Apply; Default clears it back to Automatic (`external_terminal=`; the list holds the usual ones on `$PATH` and
 those of terminal apps' `.desktop` entries). Either way the menu says "Open in" its name. Terminal tabs run your shell and look like your default
 terminal (xdg-terminal-exec's choice, else $TERMINAL): font, colours, padding, cursor and scrollback are read from
-foot, kitty, Alacritty or Ghostty config (the status bar names it: "colours and font from foot") and followed live (Options > Appearance > Terminal appearance); a font with
+foot, kitty, Alacritty or Ghostty config (the status bar names it: "colours and font from foot") and followed live (Options > Appearance > Terminal appearance). Ptyxis, GNOME Terminal and
+GNOME Console have no such file: their font (their own, else the desktop's monospace font) is read from GSettings, and the
+colours stay the app's; so does the desktop's font when there's no terminal config at all. Code previews (preview panel,
+Quick Look) use the desktop's monospace font too (GNOME Tweaks > Fonts, `monospace-font-name`), at the app's own size. A font with
 programming ligatures (Fira Code, JetBrains Mono...) shows them, kept to the cell grid. Ctrl+Shift+C/V
 copy and paste, Shift+PageUp/PageDown scroll back, Ctrl+Shift+W closes, Ctrl+Tab switches tabs. Built on libvterm.
 
