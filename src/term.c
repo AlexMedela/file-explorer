@@ -1015,7 +1015,8 @@ static u32 term_cell_foreground(Term *t, int r, int c, const TCell *cell) {
 // Shape equal-font, single-width cell runs, anchoring each cluster to the terminal grid.
 // This permits programming ligatures while selection, cursor and wide glyphs retain their cells.
 // Only a cluster that spans several cells (a ligature) is fitted to them; a glyph in one cell is drawn as it is,
-// and may reach past the run's ends (wide icons, bearings) as before. Returns the run's last column.
+// and may reach past the run's ends (wide icons, bearings) as before. Each cell picks its face on its own: text after
+// a symbol from a fallback font goes back to the terminal's font. Returns the run's last column.
 static int term_draw_run(Term *t, int r, int c, f32 y, f32 base, Font *f) {
     TCell first;
     term_cell(t, r, c, &first);
@@ -1028,7 +1029,7 @@ static int term_draw_run(Term *t, int r, int c, f32 y, f32 base, Font *f) {
     while (end < t->cols) {
         TCell cell;
         if (!term_cell(t, r, end, &cell) || cell.width != 1 || !cell.ch || cell.ch == (u32)-1 ||
-            ((cell.attr ^ first.attr) & 3) || shape_face(f, cell.ch, fi) != fi) break;
+            ((cell.attr ^ first.attr) & 3) || shape_face(f, cell.ch, -1) != fi) break;
         hb_buffer_add(buf, cell.ch, (unsigned)(end - c));
         end++;
     }
