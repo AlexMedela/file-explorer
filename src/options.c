@@ -8,7 +8,7 @@ enum {
     OPT_THEME, OPT_THEME_LIGHT, OPT_THEME_DARK, OPT_ACCENT, OPT_ACCENT_DESKTOP, OPT_SCROLL_COLOR, OPT_ICON_THEME, OPT_APP_ICON, OPT_TITLE_ICON, OPT_FONT, OPT_FONT_SIZE, OPT_ROW_SPACING, OPT_ZOOM, OPT_DIM_INACTIVE,
     OPT_BRAND_LOGO, OPT_BRAND_NAME, OPT_BRAND_TEXT, OPT_SIDEBAR_ICON_SIZE, OPT_ALT_ROWS, OPT_SIZE_BARS, OPT_LOAD_TIMES, OPT_SMOOTH, OPT_THEME_NEW, OPT_THEME_FOLDER, OPT_ICON_FOLDER, OPT_TERM_LOOK,
     OPT_UNIFIED, OPT_BRIGHT_SIDEBAR, OPT_BRIGHT_HEADER, OPT_BRIGHT_FILES, OPT_BRIGHT_PREVIEW, OPT_BRIGHT_POPUP, OPT_BRIGHT_STATUS, OPT_BRIGHT_PATHBAR, OPT_BRIGHT_SEARCHBAR, OPT_TRANSPARENT_PATHBAR, OPT_PATH_TEXT, OPT_RIBBON, OPT_RIBBON_POS, OPT_RIBBON_OVERFLOW, OPT_SEPARATORS, OPT_NAV_SELECTION_OPACITY, OPT_NAV_SELECTOR_MARK, // (OPT_BRIGHT_*: SURF_* order)
-    OPT_HIDDEN, OPT_FOLDER_SIZES, OPT_GIT_STATUS, OPT_SEARCH_SUB, OPT_RESTORE, OPT_PREVIEW, OPT_SINGLE_CLICK, OPT_DBLCLICK_UP, OPT_DROP_ASK, OPT_TRANSFERS, OPT_VERIFY, OPT_EXEC_OPEN, OPT_KEYS_RESET, OPT_SINGLE_INSTANCE, OPT_AUTOSTART, OPT_TRAY, OPT_HIDE_SINGLE_TAB,
+    OPT_HIDDEN, OPT_FOLDER_SIZES, OPT_GIT_STATUS, OPT_SEARCH_SUB, OPT_SEARCH_EXACT, OPT_RESTORE, OPT_PREVIEW, OPT_SINGLE_CLICK, OPT_DBLCLICK_UP, OPT_DROP_ASK, OPT_TRANSFERS, OPT_VERIFY, OPT_EXEC_OPEN, OPT_KEYS_RESET, OPT_SINGLE_INSTANCE, OPT_AUTOSTART, OPT_TRAY, OPT_HIDE_SINGLE_TAB,
     OPT_DEF_VIEW, OPT_VIEW_PER_FOLDER, OPT_DEF_SORT, OPT_SORT_DESC, OPT_FOLDERS_FIRST, OPT_DEF_GROUP,
     OPT_RENDERER, OPT_SETTINGS_FILE, OPT_REINDEX, OPT_TAB_STYLE, OPT_TITLE_BAR, OPT_WINDOW_BUTTONS, OPT_WB_STYLE, OPT_ROUND_CORNERS, OPT_REPO_TAG, OPT_REPO_ICON, OPT_IG_DEFAULT_FM, OPT_IG_FM1, OPT_IG_PICKER, OPT_IG_UPDATES, OPT_TERMINAL_PATH,
     OPT_UPD_NOW, OPT_UPD_HOW, OPT_UPD_NOTES, OPT_UPD_AUTO, OPT_BADGE_GIT, OPT_BADGE_BORG, OPT_BADGE_SHARE, OPT_BADGE_LINK,
@@ -82,6 +82,7 @@ static const OptDef g_opts[] = {
     {OC_BEHAVIOUR, OK_BOOL, OPT_FOLDER_SIZES, "Calculate folder sizes", "Fill the Size column for folders in the background"},
     {OC_BEHAVIOUR, OK_BOOL, OPT_GIT_STATUS, "Git status", "Mark changed, new and ignored files in Git repositories; branch in the status bar"},
     {OC_BEHAVIOUR, OK_BOOL, OPT_SEARCH_SUB, "Search in subfolders", "Default for the search bar toggle (Alt+R)"},
+    {OC_BEHAVIOUR, OK_BOOL, OPT_SEARCH_EXACT, "Exact match in search", "Default for the search bar toggle (Alt+E); off uses fuzzy matching"},
     {OC_BEHAVIOUR, OK_BOOL, OPT_PREVIEW, "Preview panel", "Show the preview panel (Ctrl+I; Space for Quick Look)"},
     {OC_BEHAVIOUR, OK_BOOL, OPT_RESTORE, "Restore tabs on startup", "Reopen the panels and tabs from last time"},
     {OC_BEHAVIOUR, OK_BOOL, OPT_HIDE_SINGLE_TAB, "Hide tab bar with one tab", "Give the tab row back to the folder while only one tab is open; it returns as soon as you open another"},
@@ -514,6 +515,7 @@ static bool opt_bool_get(int id) {
     case OPT_FOLDER_SIZES: return A.folder_sizes;
     case OPT_GIT_STATUS: return A.git_status;
     case OPT_SEARCH_SUB: return A.search_recursive;
+    case OPT_SEARCH_EXACT: return A.search_exact;
     case OPT_RESTORE: return A.restore_session;
     case OPT_PREVIEW: return A.preview_on;
     case OPT_SORT_DESC: return A.def_sort_desc;
@@ -573,6 +575,7 @@ static void opt_bool_toggle(int id) {
     case OPT_FOLDER_SIZES: A.folder_sizes = !A.folder_sizes; break;
     case OPT_GIT_STATUS: do_action(active_pane(), ACT_GIT_STATUS); break;
     case OPT_SEARCH_SUB: A.search_recursive = !A.search_recursive; break;
+    case OPT_SEARCH_EXACT: search_toggle_exact(active_pane()); break;
     case OPT_RESTORE: A.restore_session = !A.restore_session; break;
     case OPT_PREVIEW: preview_toggle(); break;
     case OPT_SORT_DESC: A.def_sort_desc = !A.def_sort_desc; break;

@@ -177,7 +177,7 @@ static void arc_scan(Listing *L) {
     L->entries = ents;
     L->count = cnt;
     L->is_archive = true;
-    OrderOpts oo = {L->sort_key, L->sort_desc, L->show_hidden, true, L->filter, L->group, L->tf_mode, L->tf_exts, false};
+    OrderOpts oo = {L->sort_key, L->sort_desc, L->show_hidden, true, L->filter, L->filter_exact, L->group, L->tf_mode, L->tf_exts, false};
     listing_build_order_ex(L, &oo, &L->order, &L->order_count);
     L->t_names = L->t_meta = now_ns();
     atomic_store(&L->state, LST_COMPLETE);

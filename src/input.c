@@ -183,6 +183,7 @@ static void on_key(SDL_KeyboardEvent *k) {
         Pane *sp = A.search_pane;
         if (k->key == SDLK_ESCAPE) search_exit(sp);
         else if (k->key == SDLK_R && (k->mod & SDL_KMOD_ALT)) search_toggle_recursive(sp);
+        else if (k->key == SDLK_E && (k->mod & SDL_KMOD_ALT) && !A.search_contents) search_toggle_exact(sp);
         else if (k->key == SDLK_T && (k->mod & SDL_KMOD_ALT)) search_set_contents(sp, !A.search_contents);
         else if (A.search_contents && (k->mod & SDL_KMOD_ALT) && (k->key == SDLK_C || k->key == SDLK_W || k->key == SDLK_X))
             search_cs_option(sp, k->key == SDLK_C ? 0 : k->key == SDLK_W ? 1 : 2);
@@ -540,11 +541,12 @@ static void on_mouse_down_pane(Pane *p, SDL_MouseButtonEvent *b, f32 x, f32 y) {
         return;
     }
     if (ly->has_sbar && in_rect(ly->sbar, x, y)) {
-        Rect field, toggle, close, cont, opt[3];
-        search_bar_layout(p, &field, &toggle, &close, &cont, opt);
+        Rect field, toggle, close, cont, exact, opt[3];
+        search_bar_layout(p, &field, &toggle, &close, &cont, &exact, opt);
         if (in_rect(close, x, y)) search_exit(p);
         else if (in_rect(toggle, x, y)) search_toggle_recursive(p);
         else if (in_rect(cont, x, y)) search_set_contents(p, !A.search_contents);
+        else if (!A.search_contents && in_rect(exact, x, y)) search_toggle_exact(p);
         else if (A.search_contents && in_rect(opt[0], x, y)) search_cs_option(p, 0);
         else if (A.search_contents && in_rect(opt[1], x, y)) search_cs_option(p, 1);
         else if (A.search_contents && in_rect(opt[2], x, y)) search_cs_option(p, 2);

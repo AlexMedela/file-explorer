@@ -537,7 +537,7 @@ _Static_assert(ACT_COMPRESS_BASE + ARC_NFMT <= ACT_QA_RENAME, "archive actions m
 enum {
     CMD_NEW_TAB = 120, CMD_CLOSE_TAB, CMD_SPLIT, CMD_SWITCH_PANE, CMD_BACK, CMD_FORWARD, CMD_UP, CMD_SEARCH,
     CMD_SORT_NAME, CMD_SORT_DATE, CMD_SORT_TYPE, CMD_SORT_SIZE, CMD_FOLDER_SIZES, CMD_EDIT_PATH, CMD_OVERLAY,
-    CMD_REINDEX, CMD_QUICK_LOOK, CMD_QUIT, CMD_HOME, CMD_SEARCH_SUBFOLDERS, CMD_ZOOM_IN, CMD_ZOOM_OUT, CMD_ZOOM_RESET,
+    CMD_REINDEX, CMD_QUICK_LOOK, CMD_QUIT, CMD_HOME, CMD_SEARCH_SUBFOLDERS, CMD_SEARCH_EXACT, CMD_ZOOM_IN, CMD_ZOOM_OUT, CMD_ZOOM_RESET,
     CMD_RESTORE_SESSION, CMD_OPEN_SETTINGS, CMD_SPLIT_DOWN, CMD_COPY_OTHER, CMD_MOVE_OTHER, CMD_NEW_WINDOW,
     CMD_CLOSE_PANEL, CMD_OPTIONS, CMD_NEXT_TAB, CMD_PREV_TAB, CMD_GOTO, CMD_PALETTE, CMD_PREV_PANE,
     CMD_SAVE_LAYOUT, CMD_NEW_QA_GROUP, CMD_TREE_VIEW, CMD_TABS_POPUP, CMD_CONNECT, CMD_GIT_STATUS, CMD_SEARCH_CONTENTS, CMD_CS_TOGGLE,
@@ -739,7 +739,8 @@ static struct {
     Pane *search_pane;
     TextEdit search_te;
     u64 search_due;
-    bool search_recursive; // include subfolders (default on)
+    bool search_recursive; // include subfolders (default off)
+    bool search_exact;     // match exact substring instead of fuzzy (default on)
     bool search_contents;  // the search bar searches inside files
     bool cs_dirty;         // options changed: search again even for the same query
     char cs_error[64];     // shown in the search bar (bad regex)
@@ -3743,6 +3744,7 @@ static void pane_load_ex(Pane *p, const char *path_in, bool scan) {
     if (scan) {
         p->L = listing_new(path, p->sort_key, p->sort_desc, A.show_hidden);
         snprintf(p->L->filter, sizeof p->L->filter, "%s", p->search_q);
+        p->L->filter_exact = A.search_exact;
         p->L->group = pane_group_eff(p);
         p->L->tf_mode = p->tf_mode;
         snprintf(p->L->tf_exts, sizeof p->L->tf_exts, "%s", p->tf_exts);
@@ -3757,7 +3759,7 @@ static void pane_load_ex(Pane *p, const char *path_in, bool scan) {
 
 static void pane_load(Pane *p, const char *path) { pane_load_ex(p, path, true); }
 
-static bool search_q_matches(const char *q, const char *name) { return name_matches(q, name, (int)strlen(name)); }
+static bool search_q_matches(const char *q, const char *name) { return name_matches(q, name, (int)strlen(name), A.search_exact); }
 
 static const char *rel_base(const char *rel) {
     const char *s = strrchr(rel, '/');
@@ -3772,7 +3774,8 @@ static Listing *search_listing_new(Pane *p, const char *q) {
     L->t_names = L->t_start;
     atomic_store(&L->state, LST_READY);
     L->search_recursive = A.search_recursive;
-    search_start(L, p->path, q, A.show_hidden, A.search_recursive);
+    L->search_exact = A.search_exact;
+    search_start(L, p->path, q, A.show_hidden, A.search_recursive, A.search_exact);
     return L;
 }
 
@@ -3956,6 +3959,7 @@ static void pane_reload(Pane *p, char **names, int n, const char *cursor_name) {
         }
         p->L_next = listing_new(p->path, p->sort_key, p->sort_desc, A.show_hidden);
         snprintf(p->L_next->filter, sizeof p->L_next->filter, "%s", p->search_q);
+        p->L_next->filter_exact = A.search_exact;
         p->L_next->group = pane_group_eff(p);
         p->L_next->tf_mode = p->tf_mode;
         snprintf(p->L_next->tf_exts, sizeof p->L_next->tf_exts, "%s", p->tf_exts);
@@ -4129,6 +4133,7 @@ typedef struct {
     int key;
     bool desc, hidden;
     char filter[256];
+    bool filter_exact;
     int group;
     int tf_mode;
     char tf_exts[512];
@@ -4286,7 +4291,7 @@ static void sort_done(void *arg) {
 static void sort_job(void *arg) {
     SortReq *r = arg;
     bool meta = atomic_load(&r->L->state) == LST_COMPLETE;
-    OrderOpts oo = {r->key, r->desc, r->hidden, meta, r->filter, r->group, r->tf_mode, r->tf_exts, r->L->tree != NULL};
+    OrderOpts oo = {r->key, r->desc, r->hidden, meta, r->filter, r->filter_exact, r->group, r->tf_mode, r->tf_exts, r->L->tree != NULL};
     listing_build_order_ex(r->L, &oo, &r->order, &r->count);
     main_post(sort_done, r);
 }
@@ -4304,7 +4309,10 @@ static void pane_resort(Pane *p) {
     r->key = p->sort_key;
     r->desc = p->sort_desc;
     r->hidden = A.show_hidden;
-    if (!p->L->is_search) snprintf(r->filter, sizeof r->filter, "%s", p->search_q);
+    if (!p->L->is_search) {
+        snprintf(r->filter, sizeof r->filter, "%s", p->search_q);
+        r->filter_exact = A.search_exact;
+    }
     r->group = !p->L->is_search ? pane_group_eff(p) : GROUP_NONE;
     r->tf_mode = p->tf_mode;
     snprintf(r->tf_exts, sizeof r->tf_exts, "%s", p->tf_exts);
@@ -4312,7 +4320,7 @@ static void pane_resort(Pane *p) {
     p->sort_pending = true;
     if (p->L->count <= 20000) { // small folder: sort/filter right now, no frame of lag
         bool meta = atomic_load(&r->L->state) == LST_COMPLETE;
-        OrderOpts oo = {r->key, r->desc, r->hidden, meta, r->filter, r->group, r->tf_mode, r->tf_exts, r->L->tree != NULL};
+        OrderOpts oo = {r->key, r->desc, r->hidden, meta, r->filter, r->filter_exact, r->group, r->tf_mode, r->tf_exts, r->L->tree != NULL};
     listing_build_order_ex(r->L, &oo, &r->order, &r->count);
         sort_done(r);
         return;
@@ -4419,7 +4427,7 @@ static void pane_poll(Pane *p) {
                 begin_rename(p, ren_pos);
             }
         }
-        if (L->show_hidden != A.show_hidden || (!L->is_search && strcmp(L->filter, p->search_q)) ||
+        if (L->show_hidden != A.show_hidden || (!L->is_search && (strcmp(L->filter, p->search_q) || (p->search_q[0] && L->filter_exact != A.search_exact))) ||
             L->group != (pane_group_eff(p)) ||
             (!L->is_search && (L->tf_mode != p->tf_mode || strcmp(L->tf_exts, p->tf_exts))))
             pane_resort(p);
@@ -13136,6 +13144,7 @@ static const CmdDef g_cmds[] = {
     {"Show all commands", "Ctrl+Shift+P", CMD_PALETTE},
     {"Search in this folder", "Ctrl+F", CMD_SEARCH},
     {"Toggle search in subfolders", "Alt+R", CMD_SEARCH_SUBFOLDERS},
+    {"Toggle exact match in search", "Alt+E", CMD_SEARCH_EXACT},
     {"Search in file contents", "", CMD_SEARCH_CONTENTS},
     {"Toggle search in file contents", "Alt+T", CMD_CS_TOGGLE},
     {"New tab", "Ctrl+T", CMD_NEW_TAB},
@@ -13230,6 +13239,7 @@ static void pal_open(bool commands);
 static void pal_open_tabs(void);
 static bool is_dir_path(const char *p);
 static void search_toggle_recursive(Pane *p);
+static void search_toggle_exact(Pane *p);
 static void set_zoom(f32 z);
 static void pane_set_view(Pane *p, int view);
 static void settings_save(void);
@@ -13280,6 +13290,7 @@ static void run_command(int id) {
         search_focus(p);
         break;
     case CMD_SEARCH_SUBFOLDERS: search_toggle_recursive(p); break;
+    case CMD_SEARCH_EXACT: search_toggle_exact(p); break;
     case CMD_SEARCH_CONTENTS: search_focus_contents(p); break;
     case CMD_CS_TOGGLE: search_set_contents(p, !A.search_contents); if (!A.search_pane) search_focus(p); break;
     case CMD_ZOOM_IN: set_zoom(A.zoom + 0.1f); break;
@@ -13775,9 +13786,12 @@ static bool subseq_ci(const char *small, const char *big) {
 
 // In subfolder mode, a query that only adds letters can narrow the results in place.
 static bool search_refinable(Pane *p, const char *q) {
-    return p->L && p->L->is_search && !p->L->is_content && !A.search_contents && !p->L_next && p->search_q[0] &&
-           p->L->search_recursive && A.search_recursive &&
-           !q_is_glob(q) && !q_is_glob(p->search_q) && subseq_ci(p->search_q, q);
+    if (!(p->L && p->L->is_search && !p->L->is_content && !A.search_contents && !p->L_next && p->search_q[0] &&
+          p->L->search_recursive && A.search_recursive && p->L->search_exact == A.search_exact &&
+          !q_is_glob(q) && !q_is_glob(p->search_q)))
+        return false;
+    if (A.search_exact) return substr_match_ci(q, (int)strlen(q), p->search_q, (int)strlen(p->search_q), NULL) >= 0;
+    return subseq_ci(p->search_q, q);
 }
 
 // Folder filter (subfolders off): narrow the current folder in memory, instantly.
@@ -13855,7 +13869,7 @@ static void search_apply(Pane *p, bool force) {
         }
         return;
     }
-    if (p->L && p->L->is_search && !p->L_next && !strcmp(p->search_q, q) && p->L->search_recursive) return;
+    if (p->L && p->L->is_search && !p->L_next && !strcmp(p->search_q, q) && p->L->search_recursive && p->L->search_exact == A.search_exact) return;
     if (search_refinable(p, q)) { search_refine(p, q); return; }
     if (strlen(q) < 2 && !force) return; // one letter matches nearly everything
     pane_load_search(p, q);
@@ -13876,6 +13890,26 @@ static void search_toggle_recursive(Pane *p) {
         if (qq[0]) pane_load_search(p, qq);
     } else {
         search_set_filter(p, qq);
+    }
+    A.redraw = true;
+}
+
+static void search_toggle_exact(Pane *p) {
+    A.search_exact = !A.search_exact;
+    A.settings_dirty = true;
+    if (A.search_contents) { A.redraw = true; return; }
+    const char *q = A.search_pane == p ? A.search_te.buf : p->search_q;
+    while (*q == ' ') q++;
+    char qq[256];
+    snprintf(qq, sizeof qq, "%s", q);
+    A.search_due = 0;
+    if (A.search_recursive) {
+        if (qq[0]) pane_load_search(p, qq);
+    } else if ((p->L && p->L->is_search) || (p->L_next && p->L_next->is_search)) {
+        search_set_filter(p, qq);
+    } else {
+        snprintf(p->search_q, sizeof p->search_q, "%s", qq);
+        if (p->order) pane_resort(p);
     }
     A.redraw = true;
 }
@@ -13921,9 +13955,9 @@ static void search_focus_contents(Pane *p) {
     search_focus(p);
 }
 
-// Bottom bar layout: [ magnifier  query ......  count ][ Aa ab .* ][ doc-icon Contents (switch) ][ tree-icon
-// Subfolders (switch) ][ x ]  (the three option buttons only while Contents is on)
-static void search_bar_layout(Pane *p, Rect *field, Rect *toggle, Rect *close, Rect *cont, Rect opt[3]) {
+// Bottom bar layout: [ magnifier  query ......  count ][ Exact match | Aa ab .* ][ doc-icon Contents (switch) ][ tree-icon
+// Subfolders (switch) ][ x ]  (Exact match while Contents is off; Aa ab .* while Contents is on)
+static void search_bar_layout(Pane *p, Rect *field, Rect *toggle, Rect *close, Rect *cont, Rect *exact, Rect opt[3]) {
     Rect sb = p->ly.sbar;
     f32 pad = roundf(S(8)), h = sb.h - roundf(S(14)), cs = roundf(S(26));
     *close = (Rect){sb.x + sb.w - cs - pad, sb.y + roundf((sb.h - cs) * 0.5f), cs, cs};
@@ -13932,17 +13966,23 @@ static void search_bar_layout(Pane *p, Rect *field, Rect *toggle, Rect *close, R
     f32 cw = roundf(S(18) + text_width(&A.font_small, "Contents", 8) + S(10) + S(30) + S(14));
     *cont = (Rect){toggle->x - S(4) - cw, toggle->y, cw, h};
     f32 right = cont->x - S(8), ow = roundf(S(28));
-    for (int i = 2; i >= 0; i--) {
-        if (A.search_contents) { right -= ow; opt[i] = (Rect){right, toggle->y, ow - S(2), h}; }
-        else opt[i] = (Rect){0, 0, 0, 0};
+    if (A.search_contents) {
+        *exact = (Rect){0, 0, 0, 0};
+        for (int i = 2; i >= 0; i--) { right -= ow; opt[i] = (Rect){right, toggle->y, ow - S(2), h}; }
+        right -= S(6);
+    } else {
+        for (int i = 0; i < 3; i++) opt[i] = (Rect){0, 0, 0, 0};
+        const char *el = sb.w < S(620) ? "Exact" : "Exact match";
+        f32 ew = roundf(S(18) + text_width(&A.font_small, el, (int)strlen(el)) + S(10) + S(30) + S(14));
+        *exact = (Rect){cont->x - S(4) - ew, toggle->y, ew, h};
+        right = exact->x - S(8);
     }
-    if (A.search_contents) right -= S(6);
-    *field = (Rect){sb.x + pad, sb.y + roundf(S(7)), right - (sb.x + pad), h};
+    *field = (Rect){sb.x + pad, sb.y + roundf(S(7)), MAX(0.f, right - (sb.x + pad)), h};
 }
 
 static void search_bar_rects(Pane *p, Rect *field, Rect *toggle, Rect *close) {
-    Rect cont, opt[3];
-    search_bar_layout(p, field, toggle, close, &cont, opt);
+    Rect cont, exact, opt[3];
+    search_bar_layout(p, field, toggle, close, &cont, &exact, opt);
 }
 
 static void search_exit(Pane *p) {
@@ -15037,7 +15077,7 @@ static int run_bench(const char *path, const char *query) {
         u64 t = now_ns();
         Listing *S = listing_new(p, SORT_NAME, false, true);
         S->is_search = true;
-        search_start(S, p, query, true, true);
+        search_start(S, p, query, true, true, A.search_exact);
         while (!g_search_bench.done) {
             SDL_Event e;
             if (SDL_WaitEventTimeout(&e, 10)) main_drain();

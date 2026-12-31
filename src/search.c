@@ -19,6 +19,29 @@ static void thread_background_priority(void) {
 
 #define FZ_MAXPOS 32
 
+// Contiguous substring match of q in s (case-insensitive).
+// Returns -1 if q doesn't match, otherwise the number of byte positions written to pos (0 if qn <= 0).
+static int substr_match_ci(const char *s, int n, const char *q, int qn, u16 *pos) {
+    if (qn <= 0) return 0;
+    if (qn > n) return -1;
+    int npos = 0;
+    bool found = false;
+    u8 q0 = ascii_lower((u8)q[0]);
+    for (int i = 0; i <= n - qn; i++) {
+        if (ascii_lower((u8)s[i]) != q0) continue;
+        int j = 1;
+        while (j < qn && ascii_lower((u8)s[i + j]) == ascii_lower((u8)q[j])) j++;
+        if (j == qn) {
+            found = true;
+            if (!pos) return 1;
+            for (int k = 0; k < qn && npos < FZ_MAXPOS; k++) pos[npos++] = (u16)(i + k);
+            if (npos >= FZ_MAXPOS) break;
+            i += qn - 1; // non-overlapping
+        }
+    }
+    return found ? npos : -1;
+}
+
 // Subsequence match of q in s (case-insensitive), scored like fzf v1: rewards matches at
 // word/path boundaries and consecutive runs, penalizes gaps and long strings.
 // Returns -1 if q doesn't match. pos receives up to FZ_MAXPOS matched indices.
@@ -242,7 +265,7 @@ typedef struct {
     Listing *L;
     char root[PATH_MAX];
     char q[256];
-    bool glob, hidden, recursive;
+    bool glob, hidden, recursive, exact;
     dev_t dev;
     int rootfd; // folders are opened relative to it: the kernel doesn't walk the root's path every time
     pthread_mutex_t mtx;
@@ -274,7 +297,7 @@ static void search_flush(SearchCtx *c, SearchOut *o, bool done) {
     main_post(search_batch_cb, b);
 }
 
-static bool search_match(SearchCtx *c, const char *name) { return name_matches(c->q, name, (int)strlen(name)); }
+static bool search_match(SearchCtx *c, const char *name) { return name_matches(c->q, name, (int)strlen(name), c->exact); }
 
 static void *search_worker(void *arg) {
     SearchCtx *c = arg;
@@ -383,7 +406,7 @@ static void *search_worker(void *arg) {
     return NULL;
 }
 
-static void search_start(Listing *L, const char *root, const char *q, bool hidden, bool recursive) {
+static void search_start(Listing *L, const char *root, const char *q, bool hidden, bool recursive, bool exact) {
     SearchCtx *c = xcalloc(1, sizeof *c);
     c->L = L;
     listing_retain(L);
@@ -392,6 +415,7 @@ static void search_start(Listing *L, const char *root, const char *q, bool hidde
     c->glob = strpbrk(q, "*?[") != NULL;
     c->hidden = hidden;
     c->recursive = recursive;
+    c->exact = exact;
     struct stat st;
     c->rootfd = open(root, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
     c->dev = c->rootfd >= 0 && fstat(c->rootfd, &st) == 0 ? st.st_dev : 0;

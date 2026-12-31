@@ -1297,15 +1297,35 @@ static int run_selftest_m4(void) {
     st_key(SDLK_ESCAPE, SDL_KMOD_NONE);
     ST_CHECK(!A.pal_open);
 
-    // Ctrl+F opens the bottom bar; default = instant fuzzy filter of this folder (no rescan)
-    ST_CHECK(!A.search_recursive);
+    // Ctrl+F opens the bottom bar; default = Exact match on (contiguous substring), off = fuzzy
+    ST_CHECK(!A.search_recursive && A.search_exact);
+    { // substr_match_ci: case-insensitive contiguous match + multi-occurrence highlight positions
+        u16 pos[FZ_MAXPOS];
+        ST_CHECK(substr_match_ci("chart.png", 9, "cat", 3, pos) < 0);
+        ST_CHECK(substr_match_ci("Cat_cat.png", 11, "cat", 3, pos) == 6 &&
+                 pos[0] == 0 && pos[1] == 1 && pos[2] == 2 && pos[3] == 4 && pos[4] == 5 && pos[5] == 6);
+    }
     st_key(SDLK_F, SDL_KMOD_CTRL);
     ST_CHECK(A.search_pane == p && p->ly.has_sbar);
     st_shot("placeholder");
     Listing *folder = p->L;
-    st_type("rdm");
-    ST_CHECK(p->L == folder && !p->L->is_search && p->count == 1 && !strcmp(p->L->entries[p->order[0]].name, "readme.md"));
+    st_type("rdm"); // scattered letters: no match while Exact match is on
+    ST_CHECK(p->L == folder && !p->L->is_search && p->count == 0);
+    // Alt+E toggles Exact match off -> fuzzy filter immediately matches readme.md
+    st_key(SDLK_E, SDL_KMOD_ALT);
+    ST_CHECK(!A.search_exact && p->L == folder && !p->L->is_search && p->count == 1 &&
+             !strcmp(p->L->entries[p->order[0]].name, "readme.md"));
     st_shot("filter");
+    // Clicking the Exact match switch toggles it back on -> scattered "rdm" no longer matches
+    {
+        Rect field, toggle, close, cont, exact, opt[3];
+        search_bar_layout(p, &field, &toggle, &close, &cont, &exact, opt);
+        st_mouse(SDL_EVENT_MOUSE_BUTTON_DOWN, exact.x + exact.w - S(14), exact.y + exact.h * 0.5f, SDL_BUTTON_LEFT, 1, 0);
+    }
+    ST_CHECK(A.search_exact && p->L == folder && p->count == 0);
+    st_key(SDLK_A, SDL_KMOD_CTRL);
+    st_type("readme");
+    ST_CHECK(p->L == folder && p->count == 1 && !strcmp(p->L->entries[p->order[0]].name, "readme.md"));
     st_key(SDLK_A, SDL_KMOD_CTRL);
     st_type("a"); // alpha, small, readme.md
     ST_CHECK(p->L == folder && p->count == 3);
@@ -1331,8 +1351,22 @@ static int run_selftest_m4(void) {
         search_bar_rects(p, &field, &toggle, &close);
         st_mouse(SDL_EVENT_MOUSE_BUTTON_DOWN, toggle.x + toggle.w - S(14), toggle.y + toggle.h * 0.5f, SDL_BUTTON_LEFT, 1, 0);
     }
-    ST_CHECK(A.search_recursive);
+    ST_CHECK(A.search_recursive && A.search_exact);
     search_focus(p);
+    // Exact match on in subfolders: scattered "ndl" finds nothing; Alt+E (fuzzy) finds needle.txt; Alt+E back clears it
+    st_type("ndl");
+    search_apply(p, true);
+    ST_CHECK(st_wait_cond(c_search_done, 3000));
+    ST_CHECK(p->count == 0);
+    st_key(SDLK_E, SDL_KMOD_ALT);
+    ST_CHECK(!A.search_exact);
+    ST_CHECK(st_wait_cond(c_search_done, 3000));
+    ST_CHECK(p->count == 1 && !strcmp(p->L->entries[p->order[0]].name, "alpha/beta/gamma/deepfolder/needle.txt"));
+    st_key(SDLK_E, SDL_KMOD_ALT);
+    ST_CHECK(A.search_exact);
+    ST_CHECK(st_wait_cond(c_search_done, 3000));
+    ST_CHECK(p->count == 0);
+    st_key(SDLK_A, SDL_KMOD_CTRL);
     st_type("needle");
     search_apply(p, true);
     ST_CHECK(st_wait_cond(c_search_done, 3000));
@@ -1344,12 +1378,13 @@ static int run_selftest_m4(void) {
         strv_free(paths, n);
     }
     st_shot("search");
-    // typing more letters narrows in place (same listing, no rescan)
+    // typing more letters narrows in place (same listing, no rescan); non-contiguous edits do not refine in place
     st_key(SDLK_A, SDL_KMOD_CTRL);
     st_type("ne");
     search_apply(p, true);
     ST_CHECK(st_wait_cond(c_search_done, 3000));
     ST_CHECK(p->count == 2); // needle.txt, one.log
+    ST_CHECK(search_refinable(p, "nee") && search_refinable(p, "one") && !search_refinable(p, "nxe"));
     Listing *before = p->L;
     st_type("e");
     ST_CHECK(p->L == before && p->count == 1 && !strcmp(p->search_q, "nee"));
@@ -1951,6 +1986,7 @@ static int run_selftest_m5(void) {
     A.show_hidden = true;
     A.folder_sizes = false;
     A.search_recursive = true;
+    A.search_exact = false;
     A.preview_on = true;
     A.zoom = 1.3f;
     pane_set_sort(p, SORT_SIZE);
@@ -1974,7 +2010,8 @@ static int run_selftest_m5(void) {
     settings_save();
     int ntabs0 = A.ntabs;
     settings_load(); // resets to defaults first, then reads the file
-    ST_CHECK(A.show_hidden && !A.folder_sizes && A.search_recursive && A.preview_on && A.ql_loop);
+    ST_CHECK(A.show_hidden && !A.folder_sizes && A.search_recursive && !A.search_exact && A.preview_on && A.ql_loop);
+    A.search_exact = true;
     A.ql_loop = false;
     ST_CHECK(!A.window_buttons && !A.brand_logo && A.brand_name == BRAND_CUSTOM && !strcmp(A.brand_text, "My files"));
     ST_CHECK(A.badge_color[BADGE_SHARE] == 0x01C0FFEEu && !A.badge_color[BADGE_GIT]); // badge_color_share=#C0FFEE
