@@ -1534,7 +1534,6 @@ static u32 sidebar_header_text_color(bool hover) {
 }
 
 // The compact sidebar while it's out, or on its way (A.side_e): see draw_side_card.
-static bool g_side_card;
 static f32 g_side_cut; // how much of its width is still to come
 static f32 side_label_alpha(void) { // its texts fade in behind the icons
     return A.side_compact ? CLAMP((A.side_e - 0.2f) / 0.7f, 0.f, 1.f) : 1.f;
