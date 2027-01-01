@@ -709,12 +709,12 @@ static void medv_draw(Rect b, f32 icon_x, f32 icon_y, f32 icon_s, const char *na
     if (g_mv.video == MV_PIC_YES && g_mv.vw > 0 && g_mv.vh > 0) {
         f32 sc = MIN(v.w / (f32)g_mv.vw, v.h / (f32)g_mv.vh);
         int dw = MAX(1, (int)roundf((f32)g_mv.vw * sc)), dh = MAX(1, (int)roundf((f32)g_mv.vh * sc));
+        pthread_mutex_lock(&pl->mtx);
         if (dw != pl->want_w || dh != pl->want_h) {
-            pthread_mutex_lock(&pl->mtx);
             pl->want_w = dw, pl->want_h = dh, pl->resize = true;
             pthread_cond_signal(&pl->cv);
-            pthread_mutex_unlock(&pl->mtx);
         }
+        pthread_mutex_unlock(&pl->mtx);
         SDL_FRect dst = {roundf(v.x + (v.w - (f32)dw) * 0.5f), roundf(v.y + (v.h - (f32)dh) * 0.5f), (f32)dw, (f32)dh};
         if (g_mv.tex && g_mv.has_frame) {
             draw_rect(dst.x, dst.y, dst.w, dst.h, (Color){0, 0, 0, 1});
