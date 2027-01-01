@@ -720,6 +720,33 @@ static int run_selftest_ops(void) {
     unlink(ST_BASE "/meanwhile.txt");
     pane_refresh(p);
     st_wait();
+    { // a staged subfolder search rescan arriving while a rename is open also waits, without losing its results
+        A.search_recursive = true;
+        search_focus(p);
+        on_text("txt");
+        search_apply(p, true);
+        for (int k = 0; k < 400 && !(p->L && p->L->is_search && !p->L_next && atomic_load(&p->L->state) == LST_COMPLETE); k++) {
+            st_frames(1);
+            SDL_Delay(5);
+        }
+        ST_CHECK(p->L && p->L->is_search && p->count >= 2);
+        A.search_pane = NULL;
+        pane_load_search(p, "txt"); // stages a rescan in p->L_next
+        Listing *sl = p->L_next;
+        ST_CHECK(sl != NULL);
+        // Simulate an active rename on p->L (begin_rename refuses in search results, so test the hold directly)
+        A.ren_pane = p, A.ren_L = p->L, A.ren_entry = p->order[0];
+        te_set(&A.ren_te, "typing", 0, 6);
+        for (int k = 0; k < 400 && sl && atomic_load(&sl->state) < LST_COMPLETE; k++) { st_frames(1); SDL_Delay(5); }
+        st_frames(3);
+        ST_CHECK(A.ren_pane == p && !strcmp(A.ren_te.buf, "typing") && p->L_next == sl && sl->count >= 2);
+        A.ren_pane = NULL;
+        pane_poll(p);
+        ST_CHECK(p->L == sl && !p->L_next && p->count == sl->count && p->count >= 2);
+        search_exit(p);
+        A.search_recursive = false;
+        st_wait();
+    }
     // undo rename
     st_key(SDLK_Z, SDL_KMOD_CTRL);
     st_wait();

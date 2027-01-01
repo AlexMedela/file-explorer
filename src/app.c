@@ -3776,6 +3776,8 @@ static Listing *search_listing_new(Pane *p, const char *q) {
     return L;
 }
 
+static void pane_resort(Pane *p);
+
 // Make L (a search listing) the pane's listing.
 static void search_install(Pane *p, Listing *L, const char *q) {
     char qq[256];
@@ -3788,6 +3790,12 @@ static void search_install(Pane *p, Listing *L, const char *q) {
     p->order = xmalloc(L->cap * sizeof(u32));
     p->sel = xcalloc(L->cap, 1);
     p->count = 0;
+    if (L->count) { // hits accumulated while held behind an open rename box
+        for (u32 i = 0; i < L->count; i++) p->order[i] = i;
+        p->count = L->count;
+        p->cursor = p->anchor = 0;
+        if (atomic_load(&L->state) == LST_COMPLETE) pane_resort(p);
+    }
 }
 
 static void search_swap(Pane *p) {
@@ -10140,34 +10148,39 @@ static void search_batch_cb(void *arg) {
     g_search_bench.batches++;
     g_search_bench.done |= b->done;
     Pane *p = pane_by_listing(b->L);
-    if (!p && (b->n || b->done)) { // first results of a staged search: show it now
-        for (int i = 0; i < A.ntabs && !p; i++)
+    Pane *held = NULL;
+    if (!p && (b->n || b->done)) { // first results of a staged search: show it now (unless a rename is open)
+        for (int i = 0; i < A.ntabs && !p && !held; i++)
             for (int j = 0; j < A.tabs[i]->npanes; j++)
                 if (A.tabs[i]->pane[j].L_next == b->L) {
-                    p = &A.tabs[i]->pane[j];
-                    search_swap(p);
+                    Pane *cand = &A.tabs[i]->pane[j];
+                    if (pane_swap_held(cand)) held = cand;
+                    else { p = cand; search_swap(p); }
                     break;
                 }
     }
-    if (p && b->n) {
-        Listing *L = p->L;
-        u32 need = L->count + (u32)b->n;
-        if (need > L->cap) {
-            u32 nc = MAX(need, L->cap * 2);
-            L->entries = xrealloc(L->entries, nc * sizeof(Entry));
-            p->order = xrealloc(p->order, nc * sizeof(u32));
-            p->sel = xrealloc(p->sel, nc);
-            memset(p->sel + L->cap, 0, nc - L->cap);
-            L->cap = nc;
+    Listing *dst = p ? p->L : (held ? held->L_next : NULL);
+    const char *match_q = p ? p->search_q : (held ? held->search_next_q : "");
+    if (dst && b->n) {
+        u32 need = dst->count + (u32)b->n;
+        if (need > dst->cap) {
+            u32 nc = MAX(need, dst->cap * 2);
+            dst->entries = xrealloc(dst->entries, nc * sizeof(Entry));
+            if (p) {
+                p->order = xrealloc(p->order, nc * sizeof(u32));
+                p->sel = xrealloc(p->sel, nc);
+                memset(p->sel + dst->cap, 0, nc - dst->cap);
+            }
+            dst->cap = nc;
         }
         for (int i = 0; i < b->n; i++) {
             SearchHit *h = &b->hits[i];
             const char *rel = b->strs + h->rel;
             // the search may still run with a broader query than the one typed now
-            if (!search_q_matches(p->search_q, rel_base(rel))) continue;
-            Entry *e = &L->entries[L->count];
+            if (!search_q_matches(match_q, rel_base(rel))) continue;
+            Entry *e = &dst->entries[dst->count];
             size_t len = strlen(rel);
-            char *s = arena_alloc(&L->names, len + 1, 1);
+            char *s = arena_alloc(&dst->names, len + 1, 1);
             memcpy(s, rel, len + 1);
             e->name = s;
             e->name_len = (u32)len;
@@ -10188,16 +10201,16 @@ static void search_batch_cb(void *arg) {
                 const char *dot = strrchr(base, '.');
                 if (dot && dot != base && dot[1]) e->ext = (u16)(dot - s + 1);
             }
-            p->order[p->count++] = L->count;
-            L->count++;
+            if (p) p->order[p->count++] = dst->count;
+            dst->count++;
         }
-        if (p->cursor < 0 && p->count) p->cursor = p->anchor = 0;
-        A.redraw = true;
+        if (p && p->cursor < 0 && p->count) p->cursor = p->anchor = 0;
+        if (p) A.redraw = true;
     }
-    if (p && b->done) {
-        p->L->t_meta = now_ns();
-        atomic_store(&p->L->state, LST_COMPLETE);
-        A.redraw = true;
+    if (dst && b->done) {
+        dst->t_meta = now_ns();
+        atomic_store(&dst->state, LST_COMPLETE);
+        if (p) A.redraw = true;
     }
     free(b->hits);
     free(b->strs);
