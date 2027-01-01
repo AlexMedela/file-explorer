@@ -1919,6 +1919,142 @@ static int run_selftest_m5(void) {
         pane_reload(p, NULL, 0, NULL);
         st_wait();
     }
+    { // Quick Look Markdown local images & animated GIFs (incl. disposal-3 crash regression, footnotes, thin divider)
+        st_make_bmp(M5_BASE "/md_img.bmp", 200, 100);
+        st_make_bmp(M5_BASE "/my pic.bmp", 60, 40);
+        st_make_bmp(M5_BASE "/sub/unquoted.bmp", 80, 40);
+        st_make_bmp(M5_BASE "/thin.bmp", 3000, 2);
+        // 5-frame 8x8 GIF using disposal method 3 ("restore to previous" = packed 0x0C) on frames 2..4
+        {
+            FILE *gf = fopen(M5_BASE "/md_anim.gif", "wb");
+            if (gf) {
+                u8 head[25] = {'G','I','F','8','9','a', 8,0, 8,0, 0x81,0,0, 0,204,68};
+                fwrite(head, 1, sizeof head, gf);
+                for (int fr = 0; fr < 5; fr++) {
+                    u8 d[64] = {0};
+                    int bit = 0;
+                    for (int i = 0; i < 129; i++) {
+                        int code = i == 128 ? 5 : i & 1 ? 0 : 4;
+                        for (int b = 0; b < 3; b++, bit++) if (code >> b & 1) d[bit / 8] |= (u8)(1 << (bit % 8));
+                    }
+                    u8 disp = fr >= 1 ? 0x0C : 0x00; // disposal 3 ("restore to previous")
+                    u8 pre[19] = {0x21,0xF9,4,disp,10,0,0,0, 0x2C,0,0,0,0,8,0,8,0,0, 2};
+                    fwrite(pre, 1, sizeof pre, gf);
+                    fputc((bit + 7) / 8, gf);
+                    fwrite(d, 1, (size_t)(bit + 7) / 8, gf);
+                    fputc(0, gf);
+                }
+                fputc(0x3B, gf);
+                fclose(gf);
+            }
+        }
+        // Oversized frame-count GIF (600 frames > MD_GIF_MAX_FRAMES): must safely fall back to static frame 1
+        {
+            FILE *gf = fopen(M5_BASE "/many.gif", "wb");
+            if (gf) {
+                u8 head[25] = {'G','I','F','8','9','a', 4,0, 4,0, 0x81,0,0, 40,80,220};
+                fwrite(head, 1, sizeof head, gf);
+                for (int fr = 0; fr < 600; fr++) {
+                    u8 d[16] = {0};
+                    int bit = 0;
+                    for (int i = 0; i < 33; i++) {
+                        int code = i == 32 ? 5 : i & 1 ? 0 : 4;
+                        for (int b = 0; b < 3; b++, bit++) if (code >> b & 1) d[bit / 8] |= (u8)(1 << (bit % 8));
+                    }
+                    u8 pre[19] = {0x21,0xF9,4,0,10,0,0,0, 0x2C,0,0,0,0,4,0,4,0,0, 2};
+                    fwrite(pre, 1, sizeof pre, gf);
+                    fputc((bit + 7) / 8, gf);
+                    fwrite(d, 1, (size_t)(bit + 7) / 8, gf);
+                    fputc(0, gf);
+                }
+                fputc(0x3B, gf);
+                fclose(gf);
+            }
+        }
+        FILE *mf = fopen(M5_BASE "/doc.md", "w");
+        if (mf) {
+            fputs("# Gallery\n\n"
+                  "![Banner](md_img.bmp#gh-dark-mode-only)\n\n"
+                  "![Space](my%20pic.bmp \"A title\")\n\n"
+                  "![Anim](md_anim.gif)\n\n"
+                  "![Many](many.gif)\n\n"
+                  "![Thin](thin.bmp)\n\n"
+                  "<img src=sub/unquoted.bmp width=120 alt=\"Resized\">\n\n"
+                  "![Ref][refimg]\n\n"
+                  "[![Click](md_img.bmp)](https://example.com)\n\n"
+                  "![[md_img.bmp|50%]]\n\n"
+                  "![Remote](https://example.com/nope.png)\n\n"
+                  "![Missing](no_such_file.png)\n\n"
+                  "[^1]: Footnote stays visible\n\n"
+                  "[Note]: Ordinary prose stays visible\n\n"
+                  "[refimg]: logo.svg\n",
+                  mf);
+            fclose(mf);
+        }
+        pane_reload(p, NULL, 0, NULL);
+        st_wait();
+        ST_CHECK(st_select(p, "doc.md"));
+        ql_toggle();
+        for (int k = 0; k < 600 && (!mdv_active() || mdv_busy()); k++) { st_frames(1); SDL_Delay(5); }
+        st_frames(2);
+        ST_CHECK(mdv_active() && !mdv_busy());
+        ST_CHECK(g_md.niboxes == 9);
+        int nready = 0, nfail = 0, gif_idx = -1, many_idx = -1, thin_idx = -1;
+        for (int i = 0; i < g_md.nimgs; i++) {
+            if (g_md.imgs[i].state == MDI_READY && g_md.imgs[i].tex) nready++;
+            if (g_md.imgs[i].state == MDI_FAILED) nfail++;
+            if (strstr(g_md.imgs[i].path, "md_anim.gif")) gif_idx = i;
+            if (strstr(g_md.imgs[i].path, "many.gif")) many_idx = i;
+            if (strstr(g_md.imgs[i].path, "thin.bmp")) thin_idx = i;
+        }
+        ST_CHECK(nready == 7 && nfail == 1 && gif_idx >= 0 && many_idx >= 0 && thin_idx >= 0);
+        // Thin 3000x2 divider scaled down without height rounding to 0
+        if (thin_idx >= 0) ST_CHECK(g_md.imgs[thin_idx].h >= 1 && g_md.imgs[thin_idx].w > 0);
+        // 600-frame GIF safely fell back to static frame 1
+        if (many_idx >= 0) ST_CHECK(g_md.imgs[many_idx].nframes == 1 && !g_md.imgs[many_idx].frames);
+        // Unquoted HTML width=120, wiki 50% width, and linked image URL preserved
+        bool got_120 = false, got_pct = false, got_link = false;
+        for (int i = 0; i < g_md.niboxes; i++) {
+            MdImgBox *ib = &g_md.iboxes[i];
+            if (fabsf(ib->w - roundf(S(120))) < 1.5f && fabsf(ib->h - roundf(S(60))) < 1.5f) got_120 = true;
+            if (fabsf(ib->w - roundf(g_md.built_w * 0.5f)) < 2.f) got_pct = true;
+            if (ib->url >= 0 && !strcmp(g_md.urls[ib->url], "https://example.com")) got_link = true;
+        }
+        ST_CHECK(got_120 && got_pct && got_link);
+        // 5-frame disposal-3 GIF: loaded cleanly, main-loop timer active while visible, mdv_tick advances frame
+        if (gif_idx >= 0) {
+            MdImg *gm = &g_md.imgs[gif_idx];
+            ST_CHECK(gm->nframes == 5 && gm->frames && gm->delays && gm->visible && mdv_wait_ms() > 0);
+            int f0 = gm->cur_frame;
+            gm->next_ns = now_ns() - 1;
+            mdv_tick();
+            ST_CHECK(gm->cur_frame == (f0 + 1) % 5);
+        }
+        // Remote/missing fallbacks AND footnotes + ordinary "[Note]:" prose remain visible
+        bool got_remote = false, got_missing = false, got_foot = false, got_note = false;
+        for (int i = 0; i < g_md.nruns; i++) {
+            const char *t = g_md.txt + g_md.runs[i].off;
+            int tl = g_md.runs[i].len;
+            if (tl == 7 && !memcmp(t, "Remote]", 7)) got_remote = true;
+            if (tl == 8 && !memcmp(t, "Missing]", 8)) got_missing = true;
+            if (tl == 8 && !memcmp(t, "Footnote", 8)) got_foot = true;
+            if (tl == 8 && !memcmp(t, "Ordinary", 8)) got_note = true;
+        }
+        ST_CHECK(got_remote && got_missing && got_foot && got_note);
+        ql_toggle();
+        st_frames(1);
+        ST_CHECK(!A.ql_on && g_md.nimgs == 0 && g_md.gif_bytes == 0 && mdv_wait_ms() == 0);
+        unlink(M5_BASE "/doc.md");
+        unlink(M5_BASE "/md_img.bmp");
+        unlink(M5_BASE "/my pic.bmp");
+        unlink(M5_BASE "/sub/unquoted.bmp");
+        unlink(M5_BASE "/thin.bmp");
+        unlink(M5_BASE "/md_anim.gif");
+        unlink(M5_BASE "/many.gif");
+        pane_reload(p, NULL, 0, NULL);
+        st_wait();
+        ST_CHECK(st_select(p, "photo.bmp"));
+    }
     st_key(SDLK_I, SDL_KMOD_CTRL);
     ST_CHECK(!A.preview_on && !A.pv_media);
 

@@ -131,20 +131,23 @@ static u8 *downscale(u8 *src, int w, int h, int max_px, int *ow, int *oh) {
     int f = 1;
     while ((w / f) > max_px || (h / f) > max_px) f++;
     if (f == 1) { *ow = w; *oh = h; return src; }
-    int nw = w / f, nh = h / f;
+    int nw = MAX(1, w / f), nh = MAX(1, h / f);
     u8 *dst = malloc((size_t)nw * nh * 4);
     if (!dst) { *ow = w; *oh = h; return src; }
-    for (int y = 0; y < nh; y++)
+    for (int y = 0; y < nh; y++) {
+        int y0 = y * f, y1 = MIN(h, y0 + f);
         for (int x = 0; x < nw; x++) {
-            u32 acc[4] = {0, 0, 0, 0};
-            for (int yy = 0; yy < f; yy++) {
-                const u8 *row = src + ((size_t)(y * f + yy) * w + (size_t)x * f) * 4;
-                for (int xx = 0; xx < f; xx++)
+            int x0 = x * f, x1 = MIN(w, x0 + f);
+            u32 acc[4] = {0, 0, 0, 0}, n = (u32)((y1 - y0) * (x1 - x0));
+            for (int yy = y0; yy < y1; yy++) {
+                const u8 *row = src + ((size_t)yy * w + (size_t)x0) * 4;
+                for (int xx = 0; xx < x1 - x0; xx++)
                     for (int c = 0; c < 4; c++) acc[c] += row[xx * 4 + c];
             }
             u8 *o = dst + ((size_t)y * nw + x) * 4;
-            for (int c = 0; c < 4; c++) o[c] = (u8)(acc[c] / (u32)(f * f));
+            for (int c = 0; c < 4; c++) o[c] = (u8)(acc[c] / n);
         }
+    }
     stbi_image_free(src);
     *ow = nw;
     *oh = nh;
@@ -317,7 +320,8 @@ static void thumbnailers_load_dir(const char *dir) {
                 const char *pe = getenv("PATH");
                 char pathv[4096];
                 snprintf(pathv, sizeof pathv, "%s", pe ? pe : "/usr/bin");
-                for (char *s = strtok(pathv, ":"); s && !found; s = strtok(NULL, ":")) {
+                char *save = NULL;
+                for (char *s = strtok_r(pathv, ":", &save); s && !found; s = strtok_r(NULL, ":", &save)) {
                     snprintf(prog, sizeof prog, "%s/%s", s, tryexec);
                     found = access(prog, X_OK) == 0;
                 }
@@ -355,7 +359,25 @@ static const char *mime_for_ext(const char *ext) {
     return NULL;
 }
 
+static pthread_once_t g_tn_once = PTHREAD_ONCE_INIT;
+
+static void thumbnailers_init(void) {
+    char tdir[PATH_MAX];
+    const char *xd = getenv("XDG_DATA_HOME");
+    const char *home = getenv("HOME");
+    if (xd && xd[0] == '/') snprintf(tdir, sizeof tdir, "%s/thumbnailers", xd);
+    else snprintf(tdir, sizeof tdir, "%s/.local/share/thumbnailers", home ? home : "/");
+    thumbnailers_load_dir(tdir);
+    char dirs[32][PATH_MAX];
+    int n = xdg_dirs("XDG_DATA_DIRS", XDG_DATA_DEF, dirs, 32);
+    for (int i = 0; i < n; i++) {
+        snprintf(tdir, sizeof tdir, "%s/thumbnailers", dirs[i]);
+        thumbnailers_load_dir(tdir);
+    }
+}
+
 static const Thumbnailer *thumbnailer_for(const char *mime) {
+    pthread_once(&g_tn_once, thumbnailers_init);
     char key[256];
     snprintf(key, sizeof key, ";%s;", mime);
     for (int i = 0; i < g_ntn; i++)
@@ -371,7 +393,8 @@ static bool run_thumbnailer(const Thumbnailer *t, const char *in, const char *ur
     snprintf(buf, sizeof buf, "%s", t->exec);
     char sz[16];
     snprintf(sz, sizeof sz, "%d", size);
-    for (char *tok = strtok(buf, " \t"); tok && argc < 63; tok = strtok(NULL, " \t")) {
+    char *save = NULL;
+    for (char *tok = strtok_r(buf, " \t", &save); tok && argc < 63; tok = strtok_r(NULL, " \t", &save)) {
         if (!strcmp(tok, "%i")) argv[argc++] = (char *)in;
         else if (!strcmp(tok, "%u")) argv[argc++] = (char *)uri;
         else if (!strcmp(tok, "%o")) argv[argc++] = (char *)out;
@@ -431,8 +454,8 @@ static bool try_thumbnail(PreviewResult *r, const char *path, i64 mtime, const c
     const Thumbnailer *t = mime ? thumbnailer_for(mime) : NULL;
     if (!t) return false;
     mkdir_p(dir, 0700);
-    char tmp[PATH_MAX + 80];
-    snprintf(tmp, sizeof tmp, "%s/.%s.tmp.png", dir, md5);
+    char tmp[PATH_MAX + 96];
+    snprintf(tmp, sizeof tmp, "%s/.%s.%ld.tmp.png", dir, md5, (long)syscall(SYS_gettid));
     if (!run_thumbnailer(t, path, uri, tmp, 512)) { unlink(tmp); return false; }
     rename(tmp, f);
     return load_image(r, f);
@@ -521,23 +544,6 @@ static void preview_build(PreviewResult *r) {
     }
     r->kind = PV_INFO;
     snprintf(r->note, sizeof r->note, "%s", r->binary ? "Binary file" : "No preview available");
-}
-
-static pthread_once_t g_tn_once = PTHREAD_ONCE_INIT;
-
-static void thumbnailers_init(void) {
-    char tdir[PATH_MAX];
-    const char *xd = getenv("XDG_DATA_HOME");
-    const char *home = getenv("HOME");
-    if (xd && xd[0] == '/') snprintf(tdir, sizeof tdir, "%s/thumbnailers", xd);
-    else snprintf(tdir, sizeof tdir, "%s/.local/share/thumbnailers", home ? home : "/");
-    thumbnailers_load_dir(tdir);
-    char dirs[32][PATH_MAX];
-    int n = xdg_dirs("XDG_DATA_DIRS", XDG_DATA_DEF, dirs, 32);
-    for (int i = 0; i < n; i++) {
-        snprintf(tdir, sizeof tdir, "%s/thumbnailers", dirs[i]);
-        thumbnailers_load_dir(tdir);
-    }
 }
 
 static void *preview_thread(void *arg) {

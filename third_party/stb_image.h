@@ -6956,7 +6956,7 @@ static void *stbi__load_gif_main_outofmem(stbi__gif *g, stbi_uc *out, int **dela
    STBI_FREE(g->background);
 
    if (out) STBI_FREE(out);
-   if (delays && *delays) STBI_FREE(*delays);
+   if (delays && *delays) { STBI_FREE(*delays); *delays = NULL; }
    return stbi__errpuc("outofmem", "Out of memory");
 }
 
@@ -6989,6 +6989,8 @@ static void *stbi__load_gif_main(stbi__context *s, int **delays, int *x, int *y,
             *y = g.h;
             ++layers;
             stride = g.w * g.h * 4;
+            if (stride <= 0 || layers > INT_MAX / stride)
+               return stbi__load_gif_main_outofmem(&g, out, delays);
 
             if (out) {
                void *tmp = (stbi_uc*) STBI_REALLOC_SIZED( out, out_size, layers * stride );
@@ -7020,7 +7022,7 @@ static void *stbi__load_gif_main(stbi__context *s, int **delays, int *x, int *y,
             }
             memcpy( out + ((layers - 1) * stride), u, stride );
             if (layers >= 2) {
-               two_back = out - 2 * stride;
+               two_back = out + (layers - 2) * stride;
             }
 
             if (delays) {

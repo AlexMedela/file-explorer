@@ -1,30 +1,61 @@
 // mdview.c - Quick Look shows a Markdown file formatted (included from app.c): headings, bold, italic, strikethrough,
-// inline and fenced code, links (a click opens a web link), lists with nesting and task boxes, quotes, tables and
-// rules. HTML tags are dropped (their text stays); an image shows as its description. The file (up to 1 MB) is read on
-// the pool; it's laid out again only when the width, the zoom or the text size changes. The wheel and Page Up / Down
+// inline and fenced code, links (a click opens a web link), lists with nesting and task boxes, quotes, tables, rules
+// and local images (including animated GIFs). HTML tags are dropped (except <img>, whose local image is shown); remote
+// or missing images show as their description. The file (up to 1 MB) and its local images are read on the pool; it's
+// laid out again only when the width, the zoom, the text size or a loaded image changes. The wheel and Page Up / Down
 // scroll.
 
 #define MD_MAX_BYTES (1 << 20)
 #define MD_SCAN 4096 // how far ahead a closing *, `, ] or ) is looked for (a paragraph of unclosed ones stays quick)
 #define MD_DEPTH 24   // styles inside styles at most (deeper: the text as written)
+#define MD_MAX_IMAGES 64
+#define MD_IMG_MAX_INFLIGHT 2
+#define MD_GIF_MAX_FILE (32ll << 20)
+#define MD_GIF_MAX_FRAMES 512
+#define MD_GIF_DECODE_BUDGET (128ll << 20) // peak raw RGBA decode cap before downscaling
+#define MD_GIF_MAX_BYTES (24ll << 20)      // kept frames cap per animated GIF
+#define MD_DOC_GIF_BUDGET (64ll << 20)     // kept frames cap across the whole document
 
 enum { MD_NONE, MD_LOADING, MD_READY, MD_FAILED };
+enum { MDI_QUEUED, MDI_LOADING, MDI_READY, MDI_FAILED };
 enum { MDS_BOLD = 1, MDS_ITALIC = 2, MDS_CODE = 4, MDS_LINK = 8, MDS_STRIKE = 16, MDS_DIM = 32 };
 enum { MDF_BODY, MDF_BOLD, MDF_ITALIC, MDF_MONO, MDF_H1, MDF_H2, MDF_H3, MDF_N };
 enum { MDB_CODE, MDB_QUOTE, MDB_RULE, MDB_BULLET, MDB_BOX, MDB_BOX_ON, MDB_CELL_HEAD, MDB_GRID };
 
 typedef struct { int font; u32 col; u8 style; f32 x, y, w; int off, len, url; } MdRun;
 typedef struct { u8 kind; f32 x, y, w, h; } MdBox;
+typedef struct { int img, url; f32 x, y, w, h; } MdImgBox;
+typedef struct { char *id, *url; int id_len; } MdRef;
+typedef struct {
+    char *path;
+    int state;
+    int w, h, src_w, src_h;
+    SDL_Texture *tex;
+    u8 *frames;      // animated GIF only: nframes * w * h * 4 RGBA bytes
+    int *delays;     // animated GIF only: nframes frame delays in ms
+    int nframes, cur_frame;
+    u64 next_ns;
+    bool visible;
+} MdImg;
 
 static struct {
     int state, gen;
     char path[PATH_MAX];
     char *src;              // the file's text
+    // local images referenced by this document (kept across relayouts, freed in mdv_close)
+    MdImg *imgs;
+    int nimgs, cap_imgs, imgs_pending, imgs_inflight;
+    size_t gif_bytes;       // total RGBA frame memory kept by animated GIFs in this document
+    // reference definitions [id]: url (parsed from src during layout)
+    MdRef *refs;
+    int nrefs, cap_refs;
     // layout (for built_w / built_px)
     MdRun *runs;
     int nruns, cap_runs;
     MdBox *boxes;
     int nboxes, cap_boxes;
+    MdImgBox *iboxes;
+    int niboxes, cap_iboxes;
     char *txt;              // the runs' text
     int ntxt, cap_txt;
     char **urls;
@@ -118,14 +149,31 @@ static Font *md_font(int which) {
 
 typedef struct { int gen; char path[PATH_MAX]; char *src; } MdLoad;
 
+static void md_free_images(void) {
+    for (int i = 0; i < g_md.nimgs; i++) {
+        free(g_md.imgs[i].path);
+        if (g_md.imgs[i].tex) SDL_DestroyTexture(g_md.imgs[i].tex);
+        free(g_md.imgs[i].frames);
+        free(g_md.imgs[i].delays);
+    }
+    free(g_md.imgs);
+    g_md.imgs = NULL;
+    g_md.nimgs = g_md.cap_imgs = g_md.imgs_pending = g_md.imgs_inflight = 0;
+    g_md.gif_bytes = 0;
+}
+
 static void md_free_layout(void) {
     for (int i = 0; i < g_md.nurls; i++) free(g_md.urls[i]);
     free(g_md.urls);
+    for (int i = 0; i < g_md.nrefs; i++) { free(g_md.refs[i].id); free(g_md.refs[i].url); }
+    free(g_md.refs);
     free(g_md.runs);
     free(g_md.boxes);
+    free(g_md.iboxes);
     free(g_md.txt);
-    g_md.urls = NULL, g_md.runs = NULL, g_md.boxes = NULL, g_md.txt = NULL;
-    g_md.nurls = g_md.nruns = g_md.cap_runs = g_md.nboxes = g_md.cap_boxes = g_md.ntxt = g_md.cap_txt = 0;
+    g_md.urls = NULL, g_md.refs = NULL, g_md.runs = NULL, g_md.boxes = NULL, g_md.iboxes = NULL, g_md.txt = NULL;
+    g_md.nurls = g_md.nrefs = g_md.cap_refs = g_md.nruns = g_md.cap_runs = g_md.nboxes = g_md.cap_boxes = 0;
+    g_md.niboxes = g_md.cap_iboxes = g_md.ntxt = g_md.cap_txt = 0;
     g_md.built_w = 0;
     g_md.sel_a_r = g_md.sel_b_r = -1;
     g_md.sel_a_o = g_md.sel_b_o = 0;
@@ -161,6 +209,7 @@ static void md_load_job(void *arg) {
 static void mdv_close(void) {
     atomic_fetch_add(&g_md_gen, 1);
     md_free_layout();
+    md_free_images();
     free(g_md.src);
     g_md.src = NULL;
     g_md.state = MD_NONE;
@@ -182,11 +231,458 @@ static bool mdv_sync(const char *path) {
 }
 
 static bool mdv_active(void) { return A.ql_on && g_md.state == MD_READY && !strcmp(g_md.path, A.pv_path); }
-static bool mdv_busy(void) { return A.ql_on && g_md.state == MD_LOADING; }
+static bool mdv_busy(void) { return A.ql_on && (g_md.state == MD_LOADING || (g_md.state == MD_READY && (g_md.built_w == 0 || g_md.imgs_pending > 0))); }
 
-// --- inline text: tokens (a word, or the part of one in one style) ----------------------------------------------
+// --- local images (including animated GIFs) ---------------------------------------------------------------------
 
-typedef struct { int off, len; u8 style; bool space; int url; } MdTok;
+typedef struct {
+    int gen, idx, max_px;
+    char path[PATH_MAX];
+    u8 *rgba;
+    int *delays;
+    int w, h, src_w, src_h, nframes;
+    bool ok;
+} MdImgJob;
+
+// Box-filter downscale a single RGBA frame without freeing src.
+static void md_scale_frame(const u8 *src, int w, int h, u8 *dst, int dw, int dh) {
+    for (int y = 0; y < dh; y++) {
+        int y0 = (int)((i64)y * h / dh), y1 = MAX(y0 + 1, (int)((i64)(y + 1) * h / dh));
+        if (y1 > h) y1 = h;
+        for (int x = 0; x < dw; x++) {
+            int x0 = (int)((i64)x * w / dw), x1 = MAX(x0 + 1, (int)((i64)(x + 1) * w / dw));
+            if (x1 > w) x1 = w;
+            u32 r = 0, g = 0, b = 0, a = 0, n = (u32)((y1 - y0) * (x1 - x0));
+            for (int sy = y0; sy < y1; sy++) {
+                const u8 *row = src + ((size_t)sy * (size_t)w + (size_t)x0) * 4;
+                for (int sx = x0; sx < x1; sx++, row += 4) r += row[0], g += row[1], b += row[2], a += row[3];
+            }
+            u8 *o = dst + ((size_t)y * (size_t)dw + (size_t)x) * 4;
+            o[0] = (u8)(r / n), o[1] = (u8)(g / n), o[2] = (u8)(b / n), o[3] = (u8)(a / n);
+        }
+    }
+}
+
+static void md_img_pump(void);
+
+// Count frames in a GIF buffer without decoding pixels (stops once cap is exceeded).
+static int md_gif_count_frames(const u8 *b, size_t n, int cap) {
+    if (n < 14 || (memcmp(b, "GIF87a", 6) && memcmp(b, "GIF89a", 6))) return 0;
+    size_t i = 13;
+    if (b[10] & 0x80) i += (size_t)3u << ((b[10] & 7) + 1);
+    int frames = 0;
+    while (i < n) {
+        u8 tag = b[i++];
+        if (tag == 0x3B) break; // trailer
+        if (tag == 0x2C) {      // image descriptor
+            if (i + 9 > n) break;
+            u8 fl = b[i + 8];
+            i += 9;
+            if (fl & 0x80) i += (size_t)3u << ((fl & 7) + 1);
+            if (i >= n) break;
+            i++; // LZW min code size
+            while (i < n && b[i]) i += (size_t)b[i] + 1;
+            if (i < n) i++;
+            if (++frames > cap) return frames;
+        } else if (tag == 0x21) { // extension
+            if (i >= n) break;
+            i++; // label
+            while (i < n && b[i]) i += (size_t)b[i] + 1;
+            if (i < n) i++;
+        } else {
+            break;
+        }
+    }
+    return frames;
+}
+
+// Read natural dimensions of a WebP file header (VP8 / VP8L / VP8X) so thumbnail-backed display keeps true size.
+static bool md_webp_dims(const char *path, int *sw, int *sh) {
+    int fd = open(path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return false;
+    u8 b[32];
+    ssize_t n = read(fd, b, sizeof b);
+    close(fd);
+    if (n < 30 || memcmp(b, "RIFF", 4) || memcmp(b + 8, "WEBP", 4)) return false;
+    if (!memcmp(b + 12, "VP8X", 4)) {
+        int w = 1 + (b[24] | (b[25] << 8) | (b[26] << 16));
+        int h = 1 + (b[27] | (b[28] << 8) | (b[29] << 16));
+        if (w > 0 && h > 0) { *sw = w, *sh = h; return true; }
+    } else if (!memcmp(b + 12, "VP8 ", 4) && b[23] == 0x9D && b[24] == 0x01 && b[25] == 0x2A) {
+        int w = (b[26] | (b[27] << 8)) & 0x3FFF, h = (b[28] | (b[29] << 8)) & 0x3FFF;
+        if (w > 0 && h > 0) { *sw = w, *sh = h; return true; }
+    } else if (!memcmp(b + 12, "VP8L", 4) && b[20] == 0x2F) {
+        u32 bits = (u32)b[21] | ((u32)b[22] << 8) | ((u32)b[23] << 16) | ((u32)b[24] << 24);
+        int w = 1 + (int)(bits & 0x3FFF), h = 1 + (int)((bits >> 14) & 0x3FFF);
+        if (w > 0 && h > 0) { *sw = w, *sh = h; return true; }
+    }
+    return false;
+}
+
+static void md_img_loaded(void *arg) {
+    MdImgJob *j = arg;
+    if (j->gen == atomic_load(&g_md_gen) && g_md.state == MD_READY && j->idx >= 0 && j->idx < g_md.nimgs) {
+        if (g_md.imgs_pending > 0) g_md.imgs_pending--;
+        if (g_md.imgs_inflight > 0) g_md.imgs_inflight--;
+        MdImg *im = &g_md.imgs[j->idx];
+        if (j->ok && j->rgba && j->w > 0 && j->h > 0) {
+            size_t anim_bytes = j->nframes > 1 ? (size_t)j->nframes * (size_t)j->w * (size_t)j->h * 4 : 0;
+            bool keep_anim = j->nframes > 1 && j->delays && anim_bytes <= MD_GIF_MAX_BYTES &&
+                             g_md.gif_bytes + anim_bytes <= MD_DOC_GIF_BUDGET;
+            int acc = keep_anim ? SDL_TEXTUREACCESS_STREAMING : SDL_TEXTUREACCESS_STATIC;
+            SDL_Texture *tex = SDL_CreateTexture(A.ren, SDL_PIXELFORMAT_RGBA32, acc, j->w, j->h);
+            if (tex) {
+                SDL_SetTextureScaleMode(tex, SDL_SCALEMODE_LINEAR);
+                SDL_SetTextureBlendMode(tex, SDL_BLENDMODE_BLEND);
+                SDL_UpdateTexture(tex, NULL, j->rgba, j->w * 4);
+                im->tex = tex;
+                im->w = j->w, im->h = j->h;
+                im->src_w = j->src_w > 0 ? j->src_w : j->w;
+                im->src_h = j->src_h > 0 ? j->src_h : j->h;
+                im->state = MDI_READY;
+                if (keep_anim) {
+                    im->frames = j->rgba, j->rgba = NULL;
+                    im->delays = j->delays, j->delays = NULL;
+                    im->nframes = j->nframes;
+                    im->cur_frame = 0;
+                    im->next_ns = now_ns() + (u64)im->delays[0] * 1000000ull;
+                    g_md.gif_bytes += anim_bytes;
+                } else {
+                    im->nframes = 1;
+                }
+                g_md.built_w = 0; // reflow to fit the loaded image
+                A.redraw = true;
+            } else {
+                im->state = MDI_FAILED;
+            }
+        } else {
+            im->state = MDI_FAILED;
+        }
+        md_img_pump();
+    }
+    free(j->rgba);
+    free(j->delays);
+    free(j);
+}
+
+static void md_img_job(void *arg) {
+    MdImgJob *j = arg;
+    if (j->gen != atomic_load(&g_md_gen)) { main_post(md_img_loaded, j); return; }
+    struct stat st;
+    if (stat(j->path, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size <= 0) { main_post(md_img_loaded, j); return; }
+    char ext[24];
+    path_ext_lower(j->path, ext, sizeof ext);
+    // Animated GIF: pre-count frames and enforce peak decode budget before calling stb_image
+    if (!strcmp(ext, "gif") && st.st_size <= MD_GIF_MAX_FILE) {
+        int iw = 0, ih = 0, ic = 0;
+        if (stbi_info(j->path, &iw, &ih, &ic) && iw > 0 && ih > 0 && (i64)iw * ih <= 16000000) {
+            int fd = open(j->path, O_RDONLY | O_CLOEXEC);
+            if (fd >= 0) {
+                size_t sz = (size_t)st.st_size, got = 0;
+                u8 *fbuf = malloc(sz);
+                if (fbuf) {
+                    ssize_t k = 0;
+                    while (got < sz && ((k = read(fd, fbuf + got, sz - got)) > 0 || (k < 0 && errno == EINTR))) got += (size_t)MAX(k, 0);
+                }
+                close(fd);
+                int nf = (fbuf && got == sz) ? md_gif_count_frames(fbuf, sz, MD_GIF_MAX_FRAMES) : 0;
+                i64 fbytes = (i64)iw * (i64)ih * 4;
+                bool anim_ok = nf > 1 && nf <= MD_GIF_MAX_FRAMES && fbytes > 0 && nf <= INT_MAX / fbytes &&
+                               fbytes * nf <= MD_GIF_DECODE_BUDGET && j->gen == atomic_load(&g_md_gen);
+                if (anim_ok) {
+                    int *delays = NULL, w = 0, h = 0, z = 0, comp = 0;
+                    u8 *px = stbi_load_gif_from_memory(fbuf, (int)sz, &delays, &w, &h, &z, &comp, 4);
+                    free(fbuf);
+                    if (px && w > 0 && h > 0 && z > 0) {
+                        j->src_w = w, j->src_h = h;
+                        if (z == 1) {
+                            free(delays);
+                            j->rgba = downscale(px, w, h, j->max_px, &j->w, &j->h);
+                            j->nframes = 1;
+                            j->ok = j->rgba != NULL;
+                        } else {
+                            int mside = MIN(j->max_px, 960);
+                            int tw = w, th = h;
+                            if (MAX(tw, th) > mside) {
+                                f64 sc = (f64)mside / (f64)MAX(tw, th);
+                                tw = MAX(1, (int)round(tw * sc)), th = MAX(1, (int)round(th * sc));
+                            }
+                            if ((i64)tw * th * 4 * z > MD_GIF_MAX_BYTES) {
+                                f64 sc = sqrt((f64)MD_GIF_MAX_BYTES / ((f64)tw * (f64)th * 4.0 * (f64)z));
+                                tw = MAX(1, (int)floor(tw * sc)), th = MAX(1, (int)floor(th * sc));
+                            }
+                            if (tw == w && th == h) {
+                                j->rgba = px;
+                            } else {
+                                size_t fsz = (size_t)w * (size_t)h * 4, dsz = (size_t)tw * (size_t)th * 4;
+                                u8 *out = malloc((size_t)z * dsz);
+                                if (out) {
+                                    for (int fi = 0; fi < z; fi++) md_scale_frame(px + (size_t)fi * fsz, w, h, out + (size_t)fi * dsz, tw, th);
+                                    free(px);
+                                    j->rgba = out;
+                                } else {
+                                    free(px);
+                                    free(delays);
+                                    delays = NULL;
+                                }
+                            }
+                            if (j->rgba) {
+                                for (int fi = 0; fi < z; fi++) if (delays && delays[fi] < 20) delays[fi] = 100;
+                                j->w = tw, j->h = th;
+                                j->delays = delays;
+                                j->nframes = z;
+                                j->ok = true;
+                            }
+                        }
+                        main_post(md_img_loaded, j);
+                        return;
+                    }
+                    // Note: stb_image frees and nulls delays on failure, so only free if non-NULL
+                    free(delays);
+                    free(px);
+                } else {
+                    free(fbuf);
+                }
+            }
+        }
+    }
+    PreviewResult pr = {0};
+    pr.max_px = j->max_px;
+    bool ok = false;
+    if (ext_in(ext, STB_EXTS) && st.st_size < (200ll << 20)) {
+        int sw = 0, sh = 0, sn = 0;
+        if (stbi_info(j->path, &sw, &sh, &sn) && sw > 0 && sh > 0 && (i64)sw * sh <= 120000000) {
+            pr.src_w = sw, pr.src_h = sh;
+            ok = load_image(&pr, j->path);
+        }
+    }
+    if (!ok && (!strcmp(ext, "svg") || ext_in(ext, " webp avif heic heif jxl ico tiff tif ")))
+        ok = try_thumbnail(&pr, j->path, st.st_mtime, ext);
+    if (!ok && !strcmp(ext, "svg")) ok = load_svg_preview(&pr, j->path);
+    if (ok && pr.rgba && pr.w > 0 && pr.h > 0) {
+        if (!strcmp(ext, "svg") && pr.src_w <= 0) svg_intrinsic_size(j->path, &pr.src_w, &pr.src_h);
+        else if (!strcmp(ext, "webp") && pr.src_w <= 0) md_webp_dims(j->path, &pr.src_w, &pr.src_h);
+        j->rgba = pr.rgba;
+        j->w = pr.w, j->h = pr.h;
+        j->src_w = pr.src_w > 0 ? pr.src_w : pr.w;
+        j->src_h = pr.src_h > 0 ? pr.src_h : pr.h;
+        j->nframes = 1;
+        j->ok = true;
+    } else {
+        free(pr.rgba);
+    }
+    main_post(md_img_loaded, j);
+}
+
+static int md_hex(char c) {
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return -1;
+}
+
+// Resolve a local image path relative to g_md.path. Returns false for remote URLs or invalid paths.
+static bool md_resolve_img_path(const char *s, int len, char *out, size_t cap) {
+    while (len > 0 && (*s == ' ' || *s == '\t')) s++, len--;
+    while (len > 0 && (s[len - 1] == ' ' || s[len - 1] == '\t')) len--;
+    if (len >= 2 && s[0] == '<' && s[len - 1] == '>') s++, len -= 2;
+    for (int i = 0; i < len; i++) {
+        if (s[i] == '#' || s[i] == '?') { len = i; break; }
+    }
+    if (len <= 0) return false;
+    if ((len >= 2 && s[0] == '/' && s[1] == '/') ||
+        (len > 5 && (!strncasecmp(s, "http://", 7) || !strncasecmp(s, "https://", 8) || !strncasecmp(s, "data:", 5) ||
+                     !strncasecmp(s, "mailto:", 7) || !strncasecmp(s, "ftp://", 6))))
+        return false;
+    if (len > 7 && !strncasecmp(s, "file://", 7)) {
+        if (s[7] != '/') return false;
+        s += 7, len -= 7;
+    }
+    char dec[PATH_MAX];
+    size_t o = 0;
+    int i = 0;
+    for (; i < len && o + 1 < sizeof dec; i++) {
+        if (s[i] == '%' && i + 2 < len) {
+            int hi = md_hex(s[i + 1]), lo = md_hex(s[i + 2]);
+            if (hi >= 0 && lo >= 0) {
+                int v = (hi << 4) | lo;
+                if (!v) return false;
+                dec[o++] = (char)v;
+                i += 2;
+                continue;
+            }
+        }
+        dec[o++] = s[i];
+    }
+    if (i < len || !o) return false; // truncated or empty
+    dec[o] = 0;
+    if (dec[0] == '/') {
+        if (o >= cap) return false;
+        memcpy(out, dec, o + 1);
+        return true;
+    }
+    char dir[PATH_MAX];
+    parent_of(g_md.path, dir, sizeof dir);
+    if (strlen(dir) + 1 + o >= cap) return false;
+    path_join(out, cap, dir, dec);
+    return out[0] != 0;
+}
+
+static void md_img_pump(void) {
+    for (int i = 0; i < g_md.nimgs && g_md.imgs_inflight < MD_IMG_MAX_INFLIGHT; i++) {
+        if (g_md.imgs[i].state != MDI_QUEUED) continue;
+        g_md.imgs[i].state = MDI_LOADING;
+        g_md.imgs_inflight++;
+        MdImgJob *j = xcalloc(1, sizeof *j);
+        j->gen = atomic_load(&g_md_gen);
+        j->idx = i;
+        j->max_px = CLAMP((int)roundf(S(1200)), 900, 2048);
+        snprintf(j->path, sizeof j->path, "%s", g_md.imgs[i].path);
+        pool_submit(md_img_job, j);
+    }
+}
+
+// Find or enqueue a local image for loading. Returns its index in g_md.imgs, or -1 if remote/invalid/capped.
+static int md_img_request(const char *src, int len) {
+    char resolved[PATH_MAX];
+    if (!md_resolve_img_path(src, len, resolved, sizeof resolved)) return -1;
+    for (int i = 0; i < g_md.nimgs; i++)
+        if (!strcmp(g_md.imgs[i].path, resolved)) return i;
+    if (g_md.nimgs >= MD_MAX_IMAGES) return -1;
+    if (g_md.nimgs == g_md.cap_imgs) {
+        g_md.cap_imgs = g_md.cap_imgs ? g_md.cap_imgs * 2 : 16;
+        g_md.imgs = xrealloc(g_md.imgs, (size_t)g_md.cap_imgs * sizeof *g_md.imgs);
+    }
+    int idx = g_md.nimgs++;
+    g_md.imgs[idx] = (MdImg){.path = strdup(resolved), .state = MDI_QUEUED};
+    g_md.imgs_pending++;
+    md_img_pump();
+    return idx;
+}
+
+static int mdv_wait_ms(void) {
+    if (!mdv_active()) return 0;
+    u64 now = now_ns();
+    int best = 0;
+    for (int i = 0; i < g_md.nimgs; i++) {
+        MdImg *im = &g_md.imgs[i];
+        if (im->state != MDI_READY || im->nframes <= 1 || !im->tex || !im->visible) continue;
+        int ms = now >= im->next_ns ? 1 : (int)((im->next_ns - now) / 1000000ull) + 1;
+        if (!best || ms < best) best = ms;
+    }
+    return best;
+}
+
+static void mdv_tick(void) {
+    if (!mdv_active()) return;
+    u64 now = now_ns();
+    for (int i = 0; i < g_md.nimgs; i++) {
+        MdImg *im = &g_md.imgs[i];
+        if (im->state != MDI_READY || im->nframes <= 1 || !im->tex || !im->frames || !im->visible) continue;
+        if (now < im->next_ns) continue;
+        im->cur_frame = (im->cur_frame + 1) % im->nframes;
+        u64 d = (u64)MAX(20, im->delays[im->cur_frame]) * 1000000ull;
+        im->next_ns = (now - im->next_ns > d * 4) ? now + d : im->next_ns + d;
+        SDL_UpdateTexture(im->tex, NULL, im->frames + (size_t)im->cur_frame * (size_t)im->w * (size_t)im->h * 4, im->w * 4);
+        A.redraw = true;
+    }
+}
+
+// --- reference definitions ([id]: url) --------------------------------------------------------------------------
+
+static int md_ref_cmp(const void *a, const void *b) {
+    const MdRef *x = a, *y = b;
+    return strcasecmp(x->id, y->id);
+}
+
+static bool md_parse_ref_def(const char *l, const char *e, const char **id, int *idl, const char **url, int *urll) {
+    while (l < e && (*l == ' ' || *l == '\t')) l++;
+    if (l >= e || *l != '[') return false;
+    const char *a = l + 1;
+    if (a < e && *a == '^') return false; // footnotes ([^1]: ...) are visible text, not link defs
+    const char *b = a;
+    while (b < e && *b != ']' && *b != '[') b++;
+    if (b <= a || b + 1 >= e || *b != ']' || b[1] != ':') return false;
+    const char *u = b + 2;
+    while (u < e && (*u == ' ' || *u == '\t')) u++;
+    if (u >= e) return false;
+    const char *ue, *after;
+    if (*u == '<') {
+        u++;
+        ue = memchr(u, '>', (size_t)(e - u));
+        if (!ue) return false;
+        after = ue + 1;
+    } else {
+        ue = u;
+        while (ue < e && *ue != ' ' && *ue != '\t' && *ue != '\r') ue++;
+        after = ue;
+    }
+    if (ue <= u) return false;
+    // After the URL, only optional whitespace or a single quoted/(...) title may follow (ordinary prose like "[Note]: do X" is rejected)
+    while (after < e && (*after == ' ' || *after == '\t')) after++;
+    if (after < e) {
+        char open = *after, close = open == '"' ? '"' : open == '\'' ? '\'' : open == '(' ? ')' : 0;
+        if (!close) return false;
+        const char *q = after + 1;
+        while (q < e && *q != close) q += (*q == '\\' && q + 1 < e) ? 2 : 1;
+        if (q >= e || *q != close) return false;
+        after = q + 1;
+        while (after < e && (*after == ' ' || *after == '\t' || *after == '\r')) after++;
+        if (after < e) return false;
+    }
+    *id = a, *idl = (int)(b - a), *url = u, *urll = (int)(ue - u);
+    return true;
+}
+
+static void md_scan_refs(const char *s, const char *end) {
+    bool in_fence = false;
+    char fence = 0;
+    for (const char *ln = s; ln < end;) {
+        const char *le = memchr(ln, '\n', (size_t)(end - ln));
+        if (!le) le = end;
+        const char *e = le > ln && le[-1] == '\r' ? le - 1 : le;
+        const char *l = ln;
+        while (l < e && (*l == ' ' || *l == '\t')) l++;
+        if (l < e && *l == '>') { l++; if (l < e && *l == ' ') l++; }
+        const char *t = l;
+        while (t < e && (*t == ' ' || *t == '\t')) t++;
+        if (e - t >= 3 && (!strncmp(t, "```", 3) || !strncmp(t, "~~~", 3))) {
+            if (!in_fence) in_fence = true, fence = *t;
+            else if (*t == fence) in_fence = false;
+        } else if (!in_fence) {
+            const char *id, *u;
+            int idl, ul;
+            if (md_parse_ref_def(l, e, &id, &idl, &u, &ul)) {
+                if (g_md.nrefs == g_md.cap_refs) {
+                    g_md.cap_refs = g_md.cap_refs ? g_md.cap_refs * 2 : 16;
+                    g_md.refs = xrealloc(g_md.refs, (size_t)g_md.cap_refs * sizeof *g_md.refs);
+                }
+                g_md.refs[g_md.nrefs++] = (MdRef){strndup(id, (size_t)idl), strndup(u, (size_t)ul), idl};
+            }
+        }
+        ln = le < end ? le + 1 : end;
+    }
+    if (g_md.nrefs > 1) qsort(g_md.refs, (size_t)g_md.nrefs, sizeof *g_md.refs, md_ref_cmp);
+}
+
+static const char *md_ref_find(const char *id, int idl) {
+    if (!g_md.nrefs || idl <= 0) return NULL;
+    int lo = 0, hi = g_md.nrefs - 1;
+    while (lo <= hi) {
+        int mid = lo + (hi - lo) / 2;
+        int mlen = g_md.refs[mid].id_len;
+        int c = strncasecmp(g_md.refs[mid].id, id, (size_t)MIN(mlen, idl));
+        if (!c) c = mlen - idl;
+        if (!c) return g_md.refs[mid].url;
+        if (c < 0) lo = mid + 1;
+        else hi = mid - 1;
+    }
+    return NULL;
+}
+
+// --- inline text: tokens (a word, or the part of one in one style, or an inline image) --------------------------
+
+typedef struct { int off, len; u8 style; bool space; int url; int img, img_w; bool img_pct; } MdTok;
 
 static struct { MdTok *t; int n, cap; char *buf; int nb, capb; bool space; } g_mt;
 
@@ -196,9 +692,9 @@ static int mt_cur = -1; // the token being added to (-1: none)
 
 static void mt_put(char c, u8 style, int url) {
     if (c == ' ' || c == '\t' || c == '\n' || c == '\r') { mt_cur = -1; g_mt.space = g_mt.n > 0; return; }
-    if (mt_cur < 0 || g_mt.t[mt_cur].style != style || g_mt.t[mt_cur].url != url) {
+    if (mt_cur < 0 || g_mt.t[mt_cur].img >= 0 || g_mt.t[mt_cur].style != style || g_mt.t[mt_cur].url != url) {
         if (g_mt.n == g_mt.cap) { g_mt.cap = g_mt.cap ? g_mt.cap * 2 : 256; g_mt.t = xrealloc(g_mt.t, (size_t)g_mt.cap * sizeof *g_mt.t); }
-        g_mt.t[g_mt.n] = (MdTok){g_mt.nb, 0, style, g_mt.space, url};
+        g_mt.t[g_mt.n] = (MdTok){g_mt.nb, 0, style, g_mt.space, url, -1, 0, false};
         mt_cur = g_mt.n++;
         g_mt.space = false;
     }
@@ -207,7 +703,73 @@ static void mt_put(char c, u8 style, int url) {
     g_mt.t[mt_cur].len++;
 }
 
+static void mt_put_img(int img, int img_w, bool img_pct, u8 style, int url) {
+    if (g_mt.n == g_mt.cap) { g_mt.cap = g_mt.cap ? g_mt.cap * 2 : 256; g_mt.t = xrealloc(g_mt.t, (size_t)g_mt.cap * sizeof *g_mt.t); }
+    g_mt.t[g_mt.n++] = (MdTok){0, 0, style, g_mt.space, url, img, img_w, img_pct};
+    mt_cur = -1;
+    g_mt.space = false;
+}
+
 static void mt_puts(const char *s, int n, u8 style, int url) { for (int i = 0; i < n; i++) mt_put(s[i], style, url); }
+
+static void md_inline(const char *s, int n, u8 style, int url);
+
+static void md_emit_image(const char *src, int slen, const char *alt, int alen, int img_w, bool img_pct, u8 style, int url) {
+    int idx = slen > 0 ? md_img_request(src, slen) : -1;
+    if (idx >= 0 && g_md.imgs[idx].state == MDI_READY && g_md.imgs[idx].tex) {
+        mt_put_img(idx, img_w, img_pct, style, url);
+        return;
+    }
+    mt_puts("[image", 6, style | MDS_DIM, url);
+    if (alen > 0) { mt_put(':', style | MDS_DIM, url); mt_put(' ', style | MDS_DIM, url); md_inline(alt, alen, style | MDS_DIM, url); }
+    mt_put(']', style | MDS_DIM, url);
+}
+
+static bool md_html_attr(const char *tag, int len, const char *name, const char **val, int *vlen) {
+    int nl = (int)strlen(name);
+    for (int i = 0; i < len;) {
+        while (i < len && (tag[i] == ' ' || tag[i] == '\t' || tag[i] == '\n' || tag[i] == '\r' || tag[i] == '/')) i++;
+        int ks = i;
+        while (i < len && (isalnum((u8)tag[i]) || tag[i] == '-' || tag[i] == '_' || tag[i] == ':')) i++;
+        int ke = i;
+        while (i < len && (tag[i] == ' ' || tag[i] == '\t')) i++;
+        const char *vs = NULL;
+        int vl = 0;
+        if (i < len && tag[i] == '=') {
+            i++;
+            while (i < len && (tag[i] == ' ' || tag[i] == '\t')) i++;
+            if (i < len && (tag[i] == '"' || tag[i] == '\'')) {
+                char q = tag[i++];
+                vs = tag + i;
+                while (i < len && tag[i] != q) i++;
+                vl = (int)((tag + i) - vs);
+                if (i < len && tag[i] == q) i++;
+            } else {
+                vs = tag + i;
+                while (i < len && tag[i] != ' ' && tag[i] != '\t' && tag[i] != '\n' && tag[i] != '\r' && tag[i] != '>' &&
+                       !(tag[i] == '/' && (i + 1 >= len || tag[i + 1] == '>')))
+                    i++;
+                vl = (int)((tag + i) - vs);
+            }
+        }
+        if (ke - ks == nl && !strncasecmp(tag + ks, name, (size_t)nl) && vs) {
+            *val = vs, *vlen = vl;
+            return true;
+        }
+        if (ke == ks) i++;
+    }
+    return false;
+}
+
+static void md_parse_width(const char *s, int len, int *w, bool *pct) {
+    *w = 0, *pct = false;
+    while (len > 0 && (*s == ' ' || *s == '\t')) s++, len--;
+    int v = 0, d = 0;
+    while (d < len && isdigit((u8)s[d]) && d < 6) v = v * 10 + (s[d++] - '0');
+    if (d == 0 || v <= 0) return;
+    if (d < len && s[d] == '%') *w = CLAMP(v, 1, 100), *pct = true;
+    else *w = CLAMP(v, 1, 4096), *pct = false;
+}
 
 static int md_url(const char *s, int n) {
     if (!(n > 7 && (!strncmp(s, "http://", 7) || !strncmp(s, "https://", 8) || !strncmp(s, "mailto:", 7)))) return -1;
@@ -299,33 +861,69 @@ static void md_inline_in(const char *s, int n, u8 style, int url) {
             i = j + 2;
             continue;
         }
-        if (c == '[' || (c == '!' && i + 1 < n && s[i + 1] == '[')) { // [text](url), ![alt](src), [text][ref]
+        // Obsidian / wiki-style embed: ![[file.png]] or ![[file.png|400]] or ![[file.png|alt]]
+        if (c == '!' && i + 2 < n && s[i + 1] == '[' && s[i + 2] == '[') {
+            int j = i + 3;
+            while (j + 1 < lim && !(s[j] == ']' && s[j + 1] == ']')) j++;
+            if (j + 1 < lim && s[j] == ']' && s[j + 1] == ']') {
+                const char *src = s + i + 3, *bar = memchr(src, '|', (size_t)(j - (i + 3)));
+                int slen = bar ? (int)(bar - src) : j - (i + 3);
+                const char *alt = src;
+                int alen = slen, iw = 0;
+                bool pct = false;
+                if (bar) {
+                    const char *r = bar + 1;
+                    int rl = j - (int)(r - s), dl = rl > 0 && r[rl - 1] == '%' ? rl - 1 : rl;
+                    bool digits = dl > 0;
+                    for (int k = 0; k < dl && digits; k++) if (!isdigit((u8)r[k])) digits = false;
+                    if (digits) md_parse_width(r, rl, &iw, &pct);
+                    else alt = r, alen = rl;
+                }
+                md_emit_image(src, slen, alt, alen, iw, pct, style, url);
+                i = j + 2;
+                continue;
+            }
+        }
+        if (c == '[' || (c == '!' && i + 1 < n && s[i + 1] == '[')) { // [text](url), ![alt](src), [text][ref], ![alt][ref]
             bool img = c == '!';
             int a = i + (img ? 2 : 1), depth = 1, j = a;
             for (; j < lim && depth; j++) depth += s[j] == '[' ? 1 : s[j] == ']' ? -1 : 0;
             if (!depth) {
                 int te = j - 1, ue = -1, us = j + 1, lim2 = MIN(n, j + MD_SCAN);
+                bool is_ref = false;
                 if (j < n && s[j] == '(') {
                     int d2 = 1, q = j + 1;
                     for (; q < lim2 && d2; q++) d2 += s[q] == '(' ? 1 : s[q] == ')' ? -1 : 0;
                     if (!d2) ue = q - 1;
                 } else if (j < n && s[j] == '[') {
                     const char *e = memchr(s + j, ']', (size_t)(lim2 - j));
-                    if (e) ue = (int)(e - s), us = -1;
+                    if (e) ue = (int)(e - s), is_ref = true;
                 }
                 if (ue >= 0 || !img) {
                     int end = ue >= 0 ? ue + 1 : j;
+                    const char *u = "";
+                    int ul = 0;
+                    if (ue >= 0) {
+                        if (is_ref) {
+                            const char *rid = ue > us ? s + us : s + a;
+                            int rlen = ue > us ? ue - us : te - a;
+                            const char *ru = md_ref_find(rid, rlen);
+                            if (ru) u = ru, ul = (int)strlen(ru);
+                        } else {
+                            u = s + us, ul = ue - us;
+                            while (ul > 0 && (*u == ' ' || *u == '\t')) u++, ul--;
+                            if (ul > 0 && *u == '<') {
+                                const char *gt = memchr(u + 1, '>', (size_t)(ul - 1));
+                                if (gt) u++, ul = (int)(gt - u);
+                            } else {
+                                const char *sp = memchr(u, ' ', (size_t)ul); // (a "title" after the URL)
+                                if (sp) ul = (int)(sp - u);
+                            }
+                        }
+                    }
                     if (img) {
-                        mt_puts("[image", 6, style | MDS_DIM, url);
-                        if (te > a) { mt_put(':', style | MDS_DIM, url); mt_put(' ', style | MDS_DIM, url); md_inline(s + a, te - a, style | MDS_DIM, url); }
-                        mt_put(']', style | MDS_DIM, url);
+                        md_emit_image(u, ul, s + a, te - a, 0, false, style, url);
                     } else if (ue >= 0) {
-                        int ul = us >= 0 ? ue - us : 0;
-                        const char *u = us >= 0 ? s + us : "";
-                        while (ul && *u == '<') u++, ul--;
-                        const char *sp = memchr(u, ' ', (size_t)ul); // (a "title" after the URL)
-                        if (sp) ul = (int)(sp - u);
-                        while (ul && u[ul - 1] == '>') ul--;
                         md_inline(s + a, te - a, style | MDS_LINK, md_url(u, ul));
                     } else { mt_put('[', style, url); i++; continue; } // ([text] alone: as written)
                     i = end;
@@ -333,12 +931,23 @@ static void md_inline_in(const char *s, int n, u8 style, int url) {
                 }
             }
         }
-        if (c == '<') { // <https://...> a link; <tag ...> dropped
+        if (c == '<') { // <https://...> a link; <img ...> local image; other <tag ...> dropped
             const char *e = memchr(s + i, '>', (size_t)(lim - i));
             if (e) {
                 int l = (int)(e - s) - i - 1;
                 if (l > 7 && (!strncmp(s + i + 1, "http://", 7) || !strncmp(s + i + 1, "https://", 8))) {
                     md_inline(s + i + 1, l, style | MDS_LINK, md_url(s + i + 1, l));
+                    i += l + 2;
+                    continue;
+                }
+                if (l >= 4 && !strncasecmp(s + i + 1, "img", 3) && (s[i + 4] == ' ' || s[i + 4] == '\t' || s[i + 4] == '\n' || s[i + 4] == '\r' || s[i + 4] == '/')) {
+                    const char *src = NULL, *alt = "", *ws = NULL;
+                    int slen = 0, alen = 0, wlen = 0, iw = 0;
+                    bool pct = false;
+                    md_html_attr(s + i + 4, l - 3, "src", &src, &slen);
+                    md_html_attr(s + i + 4, l - 3, "alt", &alt, &alen);
+                    if (md_html_attr(s + i + 4, l - 3, "width", &ws, &wlen)) md_parse_width(ws, wlen, &iw, &pct);
+                    if (src && slen > 0) md_emit_image(src, slen, alt, alen, iw, pct, style, url);
                     i += l + 2;
                     continue;
                 }
@@ -367,6 +976,21 @@ static void md_tokens(const char *t, int n, u8 style) {
 static void md_box(u8 kind, f32 x, f32 y, f32 w, f32 h) {
     if (g_md.nboxes == g_md.cap_boxes) { g_md.cap_boxes = g_md.cap_boxes ? g_md.cap_boxes * 2 : 64; g_md.boxes = xrealloc(g_md.boxes, (size_t)g_md.cap_boxes * sizeof *g_md.boxes); }
     g_md.boxes[g_md.nboxes++] = (MdBox){kind, x, y, w, h};
+}
+
+static void md_ibox(int img, int url, f32 x, f32 y, f32 w, f32 h) {
+    if (g_md.niboxes == g_md.cap_iboxes) { g_md.cap_iboxes = g_md.cap_iboxes ? g_md.cap_iboxes * 2 : 16; g_md.iboxes = xrealloc(g_md.iboxes, (size_t)g_md.cap_iboxes * sizeof *g_md.iboxes); }
+    g_md.iboxes[g_md.niboxes++] = (MdImgBox){img, url, x, y, w, h};
+}
+
+static void md_img_size(const MdImg *im, int img_w, bool img_pct, f32 avail, f32 *ow, f32 *oh) {
+    avail = MAX(1.f, avail);
+    f32 nw = (f32)MAX(1, im->src_w), nh = (f32)MAX(1, im->src_h);
+    f32 dw = img_w > 0 ? (img_pct ? avail * ((f32)img_w / 100.f) : S((f32)img_w)) : nw * A.scale;
+    if (dw > avail) dw = avail;
+    f32 dh = dw * (nh / nw);
+    *ow = MAX(1.f, roundf(dw));
+    *oh = MAX(1.f, roundf(dh));
 }
 
 static void md_run(int font, u32 col, u8 style, f32 x, f32 y, f32 w, const char *s, int len, int url) {
@@ -415,13 +1039,47 @@ static u32 md_tok_col(u8 style, u32 base) {
 static f32 md_flow(f32 x0, f32 x1, f32 y, int base, u32 col) {
     Font *bf = md_font(base);
     f32 lh = roundf(bf->line_h * (base >= MDF_H1 ? 1.25f : 1.45f)), x = x0, sp = text_width(bf, " ", 1);
+    f32 avail = MAX(1.f, x1 - x0);
+    int r0 = g_md.nruns, ib0 = g_md.niboxes;
+    f32 cur_h = lh;
+    bool has_text = false, has_tall_img = false, has_any = false;
+#define MD_END_LINE()                                                                                                  \
+    do {                                                                                                               \
+        if (has_any) {                                                                                                 \
+            if (cur_h > lh)                                                                                            \
+                for (int _r = r0; _r < g_md.nruns; _r++) g_md.runs[_r].y += roundf((cur_h - lh) * 0.5f);               \
+            for (int _b = ib0; _b < g_md.niboxes; _b++) g_md.iboxes[_b].y += roundf((cur_h - g_md.iboxes[_b].h) * 0.5f); \
+            y += cur_h + (has_tall_img ? roundf(S(6)) : 0);                                                            \
+            x = x0, r0 = g_md.nruns, ib0 = g_md.niboxes, cur_h = lh;                                                   \
+            has_text = has_tall_img = has_any = false;                                                                 \
+        }                                                                                                              \
+    } while (0)
     for (int i = 0; i < g_mt.n;) {
-        int j = i + 1; // the group of tokens without spaces between
+        if (g_mt.t[i].img >= 0) {
+            MdTok *t = &g_mt.t[i];
+            MdImg *im = &g_md.imgs[t->img];
+            f32 dw, dh;
+            md_img_size(im, t->img_w, t->img_pct, avail, &dw, &dh);
+            bool tall = dh > lh * 1.5f;
+            if (tall && has_text) MD_END_LINE();
+            f32 lead = has_any ? (tall ? roundf(S(8)) : (t->space ? sp : 0)) : 0;
+            if (has_any && x + lead + dw > x1) { MD_END_LINE(); lead = 0; }
+            x += lead;
+            md_ibox(t->img, t->url, x, y, dw, dh);
+            x += dw;
+            if (dh > cur_h) cur_h = dh;
+            if (tall) has_tall_img = true;
+            has_any = true;
+            i++;
+            continue;
+        }
+        if (has_tall_img) MD_END_LINE();
+        int j = i + 1; // the group of text tokens without spaces between
         f32 gw = 0;
-        while (j < g_mt.n && !g_mt.t[j].space) j++;
+        while (j < g_mt.n && !g_mt.t[j].space && g_mt.t[j].img < 0) j++;
         for (int k = i; k < j; k++) gw += text_width(md_font(md_tok_font(g_mt.t[k].style, base)), g_mt.buf + g_mt.t[k].off, g_mt.t[k].len);
-        f32 lead = g_mt.t[i].space && x > x0 ? sp : 0;
-        if (x > x0 && x + lead + gw > x1) x = x0, y += lh, lead = 0;
+        f32 lead = g_mt.t[i].space && has_any ? sp : 0;
+        if (has_any && x + lead + gw > x1) { MD_END_LINE(); lead = 0; }
         x += lead;
         for (int k = i; k < j; k++) {
             MdTok *t = &g_mt.t[k];
@@ -431,9 +1089,12 @@ static f32 md_flow(f32 x0, f32 x1, f32 y, int base, u32 col) {
             md_run(fi, md_tok_col(t->style, col), t->style, x, roundf(y + (lh - f->line_h) * 0.5f), w, g_mt.buf + t->off, t->len, t->url);
             x += w;
         }
+        has_text = has_any = true;
         i = j;
     }
-    return g_mt.n ? y + lh : y;
+    MD_END_LINE();
+#undef MD_END_LINE
+    return y;
 }
 
 static bool md_blank(const char *l, int n) {
@@ -504,6 +1165,7 @@ static void md_layout(f32 W) {
     md_free_layout();
     g_md.built_w = W, g_md.built_px = md_px(MDF_BODY);
     const char *s = g_md.src, *end = s + strlen(s);
+    md_scan_refs(s, end);
     Font *body = md_font(MDF_BODY);
     f32 y = 0, para_gap = roundf(body->line_h * 0.7f), ind = roundf(S(22));
     // a paragraph's text, gathered line by line
@@ -549,6 +1211,12 @@ static void md_layout(f32 W) {
         int num;
         const char *it;
         if (md_blank(l, (int)(e - l))) { MD_FLUSH(); ln = next; continue; }
+        // reference link/image definition ([id]: url): consumed by md_scan_refs, not shown as text
+        {
+            const char *rid, *ru;
+            int ridl, rul;
+            if (!para_open && md_parse_ref_def(l, e, &rid, &ridl, &ru, &rul)) { ln = next; continue; }
+        }
         // fenced code
         if ((e - t >= 3) && (!strncmp(t, "```", 3) || !strncmp(t, "~~~", 3))) {
             MD_FLUSH();
@@ -643,10 +1311,19 @@ static void md_layout(f32 W) {
                         md_tokens(rows_s[r][c], rows_l[r][c], r ? 0 : MDS_BOLD);
                         f32 w = 0, word = 0;
                         for (int k = 0; k < g_mt.n; k++) {
-                            f32 tw = text_width(md_font(md_tok_font(g_mt.t[k].style, MDF_BODY)), g_mt.buf + g_mt.t[k].off, g_mt.t[k].len);
-                            if (g_mt.t[k].space) word = 0;
-                            word += tw;
-                            cmin[c] = MAX(cmin[c], word + pad * 2);
+                            f32 tw;
+                            if (g_mt.t[k].img >= 0) {
+                                f32 dw, dh;
+                                md_img_size(&g_md.imgs[g_mt.t[k].img], g_mt.t[k].img_w, g_mt.t[k].img_pct, S(240), &dw, &dh);
+                                tw = dw;
+                                cmin[c] = MAX(cmin[c], MIN(dw, S(64)) + pad * 2);
+                                word = 0;
+                            } else {
+                                tw = text_width(md_font(md_tok_font(g_mt.t[k].style, MDF_BODY)), g_mt.buf + g_mt.t[k].off, g_mt.t[k].len);
+                                if (g_mt.t[k].space) word = 0;
+                                word += tw;
+                                cmin[c] = MAX(cmin[c], word + pad * 2);
+                            }
                             w += tw + (g_mt.t[k].space ? text_width(body, " ", 1) : 0);
                         }
                         cw[c] = MAX(cw[c], w + pad * 2);
@@ -931,6 +1608,24 @@ static void mdv_draw(Rect b, f32 icon_x, f32 icon_y, f32 icon_s, const char *nam
             break;
         }
     }
+    for (int i = 0; i < g_md.nimgs; i++) g_md.imgs[i].visible = false;
+    if (g_md.niboxes) draw_flush(); // (boxes/scrollbar drawn above must flush behind the textures)
+    for (int i = 0; i < g_md.niboxes; i++) {
+        MdImgBox *ib = &g_md.iboxes[i];
+        f32 bx = ox + ib->x, by = oy + ib->y;
+        if (by > bot || by + ib->h < top) continue;
+        MdImg *im = &g_md.imgs[ib->img];
+        if (!im->tex) continue;
+        im->visible = true;
+        draw_flush();
+        SDL_RenderTexture(A.ren, im->tex, NULL, &(SDL_FRect){bx, by, ib->w, ib->h});
+        if (ib->w >= S(32) && ib->h >= S(32))
+            draw_rrect_outline(bx, by, ib->w, ib->h, S(2), 1, CA(COL_BORDER, 0.45f));
+        if (ib->url >= 0 && A.mouse_in && in_rect(g_md.body, A.mx, A.my) && in_rect((Rect){bx, by, ib->w, ib->h}, A.mx, A.my)) {
+            A.ptr_text = false;
+            hand_if(true);
+        }
+    }
     bool has_sel = mdv_has_sel();
     int slr = 0, slo = 0, shr = 0, sho = 0;
     if (has_sel) mdv_sel_bounds(&slr, &slo, &shr, &sho);
@@ -991,6 +1686,18 @@ static bool mdv_click(f32 x, f32 y, int button, int clicks) { // text selection;
         if (r->url < 0) continue;
         Font *f = md_font(r->font);
         if (in_rect((Rect){g_md.ox + r->x, g_md.oy + r->y, r->w, f->line_h}, x, y)) { g_md.down_url = r->url; break; }
+    }
+    if (g_md.down_url < 0) {
+        for (int i = 0; i < g_md.niboxes; i++) {
+            MdImgBox *ib = &g_md.iboxes[i];
+            if (ib->url >= 0 && in_rect((Rect){g_md.ox + ib->x, g_md.oy + ib->y, ib->w, ib->h}, x, y)) {
+                g_md.down_url = ib->url;
+                g_md.sel_drag = true;
+                g_md.sel_a_r = g_md.sel_b_r = -1;
+                A.redraw = true;
+                return true;
+            }
+        }
     }
     int ri, oi;
     if (!mdv_hit(x, y, &ri, &oi)) return g_md.down_url >= 0;
