@@ -26,7 +26,7 @@ static void settings_defaults(void) {
     A.git_status = true;
     A.du_list = true;
     A.search_recursive = false;
-    A.search_exact = true;
+    A.search_exact = false;
     A.def_sort_key = SORT_NAME;
     A.def_sort_desc = false;
     A.restore_session = true;

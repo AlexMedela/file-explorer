@@ -287,6 +287,7 @@ typedef struct Pane {
     u64 nav_t;             // when the folder shown before this one was left (0 = settled): see nav_hold_ns
     bool from_reload;
     char search_q[256];    // non-empty while showing recursive search results
+    bool filter_exact;     // exact-match mode of the currently ordered folder filter
     char search_next_q[256]; // query of a staged search (L_next) not yet shown
     bool resort_on_complete;
     int view, icon_px; // VIEW_*, grid icon size (logical px)
@@ -740,7 +741,7 @@ static struct {
     TextEdit search_te;
     u64 search_due;
     bool search_recursive; // include subfolders (default off)
-    bool search_exact;     // match exact substring instead of fuzzy (default on)
+    bool search_exact;     // match exact substring instead of fuzzy (default off, remembered)
     bool search_contents;  // the search bar searches inside files
     bool cs_dirty;         // options changed: search again even for the same query
     char cs_error[64];     // shown in the search bar (bad regex)
@@ -3745,6 +3746,7 @@ static void pane_load_ex(Pane *p, const char *path_in, bool scan) {
         p->L = listing_new(path, p->sort_key, p->sort_desc, A.show_hidden);
         snprintf(p->L->filter, sizeof p->L->filter, "%s", p->search_q);
         p->L->filter_exact = A.search_exact;
+        p->filter_exact = A.search_exact;
         p->L->group = pane_group_eff(p);
         p->L->tf_mode = p->tf_mode;
         snprintf(p->L->tf_exts, sizeof p->L->tf_exts, "%s", p->tf_exts);
@@ -3759,7 +3761,7 @@ static void pane_load_ex(Pane *p, const char *path_in, bool scan) {
 
 static void pane_load(Pane *p, const char *path) { pane_load_ex(p, path, true); }
 
-static bool search_q_matches(const char *q, const char *name) { return name_matches(q, name, (int)strlen(name), A.search_exact); }
+static bool search_q_matches(const char *q, const char *name, bool exact) { return name_matches(q, name, (int)strlen(name), exact); }
 
 static const char *rel_base(const char *rel) {
     const char *s = strrchr(rel, '/');
@@ -3827,7 +3829,7 @@ static void search_refine(Pane *p, const char *q) {
     p->cursor = -1;
     for (u32 i = 0; i < p->count; i++) {
         u32 e = p->order[i];
-        if (search_q_matches(q, rel_base(L->entries[e].name))) {
+        if (search_q_matches(q, rel_base(L->entries[e].name), L->search_exact)) {
             if (e == cur_e) p->cursor = w;
             p->order[w++] = e;
         } else if (p->sel[e]) {
@@ -4272,6 +4274,7 @@ static void sort_done(void *arg) {
         free(p->order);
         p->order = r->order;
         p->count = r->count;
+        if (!p->L->is_search) p->filter_exact = r->filter_exact;
         r->order = NULL;
         if (p->cursor < 0 && p->count) p->cursor = 0;
         cmp_filter(p); // folder compare: "Differences only"
@@ -4385,6 +4388,7 @@ static void pane_poll(Pane *p) {
     if ((st == LST_READY || st == LST_COMPLETE) && !p->order) {
         p->order = L->order;
         p->count = L->order_count;
+        if (!L->is_search) p->filter_exact = L->filter_exact;
         L->order = NULL;
         p->sel = xcalloc(MAX(L->count, 1u), 1);
         if (L->group == (pane_group_eff(p))) groups_build(p);
@@ -10164,7 +10168,7 @@ static void search_batch_cb(void *arg) {
             SearchHit *h = &b->hits[i];
             const char *rel = b->strs + h->rel;
             // the search may still run with a broader query than the one typed now
-            if (!search_q_matches(p->search_q, rel_base(rel))) continue;
+            if (!search_q_matches(p->search_q, rel_base(rel), L->search_exact)) continue;
             Entry *e = &L->entries[L->count];
             size_t len = strlen(rel);
             char *s = arena_alloc(&L->names, len + 1, 1);
@@ -13956,24 +13960,51 @@ static void search_focus_contents(Pane *p) {
 }
 
 // Bottom bar layout: [ magnifier  query ......  count ][ Exact match | Aa ab .* ][ doc-icon Contents (switch) ][ tree-icon
-// Subfolders (switch) ][ x ]  (Exact match while Contents is off; Aa ab .* while Contents is on)
+// Subfolders (switch) ][ x ]  (Exact match while Contents is off; Aa ab .* while Contents is on; compact icon toggles when narrow)
 static void search_bar_layout(Pane *p, Rect *field, Rect *toggle, Rect *close, Rect *cont, Rect *exact, Rect opt[3]) {
     Rect sb = p->ly.sbar;
-    f32 pad = roundf(S(8)), h = sb.h - roundf(S(14)), cs = roundf(S(26));
+    f32 pad = roundf(S(8)), h = sb.h - roundf(S(14)), cs = roundf(S(26)), ow = roundf(S(28));
     *close = (Rect){sb.x + sb.w - cs - pad, sb.y + roundf((sb.h - cs) * 0.5f), cs, cs};
     f32 tw = roundf(S(18) + text_width(&A.font_small, "Subfolders", 10) + S(10) + S(30) + S(14));
-    *toggle = (Rect){close->x - S(6) - tw, sb.y + roundf(S(7)), tw, h};
     f32 cw = roundf(S(18) + text_width(&A.font_small, "Contents", 8) + S(10) + S(30) + S(14));
+    f32 ew_full = roundf(S(18) + text_width(&A.font_small, "Exact match", 11) + S(10) + S(30) + S(14));
+    f32 ew_short = roundf(S(18) + text_width(&A.font_small, "Exact", 5) + S(10) + S(30) + S(14));
+    f32 opt_w = A.search_contents ? ow * 3 + S(6) : 0;
+    f32 min_field = roundf(S(140));
+    f32 right_lim = close->x - S(6);
+    bool icon_only = false;
+    f32 ew = ew_full;
+    if (A.search_contents) {
+        if (right_lim - tw - S(4) - cw - S(8) - opt_w - (sb.x + pad) < min_field) icon_only = true;
+    } else {
+        if (right_lim - tw - S(4) - cw - S(4) - ew_full - S(8) - (sb.x + pad) < min_field) ew = ew_short;
+        if (right_lim - tw - S(4) - cw - S(4) - ew - S(8) - (sb.x + pad) < min_field) icon_only = true;
+    }
+    if (icon_only) {
+        *toggle = (Rect){right_lim - ow, sb.y + roundf(S(7)), ow - S(2), h};
+        *cont = (Rect){toggle->x - ow, toggle->y, ow - S(2), h};
+        f32 right = cont->x - S(6);
+        if (A.search_contents) {
+            *exact = (Rect){0, 0, 0, 0};
+            for (int i = 2; i >= 0; i--) { right -= ow; opt[i] = (Rect){right, toggle->y, ow - S(2), h}; }
+            right -= S(4);
+        } else {
+            for (int i = 0; i < 3; i++) opt[i] = (Rect){0, 0, 0, 0};
+            *exact = (Rect){cont->x - ow, toggle->y, ow - S(2), h};
+            right = exact->x - S(8);
+        }
+        *field = (Rect){sb.x + pad, sb.y + roundf(S(7)), MAX(0.f, right - (sb.x + pad)), h};
+        return;
+    }
+    *toggle = (Rect){right_lim - tw, sb.y + roundf(S(7)), tw, h};
     *cont = (Rect){toggle->x - S(4) - cw, toggle->y, cw, h};
-    f32 right = cont->x - S(8), ow = roundf(S(28));
+    f32 right = cont->x - S(8);
     if (A.search_contents) {
         *exact = (Rect){0, 0, 0, 0};
         for (int i = 2; i >= 0; i--) { right -= ow; opt[i] = (Rect){right, toggle->y, ow - S(2), h}; }
         right -= S(6);
     } else {
         for (int i = 0; i < 3; i++) opt[i] = (Rect){0, 0, 0, 0};
-        const char *el = sb.w < S(620) ? "Exact" : "Exact match";
-        f32 ew = roundf(S(18) + text_width(&A.font_small, el, (int)strlen(el)) + S(10) + S(30) + S(14));
         *exact = (Rect){cont->x - S(4) - ew, toggle->y, ew, h};
         right = exact->x - S(8);
     }
