@@ -141,7 +141,7 @@ typedef struct { char **paths; int n; bool items; char token[256]; } IgShow;
 // On the main loop: folders open as tabs; items open their folder with the item selected (open_target does both).
 static void ig_show_apply(void *arg) {
     IgShow *s = arg;
-    if (s->token[0]) setenv("XDG_ACTIVATION_TOKEN", s->token, 1); // lets Wayland raise us
+    if (s->token[0]) activation_token_set(s->token);
     bool first = true;
     for (int i = 0; i < s->n; i++) {
         if (open_target(s->paths[i], false, first)) first = false;

@@ -14915,8 +14915,17 @@ static bool tray_host_available(void) {
     return g_tray_host > 0;
 }
 
+// The launcher's token for the window shown next: lets Wayland focus it, and ends the launcher's busy cursor.
+// (SDL looks in its own copy of the environment, made when it started; new_window's child gets environ.)
+static void activation_token_set(const char *tok) {
+    setenv("XDG_ACTIVATION_TOKEN", tok, 1);
+    SDL_SetEnvironmentVariable(SDL_GetEnvironment(), "XDG_ACTIVATION_TOKEN", tok, true);
+}
+
 static void window_show(void) {
+    bool hidden = SDL_GetWindowFlags(A.win) & SDL_WINDOW_HIDDEN;
     SDL_ShowWindow(A.win);
+    if (hidden) SDL_SyncWindow(A.win); // (maximised: a frame before the compositor's size for that is a protocol violation)
     if (SDL_GetWindowFlags(A.win) & SDL_WINDOW_MINIMIZED) SDL_RestoreWindow(A.win);
     SDL_RaiseWindow(A.win);
     A.win_hidden = false;
@@ -15703,7 +15712,7 @@ static void restart_if_updated(const char *msg) {
         *tab = 0;
         if (!strcmp(line, "open") && argc < 2 * MAX_TABS) argv[argc++] = tab + 1;
         else if (!strcmp(line, "split") && argc < 2 * MAX_TABS) { argv[argc++] = "--split"; argv[argc++] = tab + 1; }
-        else if (!strcmp(line, "token")) setenv("XDG_ACTIVATION_TOKEN", tab + 1, 1);
+        else if (!strcmp(line, "token")) activation_token_set(tab + 1);
     }
     argv[argc] = NULL;
     relaunch(argv);
@@ -15720,7 +15729,7 @@ static void ipc_handle(char *msg) {
         const char *arg = tab + 1;
         if (!strcmp(line, "open")) { paths = true; if (open_target(arg, false, first)) first = false; }
         else if (!strcmp(line, "split")) { paths = true; open_target(arg, true, true); }
-        else if (!strcmp(line, "token")) setenv("XDG_ACTIVATION_TOKEN", arg, 1); // lets Wayland focus us
+        else if (!strcmp(line, "token")) activation_token_set(arg);
     }
     free(msg);
     // Launched again without folders (launcher, dock): the user wants another window, like Ctrl+N in home. Unless ours
@@ -15903,10 +15912,13 @@ int main(int argc, char **argv) {
     // X11 with alpha: shown only once the frame extents and the resize sync counter are set, as GTK does (the window
     // manager reads them when it takes the window on: set later, it keeps the size without the shadow and grows it)
     bool start_hidden = g_bg_start && !any_selftest && !A.screenshot, x11_late_show = A.win_x11 && A.win_alpha && !start_hidden;
+    // Wayland: shown once it has its renderer. SDL makes the window again for OpenGL, and one already on screen could
+    // lose its hit test in that (then nothing moves or resizes it) and had used up the launcher's activation token.
+    bool wl_late_show = vdrv && !strcmp(vdrv, "wayland") && !start_hidden;
     A.win = SDL_CreateWindow(APP_NAME, A.win_w, A.win_h,
                              SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY | (A.maximized ? SDL_WINDOW_MAXIMIZED : 0) |
                              (A.csd ? SDL_WINDOW_BORDERLESS : 0) | (A.win_alpha ? SDL_WINDOW_TRANSPARENT : 0) |
-                             (start_hidden || x11_late_show ? SDL_WINDOW_HIDDEN : 0));
+                             (start_hidden || x11_late_show || wl_late_show ? SDL_WINDOW_HIDDEN : 0));
     if (g_bg_start) A.win_hidden = true;
     if (!A.win) { fprintf(stderr, "SDL_CreateWindow: %s\n", SDL_GetError()); return 1; }
     window_icon_update();
@@ -15930,6 +15942,7 @@ int main(int argc, char **argv) {
     // (another workspace on Wayland) blocks in present forever.
     SDL_SetRenderVSync(A.ren, any_selftest || A.screenshot ? 0 : 1);
     g_ren = A.ren;
+    if (wl_late_show) SDL_ShowWindow(A.win);
     dragout_init(); // (after the renderer: SDL may make the window again for it)
     if (getenv("FE_SHADOW_DEBUG"))
         fprintf(stderr, "shadow: driver %s, renderer %s, alpha %d, shadow %d\n", SDL_GetCurrentVideoDriver(), SDL_GetRendererName(A.ren), A.win_alpha, A.win_shadow);
