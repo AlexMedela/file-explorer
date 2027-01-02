@@ -8396,6 +8396,22 @@ static int run_selftest_m11(void) {
         ST_CHECK(term_draw_run(&sample, 2, 0, 40, 14, &g_term_font) == 1);
         ST_CHECK(g_nv == nv0 + 8 && fabsf((g_v[nv0 + 1].position.x - g_v[nv0].position.x) - mg->w) < 0.01f &&
                  g_v[nv0].color.r != g_v[nv0 + 4].color.r);
+        // text right after a symbol from a fallback font (Claude Code's prompt and bullets) is in the terminal's font
+        // again, though the fallback has those letters too
+        const u32 symbols[] = {0x276F, 0x25CF, 0x273B, 0x23F5, 0x2C80, 0x13A0, 0xA4D0}; // the first this font lacks
+        for (size_t i = 0; i < ARRAY_COUNT(symbols); i++) {
+            int fi = shape_face(&g_term_font, symbols[i], -1);
+            if (!fi || !FT_Get_Char_Index(g_term_font.faces[fi], 'a')) continue;
+            vterm_set_utf8(sample.vt, 1);
+            char line[32];
+            int n = snprintf(line, sizeof line, "\033[H\033[2J");
+            n += utf8_encode(symbols[i], line + n);
+            n += snprintf(line + n, sizeof line - (size_t)n, "ab");
+            vterm_input_write(sample.vt, line, (size_t)n);
+            vterm_screen_flush_damage(sample.scr);
+            ST_CHECK(term_draw_run(&sample, 0, 0, 0, 14, &g_term_font) == 0);
+            break;
+        }
         vterm_free(sample.vt);
     }
     const char *cfg = "/tmp/fe-selftest-config";
