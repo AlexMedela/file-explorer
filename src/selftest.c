@@ -2059,6 +2059,24 @@ static int run_selftest_m5(void) {
             unlink(jp);
         }
     }
+    { // Quick Look closes over the preview panel: the picture is read again at the panel's size
+        const char *bp = M5_BASE "/wide.bmp";
+        st_make_bmp(bp, 1500, 1000);
+        pane_reload(p, NULL, 0, NULL);
+        st_wait();
+        st_select(p, "wide.bmp");
+        ST_CHECK(A.preview_on && st_wait_cond(c_pv_ready, 3000) && A.pv->w > 0 && A.pv->w <= preview_max_px());
+        int panel_w = A.pv->w;
+        ql_toggle();
+        for (int k = 0; k < 400 && A.pv->w <= panel_w; k++) { st_frames(1); SDL_Delay(5); }
+        ST_CHECK(A.ql_on && A.pv->w > panel_w);
+        ql_toggle();
+        for (int k = 0; k < 400 && A.pv->w != panel_w; k++) { st_frames(1); SDL_Delay(5); }
+        ST_CHECK(!A.ql_on && A.pv->w == panel_w && A.pv_tex);
+        unlink(bp);
+        pane_reload(p, NULL, 0, NULL);
+        st_wait();
+    }
     { // a preview still due when the panel / Quick Look closes: nothing keeps the main loop waking
         A.pv_due = now_ns() + 50000000ull;
         ST_CHECK(A.preview_on && preview_wait_ms() > 0 && preview_wait_ms() <= 60);

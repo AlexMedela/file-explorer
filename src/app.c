@@ -14785,10 +14785,12 @@ static void preview_update(void) {
         snprintf(A.pv_path, sizeof A.pv_path, "%s", A.pv_want);
         int max_px = preview_max_px();
         if (A.ql_on) ql_near_update(); // (before the picture shown now is put away)
-        // 1. Already loaded in A.pv at sufficient resolution: reuse immediately.
+        // 1. Already loaded in A.pv at sufficient resolution: reuse immediately. (Not Quick Look's large one in the panel:
+        // the GPU shrinking it that far makes fine detail shimmer.)
         bool reuse_cur = A.pv && !strcmp(A.pv->path, A.pv_path) && A.pv->want_line == A.pv_line &&
                          (!A.pv_mtime || !A.pv->mtime || A.pv->mtime == A.pv_mtime) &&
-                         (A.pv->kind != PV_IMAGE || (A.pv_tex && ql_res_ok(A.pv->max_px, A.pv->w, A.pv->h, A.pv->src_w, A.pv->src_h, A.pv->from_thumb, max_px))) &&
+                         (A.pv->kind != PV_IMAGE || (A.pv_tex && ql_res_ok(A.pv->max_px, A.pv->w, A.pv->h, A.pv->src_w, A.pv->src_h, A.pv->from_thumb, max_px) &&
+                                                       (A.ql_on || MAX(A.pv->w, A.pv->h) <= max_px))) &&
                          ql_file_same(A.pv->path, A.pv->mtime_ns, A.pv->fsize);
         if (reuse_cur) {
             A.ql_hold_until = 0;
