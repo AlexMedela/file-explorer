@@ -49,3 +49,28 @@ static u8 *svg_preview_pixels(const char *path, int max_px, int *w, int *h, int 
     nsvgDelete(img);
     return pixels;
 }
+
+// Intrinsic width/height of an SVG in px (returns false if unusable).
+static bool svg_intrinsic_size(const char *path, int *sw, int *sh) {
+    FILE *f = fopen(path, "re");
+    if (!f) return false;
+    struct stat st;
+    if (fstat(fileno(f), &st) || !S_ISREG(st.st_mode) || st.st_size < 1 || st.st_size > (8 << 20)) {
+        fclose(f);
+        return false;
+    }
+    size_t len = (size_t)st.st_size;
+    char *text = xmalloc(len + 1);
+    size_t got = fread(text, 1, len, f);
+    fclose(f);
+    text[got] = 0;
+    if (got != len || !strstr(text, "<svg")) { free(text); return false; }
+    NSVGimage *img = nsvgParse(text, "px", 96.f);
+    free(text);
+    if (!img) return false;
+    bool ok = isfinite(img->width) && isfinite(img->height) && img->width > 0 && img->height > 0 &&
+              img->width <= 10000000 && img->height <= 10000000;
+    if (ok) *sw = MAX(1, (int)roundf(img->width)), *sh = MAX(1, (int)roundf(img->height));
+    nsvgDelete(img);
+    return ok;
+}

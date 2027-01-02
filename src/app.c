@@ -14399,6 +14399,8 @@ static bool pdfv_up(void);
 static void mdv_close(void);
 static bool mdv_sync(const char *path);
 static bool mdv_busy(void);
+static int mdv_wait_ms(void);
+static void mdv_tick(void);
 static void mdv_draw(Rect b, f32 icon_x, f32 icon_y, f32 icon_s, const char *name);
 static bool mdv_wheel(f32 wy);
 static bool mdv_key(SDL_KeyboardEvent *k);
@@ -15768,16 +15770,19 @@ int main(int argc, char **argv) {
         SDL_Event e;
         bool got;
         int tip_ms = A.win_hidden ? 0 : fit_tip_wait_ms(); // the full text of a cut-off label, due soon
-        if (hold_ms) got = SDL_WaitEventTimeout(&e, hold_ms); // the listing's progress wakes us
+        int md_ms = A.win_hidden ? 0 : mdv_wait_ms();      // Quick Look Markdown animated GIFs
+        if (hold_ms) got = SDL_WaitEventTimeout(&e, md_ms > 0 ? MIN(hold_ms, md_ms) : hold_ms); // the listing's progress wakes us
         else if ((A.redraw || animating()) && !A.win_hidden) got = SDL_PollEvent(&e);
-        else if (loading || A.screenshot || ops_busy() || watch_pending() || A.search_due || A.pal_pending || sheet_busy())
-            got = SDL_WaitEventTimeout(&e, MIN((loading || watch_pending() || A.search_due) ? 30 : ops_moving() ? 16 : 100,
-                                               tip_ms > 0 ? tip_ms : INT_MAX));
-        else if (addon_wait_ms() > 0 || git_wait_ms() > 0 || cloud_wait_ms() > 0 || borg_wait_ms() > 0 || tip_ms > 0 || disk_health_wait_ms() > 0 ||
-                 medv_wait_ms() > 0) {
+        else if (loading || A.screenshot || ops_busy() || watch_pending() || A.search_due || A.pal_pending || sheet_busy()) {
+            int t = (loading || watch_pending() || A.search_due) ? 30 : ops_moving() ? 16 : 100;
+            if (tip_ms > 0) t = MIN(t, tip_ms);
+            if (md_ms > 0) t = MIN(t, md_ms);
+            got = SDL_WaitEventTimeout(&e, t);
+        } else if (addon_wait_ms() > 0 || git_wait_ms() > 0 || cloud_wait_ms() > 0 || borg_wait_ms() > 0 || tip_ms > 0 || disk_health_wait_ms() > 0 ||
+                   medv_wait_ms() > 0 || md_ms > 0) {
             // add-on / cloud status, .git polls, unused Borg mounts, a tooltip, Quick Look's playing time
             int t = INT_MAX;
-            int w[] = {addon_wait_ms(), git_wait_ms(), cloud_wait_ms(), borg_wait_ms(), tip_ms, disk_health_wait_ms(), medv_wait_ms()};
+            int w[] = {addon_wait_ms(), git_wait_ms(), cloud_wait_ms(), borg_wait_ms(), tip_ms, disk_health_wait_ms(), medv_wait_ms(), md_ms};
             for (int k = 0; k < (int)ARRAY_COUNT(w); k++) if (w[k] > 0) t = MIN(t, w[k]);
             got = SDL_WaitEventTimeout(&e, t);
         }
@@ -15811,6 +15816,7 @@ int main(int argc, char **argv) {
         borg_tick();
         disk_health_tick();
         medv_tick(); // (the playing time moves on: Quick Look's time and bar)
+        mdv_tick();  // (Markdown Quick Look: animated GIF frames)
         tray_sync();
         layout();
         for (int i = 0; i < A.ntabs; i++)
@@ -15831,6 +15837,7 @@ int main(int argc, char **argv) {
     }
     if (A.trash_job) { atomic_store(&A.trash_job->cancel, 1); stats_release(A.trash_job); A.trash_job = NULL; }
     medv_shutdown(); // (the player stops first: its sound, its threads)
+    mdv_close();
     pdfv_shutdown();
     recent_save();
     if (!A.screenshot) settings_save();
