@@ -458,6 +458,24 @@ static void st_set_mtime(const char *path, time_t t) {
     utimensat(AT_FDCWD, path, ts, AT_SYMLINK_NOFOLLOW);
 }
 
+static void st_put_str(const char *path, const char *s) {
+    int fd = open(path, O_CREAT | O_WRONLY | O_TRUNC | O_CLOEXEC, 0644);
+    if (fd < 0) return;
+    if (write(fd, s, strlen(s)) < 0) {}
+    close(fd);
+}
+
+static bool st_eq_str(const char *path, const char *want) {
+    int fd = open(path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return false;
+    char buf[128];
+    ssize_t n = read(fd, buf, sizeof buf - 1);
+    close(fd);
+    if (n < 0) return false;
+    buf[n] = 0;
+    return !strcmp(buf, want);
+}
+
 // Pick a conflict answer (its row) and press a button.
 static void st_conflict_answer(int cf, int button) {
     for (int k = 0; k < A.dlg.nopts; k++)
@@ -489,6 +507,65 @@ static void st_conflict_batches(void) {
     st_wait_ops();
     ST_CHECK(st_size(ST_BASE "/bd/n1.txt") == 100 && st_size(ST_BASE "/bd/n2.txt") == 2 && st_size(ST_BASE "/bd/n3.txt") == 300);
     ST_CHECK(st_size(ST_BASE "/bd/fresh.txt") == 5);
+    // Newer only with FAT32 / network-share timestamp rounding: equal-size files within 2 s count as same date
+    // and skip; different-size files within 2 s still compare strictly and replace when newer; > 2 s replaces;
+    // missing files copy; symlink mtimes are preserved.
+    {
+        mkdir(ST_BASE "/bs/sub", 0755);
+        mkdir(ST_BASE "/bd/sub", 0755);
+        struct timespec ts_dst[2] = {{t, 0}, {t, 0}};
+        struct timespec ts_half[2] = {{t, 500000000}, {t, 500000000}};       // +0.5 s (dropped nanoseconds)
+        struct timespec ts_fat[2] = {{t + 1, 500000000}, {t + 1, 500000000}}; // +1.5 s (within 2 s FAT32 slack)
+        struct timespec ts_two[2] = {{t + 2, 0}, {t + 2, 0}};                 // exact +2.0 s boundary
+        st_put_str(ST_BASE "/bs/sub/nsec.txt", "src-nsec!!");
+        st_put_str(ST_BASE "/bd/sub/nsec.txt", "dst-nsec!!");
+        utimensat(AT_FDCWD, ST_BASE "/bs/sub/nsec.txt", ts_half, 0);
+        utimensat(AT_FDCWD, ST_BASE "/bd/sub/nsec.txt", ts_dst, 0);
+        st_put_str(ST_BASE "/bs/sub/fat.txt", "src-fat!!!");
+        st_put_str(ST_BASE "/bd/sub/fat.txt", "dst-fat!!!");
+        utimensat(AT_FDCWD, ST_BASE "/bs/sub/fat.txt", ts_fat, 0);
+        utimensat(AT_FDCWD, ST_BASE "/bd/sub/fat.txt", ts_dst, 0);
+        st_put_str(ST_BASE "/bs/sub/exact2s.txt", "src-2sec!!");
+        st_put_str(ST_BASE "/bd/sub/exact2s.txt", "dst-2sec!!");
+        utimensat(AT_FDCWD, ST_BASE "/bs/sub/exact2s.txt", ts_two, 0);
+        utimensat(AT_FDCWD, ST_BASE "/bd/sub/exact2s.txt", ts_dst, 0);
+        st_put_str(ST_BASE "/bs/sub/quickedit.txt", "src-quick-edited-longer!!"); // different size within 2 s
+        st_put_str(ST_BASE "/bd/sub/quickedit.txt", "dst-short!");
+        utimensat(AT_FDCWD, ST_BASE "/bs/sub/quickedit.txt", ts_half, 0);
+        utimensat(AT_FDCWD, ST_BASE "/bd/sub/quickedit.txt", ts_dst, 0);
+        st_put_str(ST_BASE "/bs/sub/edited.txt", "src-edited"); // same size, genuinely newer (> 2 s)
+        st_put_str(ST_BASE "/bd/sub/edited.txt", "dst-edited");
+        st_set_mtime(ST_BASE "/bs/sub/edited.txt", t + 5);
+        st_set_mtime(ST_BASE "/bd/sub/edited.txt", t);
+        st_write(ST_BASE "/bs/sub/brandnew.txt", 444); // not in destination
+        if (symlink("brandnew.txt", ST_BASE "/bs/sub/link") == 0)
+            st_set_mtime(ST_BASE "/bs/sub/link", t - 500);
+        char *sub1[1] = {ST_BASE "/bs/sub"};
+        start_transfer(sub1, 1, ST_BASE "/bd", false, false);
+        st_wait_dlg();
+        st_conflict_answer(CF_NEWER, 0);
+        st_wait_ops();
+        ST_CHECK(st_eq_str(ST_BASE "/bd/sub/nsec.txt", "dst-nsec!!"));
+        ST_CHECK(st_eq_str(ST_BASE "/bd/sub/fat.txt", "dst-fat!!!"));
+        ST_CHECK(st_eq_str(ST_BASE "/bd/sub/exact2s.txt", "dst-2sec!!"));
+        ST_CHECK(st_eq_str(ST_BASE "/bd/sub/quickedit.txt", "src-quick-edited-longer!!"));
+        ST_CHECK(st_eq_str(ST_BASE "/bd/sub/edited.txt", "src-edited"));
+        ST_CHECK(st_size(ST_BASE "/bd/sub/brandnew.txt") == 444);
+        struct stat lst;
+        ST_CHECK(lstat(ST_BASE "/bd/sub/link", &lst) == 0 && S_ISLNK(lst.st_mode) && lst.st_mtim.tv_sec == t - 500);
+        // top-level single file within 2 s slack shows "same date" and skips
+        st_put_str(ST_BASE "/bs/same.txt", "src-same!!");
+        st_put_str(ST_BASE "/bd/same.txt", "dst-same!!");
+        st_set_mtime(ST_BASE "/bs/same.txt", t + 1);
+        st_set_mtime(ST_BASE "/bd/same.txt", t);
+        char *one[1] = {ST_BASE "/bs/same.txt"};
+        start_transfer(one, 1, ST_BASE "/bd", false, false);
+        st_wait_dlg();
+        ST_CHECK(A.dlg.open && A.dlg.nitems == 1 && A.dlg.item_sub[0] && strstr(A.dlg.item_sub[0], "same date"));
+        st_conflict_answer(CF_NEWER, 0);
+        st_wait_ops();
+        ST_CHECK(st_eq_str(ST_BASE "/bd/same.txt", "dst-same!!"));
+    }
     // rename existing: what's there becomes "n2 (2).txt"
     char *two[2] = {ST_BASE "/bs/n2.txt", ST_BASE "/bs/fresh.txt"};
     start_transfer(two, 2, ST_BASE "/bd", false, false);
@@ -517,13 +594,15 @@ static void st_conflict_batches(void) {
     st_conflict_answer(CF_REPLACE, 0);
     st_wait_ops();
     ST_CHECK(!A.dlg.open && st_size(ST_BASE "/bd/n1.txt") == 111 && st_size(ST_BASE "/bd/n3.txt") == 300);
-    // move + merge newer only: older files stay in the source, so the source folder stays (with a note)
+    // move + merge newer only: older or same-date files stay in the source, so the source folder stays (with a note)
     mkdir(ST_BASE "/bs/m", 0755);
     mkdir(ST_BASE "/bd/m", 0755);
     st_write(ST_BASE "/bs/m/old.txt", 10); st_set_mtime(ST_BASE "/bs/m/old.txt", t);
     st_write(ST_BASE "/bs/m/new.txt", 20); st_set_mtime(ST_BASE "/bs/m/new.txt", t + 100);
+    st_put_str(ST_BASE "/bs/m/same.txt", "src-same!!"); st_set_mtime(ST_BASE "/bs/m/same.txt", t + 1);
     st_write(ST_BASE "/bd/m/old.txt", 1); st_set_mtime(ST_BASE "/bd/m/old.txt", t + 100);
     st_write(ST_BASE "/bd/m/new.txt", 2); st_set_mtime(ST_BASE "/bd/m/new.txt", t);
+    st_put_str(ST_BASE "/bd/m/same.txt", "dst-same!!"); st_set_mtime(ST_BASE "/bd/m/same.txt", t);
     char *m[1] = {ST_BASE "/bs/m"};
     start_transfer(m, 1, ST_BASE "/bd", true, false);
     Op *op = st_last_op();
@@ -532,7 +611,8 @@ static void st_conflict_batches(void) {
     st_conflict_answer(CF_NEWER, 0);
     st_wait_ops();
     ST_CHECK(st_size(ST_BASE "/bd/m/new.txt") == 20 && st_size(ST_BASE "/bd/m/old.txt") == 1 && st_exists(ST_BASE "/bs/m/old.txt"));
-    ST_CHECK(A.nops && st_last_op() == op && op->nerr == 1 && strstr(op->err, "Left"));
+    ST_CHECK(st_eq_str(ST_BASE "/bd/m/same.txt", "dst-same!!") && st_exists(ST_BASE "/bs/m/same.txt"));
+    ST_CHECK(A.nops && st_last_op() == op && op->nerr == 1 && strstr(op->err, "Left") && strstr(op->err, "aren't newer"));
     if (A.nops && st_last_op() == op) op->dismissed = true;
     st_frames(1);
     st_rmrf(ST_BASE "/bs");
