@@ -2451,6 +2451,33 @@ static int run_selftest_m6(void) {
         st_shot("tab-pills-light");
         g_theme_cur = th;
         theme_apply();
+        { // the box around them stays inside its row and clear of +, which stays clear of split; the row is below the
+          // window buttons, so it's as wide as the panel; tabs opened in a wide window shrink with it
+            char *tbe = getenv("FE_TITLE_BAR") ? strdup(getenv("FE_TITLE_BAR")) : NULL;
+            setenv("FE_TITLE_BAR", "default", 1);
+            titlebar_apply();
+            int w0 = A.W;
+            while (panel_ntabs(pn) < 12) tab_new_in(pn, M6_BASE, panel_end_index(pn), false);
+            st_wait();
+            const int widths[] = {1600, 1100, 760};
+            for (size_t i = 0; i < ARRAY_COUNT(widths); i++) {
+                A.W = (int)roundf(S((f32)widths[i]));
+                layout();
+                Tab *first = panel_tab(pn, 0), *last = panel_tab(pn, -1);
+                f32 pad = roundf(TAB_BOX_PAD), end = last->r.x + last->r.w + pad;
+                ST_CHECK(first->r.x - pad >= pn->bar.x + S(5));
+                ST_CHECK(end + S(3) <= pn->plus.x && pn->plus.x + pn->plus.w <= pn->splitbtn.x);
+                ST_CHECK(A.r_wctl.w > 0 && pn->splitbtn.x + pn->splitbtn.w > pn->bar.x + pn->bar.w - S(10));
+                ST_CHECK(fabsf((pn->splitbtn.y + pn->splitbtn.h * 0.5f) - (pn->plus.y + pn->plus.h * 0.5f)) <= 1.f);
+                if (i == 2) st_shot("tab-pills-narrow");
+            }
+            A.W = w0;
+            if (tbe) setenv("FE_TITLE_BAR", tbe, 1);
+            else unsetenv("FE_TITLE_BAR");
+            free(tbe);
+            titlebar_apply();
+            layout();
+        }
         st_mouse(SDL_EVENT_MOUSE_MOTION, A.r_content.x + S(300), A.r_content.y + S(300), 0, 0, 0);
         while (A.ntabs > nt) { st_key(SDLK_W, SDL_KMOD_CTRL); st_wait(); }
         opt_choice_set(OPT_TAB_STYLE, TABS_CARDS);

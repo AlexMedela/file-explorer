@@ -1284,23 +1284,29 @@ static void col_toggle(int id) {
     A.settings_dirty = true;
 }
 
+#define TAB_BOX_PAD S(10) // Tab style Pills: the box around the tabs, left and right of them
+
 static void layout_panel(Panel *pn, Rect r) {
     pn->area = r;
     TabBands bands = tab_bands(r.y, S(1.f), panel_ntabs(pn), r.w);
     f32 tb = bands.tabs_h;
     pn->bar = (Rect){r.x, bands.tabs_y, r.w, tb};
-    f32 bw = roundf(S(26)), by = bands.tabs_y + roundf(S(6));
-    f32 right = r.x + header_available_width(r.x, r.y, r.w); // a panel at the top right ends its tabs before the window buttons
+    bool pills = A.tab_style == TABS_PILLS;
+    f32 bw = roundf(S(26)), by = bands.tabs_y + (pills ? roundf((tb - bw) * 0.5f) : roundf(S(6)));
+    // a panel at the top right ends its tabs before the window buttons (pills are in the row below them: full width)
+    f32 right = r.x + header_available_width(r.x, bands.tabs_y, r.w);
     f32 split_x = right - bw - roundf(S(6));
     pn->splitbtn = tb ? (Rect){split_x, by, bw, bw} : (Rect){0};
     int n = panel_ntabs(pn);
-    bool pills = A.tab_style == TABS_PILLS;
     f32 gap = pills ? roundf(S(4)) : 0; // (cards touch: the open one's flares cover the seams)
-    f32 x0 = r.x + roundf(S(6));
+    f32 pad = pills ? roundf(TAB_BOX_PAD) : 0; // the box around the pills reaches this far past the first and the last
+    f32 x0 = r.x + roundf(S(6)) + pad;
     // Measure against the would-be split button even when the band is hidden: tabs_w decides whether a new tab fits.
-    f32 avail = split_x - roundf(S(6)) - (bw + roundf(S(4))) - x0;
+    f32 avail = split_x - roundf(S(6)) - (bw + roundf(S(4))) - pad - x0;
     pn->tabs_w = avail;
-    f32 tw = n ? MAX(roundf(S(48)), MIN(roundf(S(200)), roundf((avail - gap * (f32)(n - 1)) / (f32)n))) : 0;
+    // many tabs, then a narrower window: they shrink to this (pills down to their icon; with more than fit then, the row
+    // still runs on under the + button)
+    f32 tw = n ? MAX(roundf(S(pills ? 30 : 48)), MIN(roundf(S(200)), floorf((avail - gap * (f32)(n - 1)) / (f32)n))) : 0;
     f32 group = n ? tw * (f32)n + gap * (f32)(n - 1) : 0;
     if (pills) x0 = MAX(x0, MIN(roundf(r.x + (right - r.x - group) * 0.5f), x0 + avail - group)); // centred, clear of + and split
     Rect body = {r.x, bands.content_y, r.w, r.h - (bands.content_y - r.y)};
@@ -1334,7 +1340,7 @@ static void layout_panel(Panel *pn, Rect r) {
     }
     // + : a round button after the last tab, centred on the tab labels (clear of the active tab's flare)
     f32 ps = roundf(S(26)), pcy = pills ? bands.tabs_y + tb * 0.5f : bands.tabs_y + roundf(S(6)) + (tb - roundf(S(6))) * 0.5f;
-    pn->plus = tb ? (Rect){MIN(x0 + group + roundf(S(10)), pn->splitbtn.x - ps - roundf(S(4))), roundf(pcy - ps * 0.5f), ps, ps} : (Rect){0};
+    pn->plus = tb ? (Rect){MIN(x0 + group + (pills ? pad + roundf(S(6)) : roundf(S(10))), pn->splitbtn.x - ps - roundf(S(4))), roundf(pcy - ps * 0.5f), ps, ps} : (Rect){0};
 }
 
 static void layout_node(Node *n, Rect r) {
