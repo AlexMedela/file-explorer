@@ -8876,6 +8876,19 @@ static int run_selftest_m11(void) {
         st_mouse(SDL_EVENT_MOUSE_BUTTON_DOWN, lr.x + S(10), lr.y + lr.h * 0.5f, SDL_BUTTON_LEFT, 1, 0);
         st_mouse(SDL_EVENT_MOUSE_BUTTON_UP, 0, 0, SDL_BUTTON_LEFT, 1, 0);
         ST_CHECK(A.side_open && A.qa[A.places[hdr].group].collapsed == col0);
+        st_mouse(SDL_EVENT_MOUSE_MOTION, lr.x + S(10), lr.y + lr.h * 0.5f, 0, 0, 0); // (stays open under the pointer)
+        st_mouse(SDL_EVENT_MOUSE_BUTTON_DOWN, lr.x + S(10), lr.y + lr.h * 0.5f, SDL_BUTTON_LEFT, 2, 0); // (nor does a double-click rename it)
+        st_mouse(SDL_EVENT_MOUSE_BUTTON_UP, 0, 0, SDL_BUTTON_LEFT, 2, 0);
+        ST_CHECK(A.side_open && A.qa_edit_g < 0 && A.qa[A.places[hdr].group].collapsed == col0);
+        st_mouse(SDL_EVENT_MOUSE_BUTTON_DOWN, lr.x + S(10), lr.y + lr.h * 0.5f, SDL_BUTTON_LEFT, 1, 0); // once it's open it does
+        st_mouse(SDL_EVENT_MOUSE_BUTTON_UP, 0, 0, SDL_BUTTON_LEFT, 1, 0);
+        st_mouse(SDL_EVENT_MOUSE_BUTTON_DOWN, lr.x + S(10), lr.y + lr.h * 0.5f, SDL_BUTTON_LEFT, 2, 0);
+        st_mouse(SDL_EVENT_MOUSE_BUTTON_UP, 0, 0, SDL_BUTTON_LEFT, 2, 0);
+        ST_CHECK(A.qa_edit_g == A.places[hdr].group);
+        A.qa_edit_g = -1;
+        A.qa[A.places[hdr].group].collapsed = col0;
+        init_places();
+        layout();
         ST_AWAY();
         // files dragged onto it from another app open it too
         SDL_Event de = {.type = SDL_EVENT_DROP_POSITION};
