@@ -12,7 +12,9 @@
 
 typedef struct {
     char source[32];     // "foot", "kitty", ... ("" = none found: the app's look)
+    bool font_only;       // the source gave the font alone (GNOME's terminals), the colours are the app's
     char family[128];
+    char file[PATH_MAX];  // the font's file when the source named a style too ("" = look family up)
     f32 size_pt, line_pt; // line height in points (0 = the font's)
     f32 yoff_px;          // vertical letter offset
     f32 padx, pady;       // padding (px at 1x)
@@ -252,7 +254,8 @@ static void tc_ghostty(const char *path, int depth) {
 }
 
 // The default terminal: xdg-terminal-exec's list ($XDG_CONFIG_HOME/[<desktop>-]xdg-terminals.list, then the
-// system ones), else $TERMINAL. Returns "foot", "kitty", "alacritty", "ghostty" or "".
+// system ones), else $TERMINAL. Returns "foot", "kitty", "alacritty", "ghostty", "ptyxis", "gnome-terminal",
+// "gnome-console" or "".
 static void tc_default_terminal(char *out, size_t cap) {
     out[0] = 0;
     const char *xch = getenv("XDG_CONFIG_HOME"), *home = getenv("HOME") ? getenv("HOME") : "/";
@@ -280,9 +283,22 @@ static void tc_default_terminal(char *out, size_t cap) {
     }
     if (!id[0] && getenv("TERMINAL")) snprintf(id, sizeof id, "%s", path_basename(getenv("TERMINAL")));
     for (char *c = id; *c; c++) *c = (char)tolower((u8)*c);
-    static const char *known[] = {"foot", "kitty", "alacritty", "ghostty"};
+    static const char *known[][2] = {{"foot", "foot"}, {"kitty", "kitty"}, {"alacritty", "alacritty"}, {"ghostty", "ghostty"},
+                                     {"ptyxis", "ptyxis"}, {"gnome-terminal", "gnome-terminal"}, {"org.gnome.terminal", "gnome-terminal"},
+                                     {"kgx", "gnome-console"}, {"org.gnome.console", "gnome-console"}};
     for (size_t k = 0; k < ARRAY_COUNT(known); k++)
-        if (strstr(id, known[k])) { snprintf(out, cap, "%s", known[k]); return; }
+        if (strstr(id, known[k][0])) { snprintf(out, cap, "%s", known[k][1]); return; }
+}
+
+// The font from the desktop's settings (sysfont.c); false if they aren't known.
+static bool tc_desktop_font(const char *desc, const char *source) {
+    if (!desc[0]) return false;
+    char *path = font_desc_file(desc, &g_tc.size_pt);
+    if (path) snprintf(g_tc.file, sizeof g_tc.file, "%s", path); // (else "Monospace" or one not installed: the previews' font)
+    free(path);
+    snprintf(g_tc.source, sizeof g_tc.source, "%s", source);
+    g_tc.font_only = true;
+    return true;
 }
 
 static void tc_reload_all(void);
@@ -303,6 +319,10 @@ static void tc_load(void) {
     if (xch && xch[0]) snprintf(cfg, sizeof cfg, "%s", xch);
     else snprintf(cfg, sizeof cfg, "%s/.config", home);
     tc_default_terminal(which, sizeof which);
+    // GNOME's terminals have no config file; without them, a config of one we know, else the desktop's font
+    if (!strcmp(which, "ptyxis")) tc_desktop_font(g_sysfont.ptyxis, "Ptyxis");
+    else if (!strcmp(which, "gnome-terminal")) tc_desktop_font(g_sysfont.gterm, "GNOME Terminal");
+    else if (!strcmp(which, "gnome-console")) tc_desktop_font(g_sysfont.mono, "the desktop");
     struct { const char *name, *file; void (*fn)(const char *, int); } cands[] = {
         {"foot", "foot/foot.ini", tc_foot}, {"kitty", "kitty/kitty.conf", tc_kitty},
         {"alacritty", "alacritty/alacritty.toml", tc_alacritty}, {"ghostty", "ghostty/config", tc_ghostty},
@@ -316,6 +336,7 @@ static void tc_load(void) {
             cands[k].fn(p, 0);
             break;
         }
+    if (!g_tc.source[0]) tc_desktop_font(g_sysfont.mono, "the desktop");
     if (g_tc.scrollback <= 0 || g_tc.scrollback > 200000) g_tc.scrollback = 10000;
     if (g_tc.wheel_lines <= 0) g_tc.wheel_lines = 3;
 }
@@ -389,13 +410,15 @@ struct Term {
 
 static Font g_term_font, g_term_bold;
 static bool g_term_font_ok;
-static f32 g_term_font_scale;
-static char g_term_font_family[128];
+static int g_term_font_px;
+static char g_term_font_family[128], g_term_font_file[PATH_MAX], g_term_font_mono[PATH_MAX]; // what they were made from
 
 static void term_fonts(void) {
-    if (g_term_font_ok && g_term_font_scale == A.scale && !strcmp(g_term_font_family, g_tc.family)) return;
     int px = MAX(6, (int)roundf(g_tc.size_pt * 96.f / 72.f * A.scale));
-    char *path = font_family_file(g_tc.family);
+    const char *mono = A.mono_path ? A.mono_path : "";
+    if (g_term_font_ok && g_term_font_px == px && !strcmp(g_term_font_family, g_tc.family) &&
+        !strcmp(g_term_font_file, g_tc.file) && !strcmp(g_term_font_mono, mono)) return;
+    char *path = g_tc.file[0] ? strdup(g_tc.file) : font_family_file(g_tc.family);
     if (!path && A.mono_path) path = strdup(A.mono_path);
     if (!path) path = strdup(A.font_path);
     char *bold = font_weight_file(path, FC_WEIGHT_BOLD);
@@ -409,8 +432,10 @@ static void term_fonts(void) {
     }
     free(path);
     free(bold);
-    g_term_font_scale = A.scale;
+    g_term_font_px = px;
     snprintf(g_term_font_family, sizeof g_term_font_family, "%s", g_tc.family);
+    snprintf(g_term_font_file, sizeof g_term_font_file, "%s", g_tc.file);
+    snprintf(g_term_font_mono, sizeof g_term_font_mono, "%s", mono);
     // Free the old glyphs' space, but not now: this runs mid-frame and text queued before it would vanish for a
     // frame (a blink). A "full" atlas makes frame() reset it and draw the frame again before presenting.
     g_atlas_full = true;
@@ -1396,7 +1421,7 @@ static void draw_status_term(Term *t) {
     char left[300], right[96];
     snprintf(left, sizeof left, "Built-in terminal \xC2\xB7 %s", term_label(t));
     // (the look's source: this tab looks like that terminal, from its config; the external terminal is another setting)
-    if (g_tc.source[0]) snprintf(right, sizeof right, "%d\xC3\x97%d \xC2\xB7 colours and font from %s", t->cols, t->rows, g_tc.source);
+    if (g_tc.source[0]) snprintf(right, sizeof right, "%d\xC3\x97%d \xC2\xB7 %s from %s", t->cols, t->rows, g_tc.font_only ? "font" : "colours and font", g_tc.source);
     else snprintf(right, sizeof right, "%d\xC3\x97%d", t->cols, t->rows);
     f32 ty = text_y(f, s.y, s.h);
     draw_text_fit(f, s.x + S(14), ty, s.w * 0.6f, left, (int)strlen(left), C(COL_TEXT_DIM), 0);

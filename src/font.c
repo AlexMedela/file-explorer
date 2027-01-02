@@ -271,6 +271,69 @@ static char *font_weight_file(const char *path, int weight) {
     return out;
 }
 
+// The file of an installed family in this weight and slant (fontconfig's nearest); NULL if the family isn't installed.
+static char *font_style_file(const char *family, int weight, int slant) {
+    FcPattern *pat = FcPatternCreate();
+    FcPatternAddString(pat, FC_FAMILY, (const FcChar8 *)family);
+    FcPatternAddInteger(pat, FC_WEIGHT, weight);
+    FcPatternAddInteger(pat, FC_SLANT, slant);
+    FcConfigSubstitute(NULL, pat, FcMatchPattern);
+    FcDefaultSubstitute(pat);
+    FcResult res;
+    FcPattern *m = FcFontMatch(NULL, pat, &res);
+    char *out = NULL;
+    FcChar8 *got = NULL, *file = NULL;
+    if (m && FcPatternGetString(m, FC_FILE, 0, &file) == FcResultMatch &&
+        FcPatternGetString(m, FC_FAMILY, 0, &got) == FcResultMatch && str_ieq((const char *)got, family))
+        out = strdup((const char *)file);
+    if (m) FcPatternDestroy(m);
+    FcPatternDestroy(pat);
+    return out;
+}
+
+// The file for a Pango font description, as GNOME's settings hold them: "SF Mono 11", "Fira Code, Medium Italic 10.5".
+// Its size goes to *pt (left alone if it names none). NULL if the family isn't installed ("Monospace" is no family).
+static char *font_desc_file(const char *desc, f32 *pt) {
+    static const struct { const char *word; int weight, slant; } styles[] = { // -1: says nothing about it
+        {"Thin", FC_WEIGHT_THIN, -1}, {"Ultra-Light", FC_WEIGHT_EXTRALIGHT, -1}, {"Extra-Light", FC_WEIGHT_EXTRALIGHT, -1},
+        {"ExtraLight", FC_WEIGHT_EXTRALIGHT, -1}, {"Light", FC_WEIGHT_LIGHT, -1}, {"Semi-Light", FC_WEIGHT_DEMILIGHT, -1},
+        {"Demi-Light", FC_WEIGHT_DEMILIGHT, -1}, {"Book", FC_WEIGHT_BOOK, -1}, {"Regular", FC_WEIGHT_REGULAR, -1},
+        {"Normal", FC_WEIGHT_REGULAR, -1}, {"Medium", FC_WEIGHT_MEDIUM, -1}, {"Semi-Bold", FC_WEIGHT_DEMIBOLD, -1},
+        {"SemiBold", FC_WEIGHT_DEMIBOLD, -1}, {"Demi-Bold", FC_WEIGHT_DEMIBOLD, -1}, {"Bold", FC_WEIGHT_BOLD, -1},
+        {"Ultra-Bold", FC_WEIGHT_EXTRABOLD, -1}, {"Extra-Bold", FC_WEIGHT_EXTRABOLD, -1}, {"ExtraBold", FC_WEIGHT_EXTRABOLD, -1},
+        {"Heavy", FC_WEIGHT_BLACK, -1}, {"Black", FC_WEIGHT_BLACK, -1}, {"Roman", -1, FC_SLANT_ROMAN},
+        {"Italic", -1, FC_SLANT_ITALIC}, {"Oblique", -1, FC_SLANT_OBLIQUE},
+    };
+    char s[256];
+    snprintf(s, sizeof s, "%s", desc);
+    char *w = strrchr(s, ' ');
+    if (w && w[1] == '@') { *w = 0; w = strrchr(s, ' '); } // (a variable font's axes: "@wght=450")
+    if (w) {
+        char *end;
+        f32 v = strtof(w + 1, &end);
+        bool px = !strcmp(end, "px");
+        if (isdigit((u8)w[1]) && (!*end || px)) {
+            if (pt && v > 0) *pt = px ? v * 72.f / 96.f : v;
+            *w = 0;
+        }
+    }
+    int weight = FC_WEIGHT_REGULAR, slant = FC_SLANT_ROMAN;
+    for (;;) { // the whole as a family first ("Iosevka Medium" can be one), then without its last style word
+        size_t l = strlen(s);
+        while (l && (s[l - 1] == ' ' || s[l - 1] == ',')) s[--l] = 0;
+        if (!l) return NULL;
+        char *path = font_style_file(s, weight, slant);
+        if (path) return path;
+        w = strrchr(s, ' ');
+        size_t k = 0;
+        while (w && k < ARRAY_COUNT(styles) && !str_ieq(w + 1, styles[k].word)) k++;
+        if (!w || k == ARRAY_COUNT(styles)) return NULL;
+        if (styles[k].weight >= 0) weight = styles[k].weight;
+        if (styles[k].slant >= 0) slant = styles[k].slant;
+        *w = 0;
+    }
+}
+
 // Installed scalable font families, sorted, de-duplicated (caller frees with strv_free).
 static int font_families(char ***out) {
     FcPattern *pat = FcPatternCreate();

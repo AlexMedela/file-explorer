@@ -8444,7 +8444,45 @@ static int run_selftest_m11(void) {
         st_write_text("/tmp/fe-selftest-config/xdg-terminals.list", "kitty.desktop\n");
         tc_default_terminal(which, sizeof which);
         ST_CHECK(!strcmp(which, "kitty"));
+        // GNOME's terminals: the font alone, from the desktop's settings (style words and size in its name)
+        st_write_text("/tmp/fe-selftest-config/xdg-terminals.list", "org.gnome.Terminal.desktop\n");
+        tc_default_terminal(which, sizeof which);
+        ST_CHECK(!strcmp(which, "gnome-terminal"));
+        st_write_text("/tmp/fe-selftest-config/xdg-terminals.list", "org.gnome.Ptyxis.desktop:new-window\n");
+        tc_default_terminal(which, sizeof which);
+        ST_CHECK(!strcmp(which, "ptyxis"));
+        char *dm = font_family_file("DejaVu Sans Mono");
+        if (dm) {
+            f32 pt = 0;
+            char *p1 = font_desc_file("DejaVu Sans Mono 11", &pt), *p2 = font_desc_file("DejaVu Sans Mono, Bold 12.5", &pt);
+            char *db = font_weight_file(dm, FC_WEIGHT_BOLD);
+            ST_CHECK(p1 && !strcmp(p1, dm) && pt == 12.5f && p2 && !strcmp(p2, db ? db : dm));
+            free(p1), free(p2), free(db);
+            p1 = font_desc_file("DejaVu Sans Mono 16px", &pt);
+            ST_CHECK(p1 && pt == 12);
+            free(p1);
+            pt = 0;
+            ST_CHECK(!font_desc_file("No Such Font Family Bold 9", &pt) && pt == 9);
+            char *mono0 = strdup(A.mono_path ? A.mono_path : "");
+            SysFonts sf = {.mono = "DejaVu Sans Mono 11", .ptyxis = "DejaVu Sans Mono 14", .gterm = "DejaVu Sans Mono 11"};
+            sysfont_apply(&sf);
+            ST_CHECK(A.mono_path && !strcmp(A.mono_path, dm) && !strcmp(A.font_mono.paths[0], dm)); // the previews' font too
+            ST_CHECK(!strcmp(g_tc.source, "Ptyxis") && g_tc.font_only && !strcmp(g_tc.file, dm) && g_tc.size_pt == 14 && !g_tc.has_bg);
+            term_fonts();
+            int px14 = g_term_font.px;
+            ST_CHECK(!strcmp(g_term_font.paths[0], dm));
+            snprintf(sf.ptyxis, sizeof sf.ptyxis, "DejaVu Sans Mono 20"); // the size alone changes
+            sysfont_apply(&sf);
+            term_fonts();
+            ST_CHECK(g_term_font.px > px14);
+            memset(&sf, 0, sizeof sf);
+            sysfont_apply(&sf);
+            ST_CHECK(!strcmp(A.mono_path, mono0) && !g_tc.font_only);
+            free(mono0);
+        }
+        free(dm);
         st_write_text("/tmp/fe-selftest-config/xdg-terminals.list", "foot.desktop\n");
+        tc_reload_all();
     }
     (void)cfg;
     // --- a terminal tab: output, colours, title, typing, selection
