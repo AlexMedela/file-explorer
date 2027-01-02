@@ -397,8 +397,27 @@ static void count_tree_by(Op *op, int dfd, const char *name, bool sub) {
 
 static void count_tree(Op *op, int dfd, const char *name) { count_tree_by(op, dfd, name, false); }
 
-static bool ts_newer(const struct timespec *a, const struct timespec *b) {
+// FAT32 rounds timestamps to 2 s and SMB/SFTP/GVfs drop nanoseconds; dates within 2 s count as the same
+// when regular-file sizes also match (or for non-regular files). If regular-file sizes differ, compare strictly
+// so a quick edit within 2 s isn't skipped.
+#define OP_MTIME_SLACK 2000000000ll
+
+static bool ts_newer_strict(const struct timespec *a, const struct timespec *b) {
     return a->tv_sec != b->tv_sec ? a->tv_sec > b->tv_sec : a->tv_nsec > b->tv_nsec;
+}
+
+static bool stat_newer(const struct stat *a, const struct stat *b) {
+    i64 ds;
+    if (__builtin_sub_overflow((i64)a->st_mtim.tv_sec, (i64)b->st_mtim.tv_sec, &ds))
+        return a->st_mtim.tv_sec > b->st_mtim.tv_sec;
+    if (ds > 3000000000ll) return true;
+    if (ds < -3000000000ll) return false;
+    i64 diff = ds * 1000000000ll + ((i64)a->st_mtim.tv_nsec - (i64)b->st_mtim.tv_nsec);
+    if (diff > OP_MTIME_SLACK) return true;
+    if (diff < -OP_MTIME_SLACK) return false;
+    if (S_ISREG(a->st_mode) && S_ISREG(b->st_mode) && a->st_size != b->st_size)
+        return ts_newer_strict(&a->st_mtim, &b->st_mtim);
+    return false;
 }
 
 // --- copy ------------------------------------------------------------------
@@ -479,6 +498,11 @@ static int copy_file(Op *op, int sdir, const char *sname, int ddir, const char *
         unlinkat(ddir, target, 0);
         return -1;
     }
+    // FUSE / GVfs / SMB / SFTP can ignore futimens() on an open fd or overwrite mtime on close(); set on final path too.
+    {
+        struct timespec ts[2] = {st->st_atim, st->st_mtim};
+        utimensat(ddir, dname, ts, AT_SYMLINK_NOFOLLOW);
+    }
     return 0;
 }
 
@@ -494,7 +518,7 @@ static int copy_tree(Op *op, int sdir, const char *sname, int ddir, const char *
     op_set_cur(op, sname);
     struct stat ds;
     if (ow == OW_NEWER && !S_ISDIR(st.st_mode) && fstatat(ddir, dname, &ds, AT_SYMLINK_NOFOLLOW) == 0 &&
-        !ts_newer(&st.st_mtim, &ds.st_mtim)) { // what's there is as new or newer: leave it
+        !stat_newer(&st, &ds)) { // what's there is as new or newer: leave it
         if (S_ISREG(st.st_mode)) atomic_fetch_add(&op->bytes_total, 0 - (u64)st.st_size);
         atomic_fetch_add(&op->files_done, 1);
         op->inner_skips++;
@@ -532,6 +556,7 @@ static int copy_tree(Op *op, int sdir, const char *sname, int ddir, const char *
         futimens(d, ts);
         close(s);
         close(d);
+        utimensat(ddir, dname, ts, AT_SYMLINK_NOFOLLOW);
     } else if (S_ISLNK(st.st_mode)) {
         char target[PATH_MAX];
         ssize_t n = readlinkat(sdir, sname, target, sizeof target - 1);
@@ -539,6 +564,8 @@ static int copy_tree(Op *op, int sdir, const char *sname, int ddir, const char *
         target[n] = 0;
         if (overwrite) unlinkat(ddir, dname, 0);
         if (symlinkat(target, ddir, dname)) { op_error(op, "Can't create link \"%s\": %s", dname, strerror(errno)); return -1; }
+        struct timespec ts[2] = {st.st_atim, st.st_mtim};
+        utimensat(ddir, dname, ts, AT_SYMLINK_NOFOLLOW);
     } else if (S_ISREG(st.st_mode)) {
         rc = copy_file(op, sdir, sname, ddir, dname, &st, overwrite);
     } else {
@@ -793,7 +820,7 @@ static void cm_find_conflicts(Op *op, int dfd) {
             op->cf_dirs = xrealloc(op->cf_dirs, (size_t)cap * sizeof(bool));
         }
         op->cf_names[op->ncf] = strdup(base);
-        op->cf_newer[op->ncf] = ts_newer(&st.st_mtim, &ds.st_mtim) ? 1 : ts_newer(&ds.st_mtim, &st.st_mtim) ? -1 : 0;
+        op->cf_newer[op->ncf] = stat_newer(&st, &ds) ? 1 : stat_newer(&ds, &st) ? -1 : 0;
         op->cf_dirs[op->ncf] = S_ISDIR(st.st_mode) && S_ISDIR(ds.st_mode);
         op->ncf++;
     }
@@ -848,7 +875,7 @@ static void run_copy_move(Op *op) {
             if (a == CF_CANCEL) break;
             if (a == CF_NEWER) { // folders merge, replacing older files inside; anything else: replace if newer
                 if (both_dirs) ow = OW_NEWER;
-                else a = ts_newer(&st.st_mtim, &ds.st_mtim) ? CF_REPLACE : CF_SKIP;
+                else a = stat_newer(&st, &ds) ? CF_REPLACE : CF_SKIP;
             }
             if (a == CF_SKIP) { // no longer part of the totals
                 if (op->kind == OP_MOVE && same_dev[i]) atomic_fetch_sub(&op->files_total, 1);
@@ -898,7 +925,7 @@ static void run_copy_move(Op *op) {
             int r = copy_tree(op, sp, base, dfd, name, ow);
             if (r == 0 && op->kind == OP_MOVE && !op_cancelled(op)) {
                 if (op->inner_skips != skips) { // removing the source would lose the files that weren't moved
-                    op_error(op, "Left \"%s\" where it was: it has files older than the ones already there, which weren't moved", base);
+                    op_error(op, "Left \"%s\" where it was: it has files that aren't newer than the ones already there, which weren't moved", base);
                     r = -1;
                 } else {
                     r = delete_tree(op, sp, base);
