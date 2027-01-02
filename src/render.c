@@ -1201,6 +1201,7 @@ static void draw_brand(void) {
     if (r.h <= 0) return;
     if (!g_side_card) draw_rect(r.x, r.y, r.w, r.h, C(COL_SIDEBAR));
     f32 lh = roundf(S(17)), lw = roundf(lh * 624.f / 456.f), lx = roundf(r.x + S(18)), ly = roundf(r.y + (r.h - lh) * 0.5f);
+    if (A.side_compact) lx = roundf(r.x + (side_rail_w() - lw) * 0.5f); // centred over the icons (it stays there as the card opens)
     if (A.r_wctl_l.w > 0) lx = roundf(A.r_wctl_l.x + A.r_wctl_l.w + S(8)); // after window buttons in the left corner
     f32 tx = lx;
     if (A.brand_logo) {

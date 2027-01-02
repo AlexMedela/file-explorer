@@ -936,7 +936,10 @@ static void on_mouse_down(SDL_MouseButtonEvent *b) {
         if (idx < 0) return;
         Place *pl = &A.places[idx];
         if (b->button == SDL_BUTTON_RIGHT) { menu_open_place(idx, x, y); return; }
-        if (A.side_compact && !A.side_open && place_is_header(pl)) { side_open_set(true); return; } // (just a line there)
+        static bool line_opened; // this press, or the one before it in a double-click, was on a closed section's line
+        if (b->clicks < 2) line_opened = false;
+        if (A.side_compact && !A.side_open && place_is_header(pl)) { side_open_set(true); line_opened = true; return; } // (just a line there)
+        if (line_opened && place_is_header(pl)) return; // (the rest of a double-click that opened it doesn't rename)
         if (pl->kind == PK_NETEMPTY || pl->kind == PK_ADDONEMPTY || pl->kind == PK_CLOUDEMPTY) return;
         if (pl->kind == PK_CLOUDHDR && b->button == SDL_BUTTON_LEFT) {
             if (pl->eject.w > 0 && in_rect(pl->eject, x, y)) cloud_config_terminal();
