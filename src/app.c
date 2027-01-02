@@ -713,6 +713,7 @@ static struct {
     int ql_volume;               //   the player's volume, 0-100 (remembered)
     bool ql_mute;
     bool ql_loop;                //   loop video / audio playback (remembered)
+    bool ql_key_repeat;          //   last Quick Look arrow step was a key repeat
     int ql_step_dir;             //   +1 or -1: Quick Look navigation direction (biases prefetch)
     u64 ql_hold_until;           //   keep previous image up briefly while next image decodes
     f32 preview_w; // logical px
@@ -14370,11 +14371,13 @@ static void preview_toggle(void) {
 }
 
 // Quick Look's media player (mediaview.c, included after render.c)
+static bool medv_lib(void);
 static int mv_kind(const char *path, i64 mtime);
 static void medv_close(void);
 static void medv_shutdown(void);
 static bool medv_sync(const char *path);
 static bool medv_active(void);
+static bool medv_failed(const char *path);
 static bool medv_busy(void);
 static bool medv_dims(int *w, int *h);
 static bool medv_audio_only(void);
@@ -14701,6 +14704,7 @@ static void ql_toggle(void) {
     A.ql_last_w = A.ql_last_h = 0;
     A.ql_placed = NULL;
     A.ql_drag = false;
+    A.ql_key_repeat = false;
     A.ql_step_dir = 1;
     A.ql_hold_until = 0;
     A.pv_want[0] = 0;
@@ -14739,6 +14743,16 @@ static int preview_wait_ms(void) { // until the preview is due (or the picture h
     return due > now ? (int)((due - now) / 1000000) + 1 : 1;
 }
 
+// Quick Look plays this one itself: only a thumbnail that's already there is used, no thumbnailer is started - unless
+// the player couldn't open the file.
+static bool preview_plays(void) {
+    return A.ql_on && !A.preview_on && mv_kind(A.pv_path, A.pv_mtime) != 0 && medv_lib() && !medv_failed(A.pv_path);
+}
+
+static void preview_ask(void) { // ask for the preview of A.pv_path
+    preview_request(++A.pv_gen, A.pv_path, A.pv_mtime, preview_max_px(), A.pv_line, preview_plays());
+}
+
 // Track the active pane's cursor; request a preview once it rests for a moment (a picture in Quick Look: at once).
 static void preview_update(void) {
     if (!preview_follows()) return;
@@ -14771,7 +14785,13 @@ static void preview_update(void) {
         A.pv_line = line;
         // Not every row passed while an arrow key is held is opened: videos, thumbnailers and slow folders wait for a
         // rest. Local still pictures don't, stepping through them shows each one; the last one stays up meanwhile.
-        u64 delay = first || (A.ql_on && preview_is_quick_ext(path) && !path_is_remote(path)) ? 0 : 90000000ull;
+        u64 delay = first ? 0 : 90000000ull;
+        if (!first && A.ql_on) {
+            if (preview_is_quick_ext(path) && !path_is_remote(path)) delay = 0;
+            else if (A.ql_key_repeat) delay = 60000000ull;
+            else if (mv_kind(path, mtime) != 0) delay = 0; // one step to something it plays: at once
+        }
+        A.ql_key_repeat = false;
         bool hold = A.ql_on && !first && A.pv && A.pv->kind == PV_IMAGE && A.pv_tex && preview_is_image_ext(path);
         A.ql_hold_until = hold ? now + delay + 120000000ull : 0;
         A.pv_due = now + delay;
@@ -14786,8 +14806,10 @@ static void preview_update(void) {
         int max_px = preview_max_px();
         if (A.ql_on) ql_near_update(); // (before the picture shown now is put away)
         // 1. Already loaded in A.pv at sufficient resolution: reuse immediately. (Not Quick Look's large one in the panel:
-        // the GPU shrinking it that far makes fine detail shimmer.)
+        // the GPU shrinking it that far makes fine detail shimmer. Nor one no thumbnailer was run for, once the player
+        // doesn't show the file.)
         bool reuse_cur = A.pv && !strcmp(A.pv->path, A.pv_path) && A.pv->want_line == A.pv_line &&
+                         (!A.pv->no_spawn_thumb || preview_plays()) &&
                          (!A.pv_mtime || !A.pv->mtime || A.pv->mtime == A.pv_mtime) &&
                          (A.pv->kind != PV_IMAGE || (A.pv_tex && ql_res_ok(A.pv->max_px, A.pv->w, A.pv->h, A.pv->src_w, A.pv->src_h, A.pv->from_thumb, max_px) &&
                                                        (A.ql_on || MAX(A.pv->w, A.pv->h) <= max_px))) &&
@@ -14811,7 +14833,7 @@ static void preview_update(void) {
                 return;
             }
         }
-        preview_request(++A.pv_gen, A.pv_path, A.pv_mtime, max_px, A.pv_line);
+        preview_ask();
         if (A.ql_on) ql_prefetch_schedule();
         preview_media_start(A.pv_path);
     }

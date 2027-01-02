@@ -117,6 +117,7 @@ static bool ql_key(SDL_KeyboardEvent *k) {
     default: return true;
     }
     if (p->order && p->count) {
+        A.ql_key_repeat = k->repeat != 0;
         A.ql_step_dir = step < 0 ? -1 : 1;
         move_cursor(p, CLAMP(p->cursor + step, 0, (i64)p->count - 1), false, false);
     }
