@@ -1919,6 +1919,162 @@ static int run_selftest_m5(void) {
         pane_reload(p, NULL, 0, NULL);
         st_wait();
     }
+    { // Quick Look image stepping: wakeup timer, immediate load, neighbor prefetch, LRU cache hit & cleanup
+        u8 *px = xcalloc(128u * 128u * 4u, 1);
+        const char *sp[3] = {M5_BASE "/sprite1.png", M5_BASE "/sprite2.png", M5_BASE "/sprite3.png"};
+        for (int si = 0; si < 3; si++) {
+            for (int k = 0; k < 128 * 128; k++) { px[k * 4] = (u8)(60 + si * 70); px[k * 4 + 1] = 140; px[k * 4 + 2] = 200; px[k * 4 + 3] = 255; }
+            ST_CHECK(png_write(sp[si], px, 128, 128, NULL, true, 0644));
+        }
+        free(px);
+        pane_reload(p, NULL, 0, NULL);
+        st_wait();
+        st_select(p, "sprite1.png");
+        st_key(SDLK_SPACE, SDL_KMOD_NONE);
+        on_text(" ");
+        ST_CHECK(A.ql_on && st_wait_cond(c_pv_ready, 3000) && A.pv->kind == PV_IMAGE && A.pv->src_w == 128 && A.pv->src_h == 128 && A.pv_tex);
+        // Wait for neighbor prefetch to cache sprite2.png, then step onto it and verify single-frame cache hit
+        for (int k = 0; k < 200 && ql_cache_find(sp[1], 0, 128) < 0; k++) { st_frames(1); SDL_Delay(5); }
+        ST_CHECK(ql_cache_find(sp[1], 0, 128) >= 0);
+        st_key(SDLK_DOWN, SDL_KMOD_NONE);
+        st_frames(1);
+        ST_CHECK(A.pv && !strcmp(A.pv->path, sp[1]) && A.pv_tex && !A.pv_due);
+        // Step back up: sprite1.png was demoted into LRU cache, so return is also a single-frame cache hit
+        st_key(SDLK_UP, SDL_KMOD_NONE);
+        st_frames(1);
+        ST_CHECK(A.pv && !strcmp(A.pv->path, sp[0]) && A.pv_tex && !A.pv_due);
+        st_key(SDLK_ESCAPE, SDL_KMOD_NONE);
+        ST_CHECK(!A.ql_on && g_ql_cache_bytes == 0);
+        { // saved again within the same second: the picture kept from before isn't shown
+            ql_toggle();
+            for (int k = 0; k < 200 && ql_cache_find(sp[1], 0, 128) < 0; k++) { st_frames(1); SDL_Delay(5); }
+            int ci = ql_cache_find(sp[1], 0, 128);
+            ST_CHECK(ci >= 0);
+            if (ci >= 0) {
+                struct stat ss;
+                ST_CHECK(stat(sp[1], &ss) == 0);
+                struct timespec tv[2] = {ss.st_atim, ss.st_mtim};
+                tv[1].tv_nsec = tv[1].tv_nsec >= 500000000 ? tv[1].tv_nsec - 1000 : tv[1].tv_nsec + 1000;
+                ST_CHECK(utimensat(AT_FDCWD, sp[1], tv, 0) == 0);
+                PreviewResult *cr = NULL;
+                SDL_Texture *ct = NULL;
+                ST_CHECK(!ql_cache_take(sp[1], ss.st_mtime, 128, &cr, &ct) && ql_cache_find(sp[1], 0, 128) < 0);
+            }
+            // read ahead for a smaller window: not used, neither shown nor kept
+            PreviewResult *lo = xcalloc(1, sizeof *lo);
+            lo->gen = atomic_load(&g_qlpf.session);
+            lo->kind = PV_IMAGE;
+            snprintf(lo->path, sizeof lo->path, "%s", A.pv_want);
+            lo->w = lo->h = 16, lo->src_w = lo->src_h = 128, lo->max_px = 16;
+            lo->rgba = calloc(16 * 16, 4);
+            SDL_Texture *shown = A.pv_tex;
+            A.pv->max_px = 8, A.pv->src_w = 256; // (as if the picture up were coarser still)
+            ql_prefetch_done_cb(lo);
+            ST_CHECK(A.pv_tex == shown && A.pv->w == 128 && ql_cache_find(A.pv_want, 0, 16) < 0);
+            ql_toggle();
+        }
+        { // the ones kept: those nearest the cursor stay, a further one gives way or isn't kept at all
+            A.ql_on = true;
+            ql_cache_clear();
+            const char *nm[4] = {"/q/a", "/q/b", "/q/c", "/q/old"};
+            g_ql_nnear = 3;
+            for (int k = 0; k < 3; k++) snprintf(g_ql_near[k].path, PATH_MAX, "%s", nm[k]);
+            PreviewResult *q = xcalloc(1, sizeof *q);
+            q->kind = PV_IMAGE;
+            q->w = 2600, q->h = 2600; // (two fit)
+            q->src_w = q->src_h = 5200, q->max_px = 2600;
+            #define ST_QPUT(n) do { snprintf(q->path, sizeof q->path, "%s", nm[n]); \
+                ql_cache_put_tex(q, SDL_CreateTexture(A.ren, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_STATIC, q->w, q->h)); } while (0)
+            #define ST_QHAS(n) (ql_cache_find(nm[n], 0, 2600) >= 0)
+            ST_QPUT(3); ST_QPUT(2);
+            ST_CHECK(ST_QHAS(3) && ST_QHAS(2));
+            ST_QPUT(0); // the one not near goes first
+            ST_CHECK(ST_QHAS(0) && ST_QHAS(2) && !ST_QHAS(3));
+            ST_QPUT(1); // then the furthest
+            ST_CHECK(ST_QHAS(0) && ST_QHAS(1) && !ST_QHAS(2));
+            ST_QPUT(2); // nothing nearer goes for it
+            ST_CHECK(ST_QHAS(0) && ST_QHAS(1) && !ST_QHAS(2));
+            q->w = 3000, q->h = 3000; // too big to keep
+            ST_QPUT(0);
+            ST_CHECK(!ST_QHAS(0) && g_ql_cache_bytes <= QL_CACHE_BYTES);
+            #undef ST_QPUT
+            #undef ST_QHAS
+            preview_result_free(q);
+            ql_cache_clear();
+            A.ql_on = false;
+            ST_CHECK(prefetch_ok(sp[0], "png", 1280, QL_CACHE_ITEM_BYTES) && !prefetch_ok(sp[0], "png", 1280, 1000));
+            ST_CHECK(preview_is_quick_ext("/a/b.png") && preview_is_quick_ext("x.JPG") && !preview_is_quick_ext("x.svg") &&
+                     !preview_is_quick_ext("x.gif") && !preview_is_quick_ext("x.mp4") && !preview_is_quick_ext("png"));
+        }
+        for (int si = 0; si < 3; si++) unlink(sp[si]);
+        pane_reload(p, NULL, 0, NULL);
+        st_wait();
+    }
+    { // a large JPEG: as big and as sharp as decoded whole and shrunk, though libjpeg-turbo shrinks it on the way
+        void *tl = dlopen("libturbojpeg.so.0", RTLD_LAZY | RTLD_LOCAL);
+        void *(*tinit)(void);
+        int (*tcomp)(void *, const u8 *, int, int, int, int, u8 **, unsigned long *, int, int, int);
+        int (*tdestroy)(void *);
+        void (*tfree)(u8 *);
+        *(void **)&tinit = tl ? dlsym(tl, "tjInitCompress") : NULL;
+        *(void **)&tcomp = tl ? dlsym(tl, "tjCompress2") : NULL;
+        *(void **)&tdestroy = tl ? dlsym(tl, "tjDestroy") : NULL;
+        *(void **)&tfree = tl ? dlsym(tl, "tjFree") : NULL;
+        if (tinit && tcomp && tdestroy && tfree) {
+            enum { JW = 2700, JH = 1803 };
+            const char *jp = M5_BASE "/large.jpg";
+            u8 *in = xmalloc((size_t)JW * JH * 4), *jb = NULL;
+            for (int y = 0; y < JH; y++)
+                for (int x = 0; x < JW; x++) {
+                    u8 *o = in + ((size_t)y * JW + x) * 4;
+                    o[0] = (u8)(x * 255 / JW), o[1] = (u8)(y * 255 / JH), o[2] = (x / 40 + y / 40) & 1 ? 220 : 40, o[3] = 255;
+                }
+            unsigned long jn = 0;
+            void *th = tinit();
+            ST_CHECK(th && tcomp(th, in, JW, 0, JH, 7, &jb, &jn, 0, 92, 0) == 0); // (RGBA, 4:4:4)
+            FILE *jf = fopen(jp, "wb");
+            if (jf) { fwrite(jb, 1, jn, jf); fclose(jf); }
+            tfree(jb);
+            tdestroy(th);
+            free(in);
+            static const int sizes[] = {1280, 1350, 900, 1000, 256, 2699, 2700, 4096};
+            for (size_t k = 0; k < ARRAY_COUNT(sizes); k++) {
+                int w = 0, h = 0, n = 0, bw = 0, bh = 0;
+                u8 *whole = stbi_load(jp, &w, &h, &n, 4);
+                ST_CHECK(whole && w == JW && h == JH);
+                if (!whole) break;
+                u8 *want = downscale(whole, w, h, sizes[k], &bw, &bh);
+                PreviewResult jr = {.max_px = sizes[k]};
+                ST_CHECK(load_direct_image(&jr, jp, "jpg") && jr.src_w == JW && jr.src_h == JH && jr.w == bw && jr.h == bh);
+                if (jr.rgba && jr.w == bw && jr.h == bh) {
+                    f64 diff = 0;
+                    for (size_t i = 0; i < (size_t)bw * bh * 4; i++) diff += abs(jr.rgba[i] - want[i]);
+                    diff /= (f64)bw * bh * 4;
+                    if (diff >= 3) fprintf(stderr, "JPEG at %d: %.2f off\n", sizes[k], diff);
+                    ST_CHECK(diff < 3);
+                }
+                stbi_image_free(jr.rgba);
+                stbi_image_free(want);
+            }
+            unlink(jp);
+        }
+    }
+    { // a preview still due when the panel / Quick Look closes: nothing keeps the main loop waking
+        A.pv_due = now_ns() + 50000000ull;
+        ST_CHECK(A.preview_on && preview_wait_ms() > 0 && preview_wait_ms() <= 60);
+        ql_toggle();
+        ST_CHECK(A.ql_on && !A.pv_due);
+        A.pv_due = now_ns() + 50000000ull;
+        ql_toggle();
+        ST_CHECK(!A.ql_on && !A.pv_due && preview_wait_ms() == 0);
+        A.pv_due = 1;
+        preview_toggle();
+        ST_CHECK(!A.preview_on && !A.pv_due && preview_wait_ms() == 0);
+        A.pv_due = 1; // (whatever sets it)
+        ST_CHECK(preview_wait_ms() == 0);
+        preview_toggle();
+        st_wait_cond(c_pv_ready, 3000);
+    }
     st_key(SDLK_I, SDL_KMOD_CTRL);
     ST_CHECK(!A.preview_on && !A.pv_media);
 
