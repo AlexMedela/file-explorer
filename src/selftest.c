@@ -1995,6 +1995,22 @@ static int run_selftest_m5(void) {
             unlink(gifs[0]);
             unlink(gifs[1]);
         }
+        { // closed again, the preview panel doesn't reuse what was asked for without a thumbnailer
+            const char *gp = M5_BASE "/panel.gif";
+            st_write_gif(gp, 0x00FF00);
+            pane_reload(p, NULL, 0, NULL);
+            st_wait();
+            if (A.preview_on) preview_toggle();
+            st_select(p, "panel.gif");
+            ql_toggle();
+            ST_CHECK(st_wait_cond(c_pv_ready, 3000) && A.pv->no_spawn_thumb);
+            ql_toggle();
+            preview_toggle();
+            st_frames(1);
+            for (int k = 0; k < 400 && A.pv->no_spawn_thumb; k++) { st_frames(1); SDL_Delay(5); }
+            ST_CHECK(A.preview_on && !strcmp(A.pv->path, gp) && !A.pv->no_spawn_thumb);
+            unlink(gp);
+        }
         { // a video that can't be played: its preview is asked for again as without the player, whose memory goes
             FILE *bf = fopen(M5_BASE "/broken.mp4", "wb");
             if (bf) { for (int k = 0; k < 4000; k++) fputs("not a video ", bf); fclose(bf); }
@@ -2018,6 +2034,164 @@ static int run_selftest_m5(void) {
             preview_toggle();
             unlink(M5_BASE "/broken.mp4");
         }
+        pane_reload(p, NULL, 0, NULL);
+        st_wait();
+    }
+    { // Quick Look image stepping: wakeup timer, immediate load, neighbor prefetch, LRU cache hit & cleanup
+        u8 *px = xcalloc(128u * 128u * 4u, 1);
+        const char *sp[3] = {M5_BASE "/sprite1.png", M5_BASE "/sprite2.png", M5_BASE "/sprite3.png"};
+        for (int si = 0; si < 3; si++) {
+            for (int k = 0; k < 128 * 128; k++) { px[k * 4] = (u8)(60 + si * 70); px[k * 4 + 1] = 140; px[k * 4 + 2] = 200; px[k * 4 + 3] = 255; }
+            ST_CHECK(png_write(sp[si], px, 128, 128, NULL, true, 0644));
+        }
+        free(px);
+        pane_reload(p, NULL, 0, NULL);
+        st_wait();
+        st_select(p, "sprite1.png");
+        st_key(SDLK_SPACE, SDL_KMOD_NONE);
+        on_text(" ");
+        ST_CHECK(A.ql_on && st_wait_cond(c_pv_ready, 3000) && A.pv->kind == PV_IMAGE && A.pv->src_w == 128 && A.pv->src_h == 128 && A.pv_tex);
+        // Wait for neighbor prefetch to cache sprite2.png, then step onto it and verify single-frame cache hit
+        for (int k = 0; k < 200 && ql_cache_find(sp[1], 0, 128) < 0; k++) { st_frames(1); SDL_Delay(5); }
+        ST_CHECK(ql_cache_find(sp[1], 0, 128) >= 0);
+        st_key(SDLK_DOWN, SDL_KMOD_NONE);
+        st_frames(1);
+        ST_CHECK(A.pv && !strcmp(A.pv->path, sp[1]) && A.pv_tex && !A.pv_due);
+        // Step back up: sprite1.png was demoted into LRU cache, so return is also a single-frame cache hit
+        st_key(SDLK_UP, SDL_KMOD_NONE);
+        st_frames(1);
+        ST_CHECK(A.pv && !strcmp(A.pv->path, sp[0]) && A.pv_tex && !A.pv_due);
+        st_key(SDLK_ESCAPE, SDL_KMOD_NONE);
+        ST_CHECK(!A.ql_on && g_ql_cache_bytes == 0);
+        { // saved again within the same second: the picture kept from before isn't shown
+            ql_toggle();
+            for (int k = 0; k < 200 && ql_cache_find(sp[1], 0, 128) < 0; k++) { st_frames(1); SDL_Delay(5); }
+            int ci = ql_cache_find(sp[1], 0, 128);
+            ST_CHECK(ci >= 0);
+            if (ci >= 0) {
+                struct stat ss;
+                ST_CHECK(stat(sp[1], &ss) == 0);
+                struct timespec tv[2] = {ss.st_atim, ss.st_mtim};
+                tv[1].tv_nsec = tv[1].tv_nsec >= 500000000 ? tv[1].tv_nsec - 1000 : tv[1].tv_nsec + 1000;
+                ST_CHECK(utimensat(AT_FDCWD, sp[1], tv, 0) == 0);
+                PreviewResult *cr = NULL;
+                SDL_Texture *ct = NULL;
+                ST_CHECK(!ql_cache_take(sp[1], ss.st_mtime, 128, &cr, &ct) && ql_cache_find(sp[1], 0, 128) < 0);
+            }
+            // read ahead for a smaller window: not used, neither shown nor kept
+            PreviewResult *lo = xcalloc(1, sizeof *lo);
+            lo->gen = atomic_load(&g_qlpf.session);
+            lo->kind = PV_IMAGE;
+            snprintf(lo->path, sizeof lo->path, "%s", A.pv_want);
+            lo->w = lo->h = 16, lo->src_w = lo->src_h = 128, lo->max_px = 16;
+            lo->rgba = calloc(16 * 16, 4);
+            SDL_Texture *shown = A.pv_tex;
+            A.pv->max_px = 8, A.pv->src_w = 256; // (as if the picture up were coarser still)
+            ql_prefetch_done_cb(lo);
+            ST_CHECK(A.pv_tex == shown && A.pv->w == 128 && ql_cache_find(A.pv_want, 0, 16) < 0);
+            ql_toggle();
+        }
+        { // the ones kept: those nearest the cursor stay, a further one gives way or isn't kept at all
+            A.ql_on = true;
+            ql_cache_clear();
+            const char *nm[4] = {"/q/a", "/q/b", "/q/c", "/q/old"};
+            g_ql_nnear = 3;
+            for (int k = 0; k < 3; k++) snprintf(g_ql_near[k].path, PATH_MAX, "%s", nm[k]);
+            PreviewResult *q = xcalloc(1, sizeof *q);
+            q->kind = PV_IMAGE;
+            q->w = 2600, q->h = 2600; // (two fit)
+            q->src_w = q->src_h = 5200, q->max_px = 2600;
+            #define ST_QPUT(n) do { snprintf(q->path, sizeof q->path, "%s", nm[n]); \
+                ql_cache_put_tex(q, SDL_CreateTexture(A.ren, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_STATIC, q->w, q->h)); } while (0)
+            #define ST_QHAS(n) (ql_cache_find(nm[n], 0, 2600) >= 0)
+            ST_QPUT(3); ST_QPUT(2);
+            ST_CHECK(ST_QHAS(3) && ST_QHAS(2));
+            ST_QPUT(0); // the one not near goes first
+            ST_CHECK(ST_QHAS(0) && ST_QHAS(2) && !ST_QHAS(3));
+            ST_QPUT(1); // then the furthest
+            ST_CHECK(ST_QHAS(0) && ST_QHAS(1) && !ST_QHAS(2));
+            ST_QPUT(2); // nothing nearer goes for it
+            ST_CHECK(ST_QHAS(0) && ST_QHAS(1) && !ST_QHAS(2));
+            q->w = 3000, q->h = 3000; // too big to keep
+            ST_QPUT(0);
+            ST_CHECK(!ST_QHAS(0) && g_ql_cache_bytes <= QL_CACHE_BYTES);
+            #undef ST_QPUT
+            #undef ST_QHAS
+            preview_result_free(q);
+            ql_cache_clear();
+            A.ql_on = false;
+            ST_CHECK(prefetch_ok(sp[0], "png", 1280, QL_CACHE_ITEM_BYTES) && !prefetch_ok(sp[0], "png", 1280, 1000));
+            ST_CHECK(preview_is_quick_ext("/a/b.png") && preview_is_quick_ext("x.JPG") && !preview_is_quick_ext("x.svg") &&
+                     !preview_is_quick_ext("x.gif") && !preview_is_quick_ext("x.mp4") && !preview_is_quick_ext("png"));
+        }
+        for (int si = 0; si < 3; si++) unlink(sp[si]);
+        pane_reload(p, NULL, 0, NULL);
+        st_wait();
+    }
+    { // a large JPEG: as big and as sharp as decoded whole and shrunk, though libjpeg-turbo shrinks it on the way
+        void *tl = dlopen("libturbojpeg.so.0", RTLD_LAZY | RTLD_LOCAL);
+        void *(*tinit)(void);
+        int (*tcomp)(void *, const u8 *, int, int, int, int, u8 **, unsigned long *, int, int, int);
+        int (*tdestroy)(void *);
+        void (*tfree)(u8 *);
+        *(void **)&tinit = tl ? dlsym(tl, "tjInitCompress") : NULL;
+        *(void **)&tcomp = tl ? dlsym(tl, "tjCompress2") : NULL;
+        *(void **)&tdestroy = tl ? dlsym(tl, "tjDestroy") : NULL;
+        *(void **)&tfree = tl ? dlsym(tl, "tjFree") : NULL;
+        if (tinit && tcomp && tdestroy && tfree) {
+            enum { JW = 2700, JH = 1803 };
+            const char *jp = M5_BASE "/large.jpg";
+            u8 *in = xmalloc((size_t)JW * JH * 4), *jb = NULL;
+            for (int y = 0; y < JH; y++)
+                for (int x = 0; x < JW; x++) {
+                    u8 *o = in + ((size_t)y * JW + x) * 4;
+                    o[0] = (u8)(x * 255 / JW), o[1] = (u8)(y * 255 / JH), o[2] = (x / 40 + y / 40) & 1 ? 220 : 40, o[3] = 255;
+                }
+            unsigned long jn = 0;
+            void *th = tinit();
+            ST_CHECK(th && tcomp(th, in, JW, 0, JH, 7, &jb, &jn, 0, 92, 0) == 0); // (RGBA, 4:4:4)
+            FILE *jf = fopen(jp, "wb");
+            if (jf) { fwrite(jb, 1, jn, jf); fclose(jf); }
+            tfree(jb);
+            tdestroy(th);
+            free(in);
+            static const int sizes[] = {1280, 1350, 900, 1000, 256, 2699, 2700, 4096};
+            for (size_t k = 0; k < ARRAY_COUNT(sizes); k++) {
+                int w = 0, h = 0, n = 0, bw = 0, bh = 0;
+                u8 *whole = stbi_load(jp, &w, &h, &n, 4);
+                ST_CHECK(whole && w == JW && h == JH);
+                if (!whole) break;
+                u8 *want = downscale(whole, w, h, sizes[k], &bw, &bh);
+                PreviewResult jr = {.max_px = sizes[k]};
+                ST_CHECK(load_direct_image(&jr, jp, "jpg") && jr.src_w == JW && jr.src_h == JH && jr.w == bw && jr.h == bh);
+                if (jr.rgba && jr.w == bw && jr.h == bh) {
+                    f64 diff = 0;
+                    for (size_t i = 0; i < (size_t)bw * bh * 4; i++) diff += abs(jr.rgba[i] - want[i]);
+                    diff /= (f64)bw * bh * 4;
+                    if (diff >= 3) fprintf(stderr, "JPEG at %d: %.2f off\n", sizes[k], diff);
+                    ST_CHECK(diff < 3);
+                }
+                stbi_image_free(jr.rgba);
+                stbi_image_free(want);
+            }
+            unlink(jp);
+        }
+    }
+    { // Quick Look closes over the preview panel: the picture is read again at the panel's size
+        const char *bp = M5_BASE "/wide.bmp";
+        st_make_bmp(bp, 1500, 1000);
+        pane_reload(p, NULL, 0, NULL);
+        st_wait();
+        st_select(p, "wide.bmp");
+        ST_CHECK(A.preview_on && st_wait_cond(c_pv_ready, 3000) && A.pv->w > 0 && A.pv->w <= preview_max_px());
+        int panel_w = A.pv->w;
+        ql_toggle();
+        for (int k = 0; k < 400 && A.pv->w <= panel_w; k++) { st_frames(1); SDL_Delay(5); }
+        ST_CHECK(A.ql_on && A.pv->w > panel_w);
+        ql_toggle();
+        for (int k = 0; k < 400 && A.pv->w != panel_w; k++) { st_frames(1); SDL_Delay(5); }
+        ST_CHECK(!A.ql_on && A.pv->w == panel_w && A.pv_tex);
+        unlink(bp);
         pane_reload(p, NULL, 0, NULL);
         st_wait();
     }
@@ -8569,9 +8743,17 @@ static void st_setup_m10(void) {
           "[1] Log In Anyway\\n[2] Cancel Login\\nChoice: '; read c; [ \"$c\" = 1 ] || { echo \"gio: $2: Login dialog cancelled\"; exit 2; };; esac\n"
           "case \"$2\" in *secure*|*newhost*) printf 'Authentication Required\\nEnter password for \\\"x\\\" on box:\\nPassword: '; read pw;\n"
           "  if [ \"$pw\" != s3cret ]; then printf 'Password: '; read pw; [ \"$pw\" = s3cret ] || { echo \"gio: $2: Failed to mount: Permission denied\"; exit 2; }; fi;; esac\n"
+          "case \"$2\" in *pin-*)\n" // pin-*.lan: named as GVfs does (port, share, TLS), with a folder films in it
+          "  s=${2%%://*}; r=${2#*://}; au=${r%%/*}; pa=${r#*/}; u=; case \"$au\" in *@*) u=,user=${au%@*};; esac\n"
+          "  hp=${au#*@}; h=${hp%%:*}; po=; case \"$hp\" in *:*) po=,port=${hp##*:};; esac\n"
+          "  case \"$h\" in pin-slow.lan) sleep 0.6;; pin-moved.lan) h=pin-elsewhere.lan;; esac\n"
+          "  case $s in smb) n=smb-share:server=$h,share=${pa%%/*}$u;; davs) n=dav:host=$h,ssl=true$u,prefix=%2Fdav;; dav) n=dav:host=$h$u,prefix=%2Fdav;; *) n=$s:host=$h$po$u;; esac\n"
+          "  mkdir -p \"" M10_BASE "/gvfs/$n/films\"; exit 0;;\n"
+          "esac\n"
           "h=$(echo \"$2\" | sed -E 's|^[a-z]+://([^@/]*@)?([^:/]*).*|\\2|')\n"
           "s=$(echo \"$2\" | sed -E 's|^([a-z]+)://.*|\\1|')\n"
           "mkdir -p \"" M10_BASE "/gvfs/$s:host=$h,user=me\"\n"
+          "[ \"$h\" = secure-vault.lan ] && { mkdir -p \"" M10_BASE "/gvfs/$s:host=$h,user=me/projects\"; : > \"" M10_BASE "/gvfs/$s:host=$h,user=me/projects/hello.txt\"; }\n"
           "exit 0\n", f);
     fclose(f);
     chmod(M10_BASE "/tools/lsblk", 0755);
@@ -8692,6 +8874,17 @@ static Tab *st_tab_at(const char *path) {
 }
 
 static bool st_settings_saved(void) { return !settings_save_busy(); }
+
+static int st_pin_row(const char *path) { // a Quick Access pin's row
+    for (int k = 0; k < A.nplaces; k++) if (A.places[k].group >= 0 && !strcmp(A.places[k].path, path)) return k;
+    return -1;
+}
+
+static void st_pin_click(int row, int button) {
+    Rect r = place_rect(row);
+    st_mouse(SDL_EVENT_MOUSE_BUTTON_DOWN, r.x + S(40), r.y + r.h * 0.5f, button, 1, 0);
+    st_mouse(SDL_EVENT_MOUSE_BUTTON_UP, r.x + S(40), r.y + r.h * 0.5f, button, 1, 0);
+}
 
 static int run_selftest_m10(void) {
     st_wait();
@@ -9800,6 +9993,125 @@ static int run_selftest_m10(void) {
         net_connect_saved(vi);
         for (int k = 0; k < 600 && A.dev_busy; k++) { st_frames(1); SDL_Delay(5); ST_CHECK(g_sheet.kind != SHEET_SECRET); if (g_sheet.kind == SHEET_SECRET) break; }
         ST_CHECK(st_exists(M10_BASE "/gvfs/sftp:host=secure-vault.lan,user=me"));
+        { // a pinned folder on a server that isn't connected (after a reboot): a click connects and opens that folder
+            const char *pinned = M10_BASE "/gvfs/sftp:host=secure-vault.lan,user=me/projects";
+            pin_toggle(pinned);
+            if (system("rm -rf " M10_BASE "/gvfs/*")) {}
+            #define ST_PIN_IDLE() do { \
+                for (int k = 0; k < 900 && A.dev_busy; k++) { st_frames(1); SDL_Delay(5); if (g_sheet.kind == SHEET_SECRET) break; } \
+                ST_CHECK(g_sheet.kind != SHEET_SECRET && !A.dev_busy); st_wait(); } while (0)
+            #define ST_PIN_OFF() do { if (system("rm -rf " M10_BASE "/gvfs/*")) {} \
+                pane_navigate(active_pane(), M10_BASE, false); st_wait(); \
+                for (int k = 0; k < 400 && A.dev_scanning; k++) { st_frames(1); SDL_Delay(5); } \
+                A.nnets = 0; init_places(); st_frames(2); } while (0)
+            ST_PIN_OFF();
+            int pi = st_pin_row(pinned);
+            ST_CHECK(pi >= 0);
+            if (pi >= 0) {
+                PlaceIcon want = place_icon_of(&A.places[pi]);
+                st_pin_click(pi, SDL_BUTTON_LEFT); // the keyring's password, nothing asked
+                ST_PIN_IDLE();
+                ST_CHECK(st_exists(pinned) && !strcmp(active_pane()->path, pinned) && st_select(active_pane(), "hello.txt"));
+                ST_CHECK(active_pane()->place_icon.valid && active_pane()->place_icon.kind == want.kind);
+                // the middle button: a new tab behind this one, "Open in new tab": one in front
+                for (int way = 0; way < 2; way++) {
+                    ST_PIN_OFF();
+                    int nt0 = A.ntabs, cur0 = A.cur;
+                    pi = st_pin_row(pinned);
+                    if (way == 0) st_pin_click(pi, SDL_BUTTON_MIDDLE);
+                    else { A.menu_place = pi; do_action(active_pane(), ACT_PLACE_NEW_TAB); }
+                    A.dev_open_tab = true; // (a drive being mounted meanwhile keeps its own)
+                    ST_PIN_IDLE();
+                    ST_CHECK(A.dev_open_tab);
+                    A.dev_open_tab = false;
+                    ST_CHECK(A.ntabs == nt0 + 1 && (way == 0) == (A.cur == cur0) && !strcmp(A.tabs[cur0 + 1]->pane[0].path, pinned) &&
+                             A.tabs[cur0 + 1]->pane[0].place_icon.valid);
+                    if (A.ntabs == nt0 + 1) tab_close(cur0 + 1);
+                }
+            }
+            pin_toggle(pinned);
+        }
+        { // which server, share, port and encryption: those of the pinned folder, or none
+            static const struct { const char *saved, *pin, *mounted; } tc[] = {
+                {"smb://me@pin-nas.lan/", "smb-share:server=pin-nas.lan,share=media,user=me", "smb://me@pin-nas.lan/media/"},
+                {"smb://pin-nas.lan/music/", "smb-share:server=pin-nas.lan,share=media", NULL},
+                {"smb://pin-nas.lan/", "smb-share:server=pin-nas.lan,share=media,user=me", "smb://me@pin-nas.lan/media/"},
+                {"sftp://me@pin-box.lan/", "sftp:host=pin-box.lan,port=2222,user=me", "sftp://me@pin-box.lan:2222/"}, // (as an unsaved one)
+                {"sftp://me@pin-box.lan:22/", "sftp:host=pin-box.lan,user=me", "sftp://me@pin-box.lan:22/"},
+                {"davs://me@pin-dav.lan/dav/files/me/", "dav:host=pin-dav.lan,ssl=true,user=me,prefix=%2Fdav", "davs://me@pin-dav.lan/dav/files/me/"},
+                {"dav://me@pin-dav.lan/dav/", "dav:host=pin-dav.lan,ssl=true,user=me,prefix=%2Fdav", NULL},
+                {"davs://me@pin-dav.lan/other/", "dav:host=pin-dav.lan,ssl=true,user=me,prefix=%2Fdav", NULL},
+                {"ftps://me@pin-ftp.lan/", "ftp:host=pin-ftp.lan,user=me", NULL},
+                {"sftp://you@pin-box.lan/", "sftp:host=pin-box.lan,user=me%40corp", "sftp://me%40corp@pin-box.lan/"}, // (unsaved, its name decoded)
+                {"sftp://me@pin-moved.lan/", "sftp:host=pin-moved.lan,user=me", "sftp://me@pin-moved.lan/"}, // (another mount appears: not opened)
+            };
+            for (size_t c = 0; c < ARRAY_COUNT(tc); c++) {
+                ST_PIN_OFF();
+                unlink(M10_BASE "/tools/log");
+                net_server_save("pin-test", tc[c].saved, "");
+                int si = A.nservers - 1;
+                char pp[PATH_MAX], at[PATH_MAX], line[1024], addr[1024] = "";
+                snprintf(pp, sizeof pp, "%s/gvfs/%s/films", M10_BASE, tc[c].pin);
+                snprintf(at, sizeof at, "%s", active_pane()->path);
+                Place pl = {.group = 0};
+                bool started = net_connect_gvfs_path(&pl, pp, false, true);
+                ST_PIN_IDLE();
+                FILE *lf = fopen(M10_BASE "/tools/log", "r");
+                while (lf && fgets(line, sizeof line, lf)) if (!strncmp(line, "gio mount ", 10)) snprintf(addr, sizeof addr, "%.*s", (int)strcspn(line + 10, "\n"), line + 10);
+                if (lf) fclose(lf);
+                bool ok = started == (tc[c].mounted != NULL) && !strcmp(addr, tc[c].mounted ? tc[c].mounted : "");
+                bool opened = started && !strstr(tc[c].saved, "pin-moved");
+                if (opened && !strstr(tc[c].saved, ":22/") && !strstr(tc[c].pin, "%40")) ok = ok && !strcmp(active_pane()->path, pp);
+                if (!opened) ok = ok && !strcmp(active_pane()->path, at);
+                if (started && !opened) ok = ok && strstr(A.toast, "isn't on it");
+                if (!ok) fprintf(stderr, "PIN %s with %s: %s, at %s, \"%s\"\n", tc[c].pin, tc[c].saved, addr, active_pane()->path, A.toast);
+                ST_CHECK(ok);
+                net_server_forget(si);
+            }
+            // clicked again while it connects: said so, and only one connection; a password typed meanwhile gets its own
+            ST_PIN_OFF();
+            unlink(M10_BASE "/tools/log");
+            int b0 = A.dev_busy;
+            Place pl = {.group = 0};
+            const char *slow = M10_BASE "/gvfs/sftp:host=pin-slow.lan,user=me/films";
+            ST_CHECK(net_connect_gvfs_path(&pl, slow, false, true) && A.dev_busy == b0 + 1);
+            ST_CHECK(net_connect_gvfs_path(&pl, slow, false, true) && A.dev_busy == b0 + 1 && strstr(A.toast, "Still connecting to pin-slow.lan"));
+            dev_start_net("sftp://me@pin-slow.lan/", "me", "", "typed", false, false);
+            ST_CHECK(A.dev_busy == b0 + 2 && g_net_njobs == 2);
+            ST_PIN_IDLE();
+            ST_CHECK(g_net_njobs == 0);
+            ST_PIN_OFF();
+            ST_CHECK(net_connect_gvfs_path(&pl, slow, false, true)); // (and it can be tried again)
+            ST_PIN_IDLE();
+            ST_CHECK(!strcmp(active_pane()->path, slow));
+            ST_PIN_OFF();
+            #undef ST_PIN_IDLE
+            #undef ST_PIN_OFF
+        }
+        { // GVfs's bridge isn't running (nothing in the mount table): a pin in its folder still shows, a missing local one doesn't
+            const char *om = getenv("FE_MOUNTS");
+            char *old_mounts = om ? strdup(om) : NULL;
+            unsetenv("FE_GVFS_DIR");
+            setenv("FE_MOUNTS", "/dev/null", 1);
+            char gv[PATH_MAX], pin[PATH_MAX * 2], beside[PATH_MAX * 2];
+            gvfs_dir(gv, sizeof gv);
+            snprintf(pin, sizeof pin, "%s/sftp:host=no-bridge.lan,user=me/films", gv);
+            snprintf(beside, sizeof beside, "%s-not/films", gv);
+            pin_toggle(pin);
+            pin_toggle(beside);
+            init_places();
+            for (int k = 0; k < 400 && (g_pins_busy || st_pin_row(beside) >= 0); k++) { st_frames(1); SDL_Delay(5); }
+            ST_CHECK(st_pin_row(pin) >= 0);
+            ST_CHECK(st_pin_row(beside) < 0);
+            pin_toggle(pin);
+            pin_toggle(beside);
+            if (old_mounts) setenv("FE_MOUNTS", old_mounts, 1);
+            else unsetenv("FE_MOUNTS");
+            free(old_mounts);
+            setenv("FE_GVFS_DIR", M10_BASE "/gvfs", 1);
+            init_places();
+            st_wait();
+        }
         // a stale keyring password: asked once ("not accepted"), cancel = no login
         sf = fopen(vs, "w");
         if (sf) { fputs("old", sf); fclose(sf); }
