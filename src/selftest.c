@@ -1624,6 +1624,72 @@ static bool c_pv_ready(void) {
     return A.pv && !strcmp(A.pv_want, cur) && !strcmp(A.pv->path, A.pv_want) && !A.pv_due;
 }
 
+// An 8x8 GIF of two frames in one colour (0xRRGGBB), 0.1 s each. Every pixel is its own code after a clear code, so
+// the codes stay 3 bits wide.
+static void st_write_gif(const char *path, u32 rgb) {
+    FILE *f = fopen(path, "wb");
+    if (!f) return;
+    u8 head[25] = {'G','I','F','8','9','a', 8,0, 8,0, 0x81,0,0, (u8)(rgb >> 16), (u8)(rgb >> 8), (u8)rgb};
+    fwrite(head, 1, sizeof head, f);
+    for (int fr = 0; fr < 2; fr++) {
+        u8 d[64] = {0};
+        int bit = 0;
+        for (int i = 0; i < 129; i++) { // clear, colour 0, clear, colour 0..., end
+            int code = i == 128 ? 5 : i & 1 ? 0 : 4;
+            for (int b = 0; b < 3; b++, bit++) if (code >> b & 1) d[bit / 8] |= (u8)(1 << (bit % 8));
+        }
+        u8 pre[19] = {0x21,0xF9,4,0,10,0,0,0, 0x2C,0,0,0,0,8,0,8,0,0, 2};
+        fwrite(pre, 1, sizeof pre, f);
+        fputc((bit + 7) / 8, f);
+        fwrite(d, 1, (size_t)(bit + 7) / 8, f);
+        fputc(0, f);
+    }
+    fputc(0x3B, f);
+    fclose(f);
+}
+
+static u32 st_crc(const u8 *d, size_t n, int bits, u32 poly) {
+    u32 c = 0, top = 1u << (bits - 1);
+    for (; n--; d++) {
+        c ^= (u32)*d << (bits - 8);
+        for (int b = 0; b < 8; b++) c = c & top ? c << 1 ^ poly : c << 1;
+    }
+    return c & (top * 2 - 1);
+}
+
+// Two seconds of silence as FLAC (8 kHz, mono, 16 bits; each block one constant) with pic (n < 65000 bytes) as its PNG cover.
+static void st_write_flac(const char *path, const u8 *pic, u32 n) {
+    FILE *f = fopen(path, "wb");
+    if (!f) return;
+    u8 si[42] = {'f','L','a','C', 0,0,0,34, 0x10,0, 0x10,0, 0,0,0, 0,0,0, 0x01,0xF4,0x00,0xF0, 0,0,0x40,0}; // 4 x 4096 samples
+    fwrite(si, 1, sizeof si, f);
+    u32 len = 41 + n;
+    u8 ph[45] = {0x86, 0,(u8)(len >> 8),(u8)len, 0,0,0,3, 0,0,0,9, 'i','m','a','g','e','/','p','n','g'}; // (front cover; no size given)
+    ph[43] = (u8)(n >> 8), ph[44] = (u8)n;
+    fwrite(ph, 1, sizeof ph, f);
+    fwrite(pic, 1, n, f);
+    for (int b = 0; b < 4; b++) {
+        u8 fr[11] = {0xFF,0xF8, 0xC4,0x08, (u8)b};
+        fr[5] = (u8)st_crc(fr, 5, 8, 0x07);
+        u32 c = st_crc(fr, 9, 16, 0x8005);
+        fr[9] = (u8)(c >> 8), fr[10] = (u8)c;
+        fwrite(fr, 1, sizeof fr, f);
+    }
+    fclose(f);
+}
+
+// The middle of the frame the player shows (0xRRGGBB).
+static u32 st_mv_pixel(void) {
+    MvPlayer *pl = g_mv.pl;
+    u32 c = 0;
+    if (!pl) return 0;
+    pthread_mutex_lock(&pl->mtx);
+    int f = pl->front;
+    if (pl->buf[f] && pl->bw[f] > 0) memcpy(&c, pl->buf[f] + (size_t)(pl->bh[f] / 2) * pl->stride[f] + (size_t)(pl->bw[f] / 2) * 4, 4);
+    pthread_mutex_unlock(&pl->mtx);
+    return c & 0xFFFFFF;
+}
+
 static int run_selftest_m5(void) {
     st_make_bmp(M5_BASE "/photo.bmp", 640, 480);
     pane_refresh(active_pane());
@@ -1887,15 +1953,18 @@ static int run_selftest_m5(void) {
     ST_CHECK(g_qlt.wrap);
     st_key(SDLK_ESCAPE, SDL_KMOD_NONE);
     ST_CHECK(!A.ql_on);
-    if (medv_lib()) { // Quick Look audio loop toggle (R key + Loop button in controls bar)
-        FILE *wf = fopen(M5_BASE "/tone.wav", "wb");
-        if (wf) {
-            u8 hdr[44] = {'R','I','F','F', 0x64,0x06,0,0, 'W','A','V','E', 'f','m','t',' ', 16,0,0,0,
-                          1,0, 1,0, 0x40,0x1F,0,0, 0x80,0x3E,0,0, 2,0, 16,0, 'd','a','t','a', 0x40,0x06,0,0};
-            u8 zeros[1600] = {0};
-            fwrite(hdr, 1, sizeof hdr, wf);
-            fwrite(zeros, 1, sizeof zeros, wf);
-            fclose(wf);
+    if (medv_lib()) { // Quick Look audio loop toggle (R key + Loop button in controls bar) + reusable mpv player
+        const char *wavs[2] = {M5_BASE "/tone.wav", M5_BASE "/tone2.wav"};
+        for (int wi = 0; wi < 2; wi++) {
+            FILE *wf = fopen(wavs[wi], "wb");
+            if (wf) {
+                u8 hdr[44] = {'R','I','F','F', 0x64,0x06,0,0, 'W','A','V','E', 'f','m','t',' ', 16,0,0,0,
+                              1,0, 1,0, 0x40,0x1F,0,0, 0x80,0x3E,0,0, 2,0, 16,0, 'd','a','t','a', 0x40,0x06,0,0};
+                u8 zeros[1600] = {0};
+                fwrite(hdr, 1, sizeof hdr, wf);
+                fwrite(zeros, 1, sizeof zeros, wf);
+                fclose(wf);
+            }
         }
         bool old_mute = A.ql_mute;
         A.ql_mute = true;
@@ -1906,19 +1975,303 @@ static int run_selftest_m5(void) {
         st_key(SDLK_SPACE, SDL_KMOD_NONE);
         on_text(" ");
         st_frames(3);
-        ST_CHECK(A.ql_on && medv_active() && g_mv.r_loop.w > 0);
+        ST_CHECK(A.ql_on && medv_active() && g_mv.r_loop.w > 0 && g_mv.pl);
+        MvPlayer *pl0 = g_mv.pl;
+        for (int k = 0; k < 200 && !g_mv.loaded; k++) { st_frames(1); SDL_Delay(5); }
+        ST_CHECK(g_mv.loaded);
         st_key(SDLK_R, SDL_KMOD_NONE);
         ST_CHECK(A.ql_loop);
         st_frames(1);
         st_mouse(SDL_EVENT_MOUSE_BUTTON_DOWN, g_mv.r_loop.x + g_mv.r_loop.w * 0.5f, g_mv.r_loop.y + g_mv.r_loop.h * 0.5f, SDL_BUTTON_LEFT, 1, 0);
         st_mouse(SDL_EVENT_MOUSE_BUTTON_UP, g_mv.r_loop.x + g_mv.r_loop.w * 0.5f, g_mv.r_loop.y + g_mv.r_loop.h * 0.5f, SDL_BUTTON_LEFT, 1, 0);
         ST_CHECK(!A.ql_loop);
+        // Stepping to a second media file reuses the same mpv instance without blocking teardown/init
+        st_select(p, "tone2.wav");
+        st_frames(2);
+        ST_CHECK(A.ql_on && medv_active() && g_mv.pl == pl0);
+        for (int k = 0; k < 200 && !g_mv.loaded; k++) { st_frames(1); SDL_Delay(5); }
+        ST_CHECK(g_mv.loaded && !strcmp(g_mv.path, M5_BASE "/tone2.wav"));
         st_key(SDLK_ESCAPE, SDL_KMOD_NONE);
-        ST_CHECK(!A.ql_on);
+        ST_CHECK(!A.ql_on && g_mv.state == MV_NONE && !g_mv.tex);
         A.ql_mute = old_mute;
         unlink(M5_BASE "/tone.wav");
+        unlink(M5_BASE "/tone2.wav");
+        { // animated pictures: looping keeps the picture on, and a switch never shows the last file's frame
+            const char *gifs[2] = {M5_BASE "/anim1.gif", M5_BASE "/anim2.gif"};
+            st_write_gif(gifs[0], 0xFF0000);
+            st_write_gif(gifs[1], 0x0000FF);
+            pane_reload(p, NULL, 0, NULL);
+            st_wait();
+            st_select(p, "anim1.gif");
+            st_key(SDLK_SPACE, SDL_KMOD_NONE);
+            on_text(" ");
+            for (int k = 0; k < 400 && !g_mv.has_frame; k++) { st_frames(1); SDL_Delay(5); }
+            int w = 0, h = 0;
+            ST_CHECK(medv_active() && medv_anim() && g_mv.has_frame && medv_dims(&w, &h) && w == 8 && h == 8);
+            u32 c = st_mv_pixel();
+            ST_CHECK((c >> 16 & 0xFF) > 200 && (c & 0xFF) < 60);
+            bool lost = false;
+            for (int k = 0; k < 160; k++) { st_frames(1); lost |= medv_busy() || !medv_dims(&w, &h) || medv_audio_only(); SDL_Delay(5); } // (several loops)
+            ST_CHECK(!lost);
+            MvPlayer *pl1 = g_mv.pl;
+            st_select(p, "anim2.gif");
+            bool seen = false, stale = false;
+            for (int k = 0; k < 400 && !(seen && k > 100); k++) {
+                st_frames(1);
+                if (!strcmp(g_mv.path, gifs[1]) && g_mv.has_frame) { seen = true; stale |= (st_mv_pixel() & 0xFF) < 200; }
+                SDL_Delay(2);
+            }
+            ST_CHECK(seen && !stale && g_mv.pl == pl1);
+            st_key(SDLK_ESCAPE, SDL_KMOD_NONE);
+            unlink(gifs[0]);
+            unlink(gifs[1]);
+        }
+        { // a song with a damaged cover: its icon, not "Loading..." all along nor the last file's picture
+            const char *songs[2] = {M5_BASE "/cover1.flac", M5_BASE "/cover2.flac"}, *png = M5_BASE "/cover.png";
+            u8 px[16 * 16 * 4], pic[4096];
+            memset(px, 0xFF, sizeof px);
+            ST_CHECK(png_write(png, px, 16, 16, NULL, true, 0644));
+            FILE *cf = fopen(png, "rb");
+            u32 n = cf ? (u32)fread(pic, 1, sizeof pic, cf) : 0;
+            if (cf) fclose(cf);
+            unlink(png);
+            st_write_flac(songs[0], pic, n);
+            memset(pic + 8, 0x55, sizeof pic - 8); // (only the signature is left)
+            st_write_flac(songs[1], pic, 64);
+            pane_reload(p, NULL, 0, NULL);
+            st_wait();
+            bool mute = A.ql_mute;
+            A.ql_mute = true;
+            st_select(p, "cover2.flac");
+            ql_toggle();
+            for (int step = 0; step < 3; step++) { // damaged, good, damaged
+                const char *song = songs[step != 1];
+                if (step) st_select(p, song + strlen(M5_BASE "/"));
+                for (int k = 0; k < 400 && !(!strcmp(g_mv.path, song) && g_mv.started && !medv_busy()); k++) { st_frames(1); SDL_Delay(5); }
+                for (int k = 0; k < 20; k++) { st_frames(1); SDL_Delay(5); } // (nothing late changes it)
+                int w = 0, h = 0;
+                ST_CHECK(medv_active() && g_mv.started && !medv_busy() && medv_audio_only() == (step != 1) && medv_dims(&w, &h) == (step == 1));
+                ST_CHECK(g_mv.has_frame == (step == 1));
+            }
+            ql_toggle();
+            A.ql_mute = mute;
+            for (int k = 0; k < 2; k++) unlink(songs[k]);
+        }
+        { // closed again, the preview panel doesn't reuse what was asked for without a thumbnailer
+            const char *gp = M5_BASE "/panel.gif";
+            st_write_gif(gp, 0x00FF00);
+            pane_reload(p, NULL, 0, NULL);
+            st_wait();
+            if (A.preview_on) preview_toggle();
+            st_select(p, "panel.gif");
+            ql_toggle();
+            ST_CHECK(st_wait_cond(c_pv_ready, 3000) && A.pv->no_spawn_thumb);
+            ql_toggle();
+            preview_toggle();
+            st_frames(1);
+            for (int k = 0; k < 400 && A.pv->no_spawn_thumb; k++) { st_frames(1); SDL_Delay(5); }
+            ST_CHECK(A.preview_on && !strcmp(A.pv->path, gp) && !A.pv->no_spawn_thumb);
+            unlink(gp);
+        }
+        { // a video that can't be played: its preview is asked for again as without the player, whose memory goes
+            FILE *bf = fopen(M5_BASE "/broken.mp4", "wb");
+            if (bf) { for (int k = 0; k < 4000; k++) fputs("not a video ", bf); fclose(bf); }
+            pane_reload(p, NULL, 0, NULL);
+            st_wait();
+            if (A.preview_on) preview_toggle();
+            st_select(p, "broken.mp4");
+            st_key(SDLK_SPACE, SDL_KMOD_NONE);
+            on_text(" ");
+            for (int k = 0; k < 400 && !(medv_failed(M5_BASE "/broken.mp4") && A.pv && !strcmp(A.pv->path, M5_BASE "/broken.mp4") && !A.pv->no_spawn_thumb); k++) { st_frames(1); SDL_Delay(5); }
+            ST_CHECK(medv_failed(M5_BASE "/broken.mp4") && !medv_active() && A.pv && !A.pv->no_spawn_thumb);
+            ST_CHECK(!g_mv.tex && mv_idle() && medv_wait_ms() > 0);
+            u32 gen = A.pv_gen;
+            st_frames(5);
+            ST_CHECK(A.pv_gen == gen); // (once)
+            g_mv.idle_since = now_ns() - MV_IDLE_REAP_NS;
+            medv_tick();
+            ST_CHECK(!g_mv.pl);
+            st_frames(2);
+            st_key(SDLK_ESCAPE, SDL_KMOD_NONE);
+            preview_toggle();
+            unlink(M5_BASE "/broken.mp4");
+        }
         pane_reload(p, NULL, 0, NULL);
         st_wait();
+    }
+    { // Quick Look image stepping: wakeup timer, immediate load, neighbor prefetch, LRU cache hit & cleanup
+        u8 *px = xcalloc(128u * 128u * 4u, 1);
+        const char *sp[3] = {M5_BASE "/sprite1.png", M5_BASE "/sprite2.png", M5_BASE "/sprite3.png"};
+        for (int si = 0; si < 3; si++) {
+            for (int k = 0; k < 128 * 128; k++) { px[k * 4] = (u8)(60 + si * 70); px[k * 4 + 1] = 140; px[k * 4 + 2] = 200; px[k * 4 + 3] = 255; }
+            ST_CHECK(png_write(sp[si], px, 128, 128, NULL, true, 0644));
+        }
+        free(px);
+        pane_reload(p, NULL, 0, NULL);
+        st_wait();
+        st_select(p, "sprite1.png");
+        st_key(SDLK_SPACE, SDL_KMOD_NONE);
+        on_text(" ");
+        ST_CHECK(A.ql_on && st_wait_cond(c_pv_ready, 3000) && A.pv->kind == PV_IMAGE && A.pv->src_w == 128 && A.pv->src_h == 128 && A.pv_tex);
+        // Wait for neighbor prefetch to cache sprite2.png, then step onto it and verify single-frame cache hit
+        for (int k = 0; k < 200 && ql_cache_find(sp[1], 0, 128) < 0; k++) { st_frames(1); SDL_Delay(5); }
+        ST_CHECK(ql_cache_find(sp[1], 0, 128) >= 0);
+        st_key(SDLK_DOWN, SDL_KMOD_NONE);
+        st_frames(1);
+        ST_CHECK(A.pv && !strcmp(A.pv->path, sp[1]) && A.pv_tex && !A.pv_due);
+        // Step back up: sprite1.png was demoted into LRU cache, so return is also a single-frame cache hit
+        st_key(SDLK_UP, SDL_KMOD_NONE);
+        st_frames(1);
+        ST_CHECK(A.pv && !strcmp(A.pv->path, sp[0]) && A.pv_tex && !A.pv_due);
+        st_key(SDLK_ESCAPE, SDL_KMOD_NONE);
+        ST_CHECK(!A.ql_on && g_ql_cache_bytes == 0);
+        { // saved again within the same second: the picture kept from before isn't shown
+            ql_toggle();
+            for (int k = 0; k < 200 && ql_cache_find(sp[1], 0, 128) < 0; k++) { st_frames(1); SDL_Delay(5); }
+            int ci = ql_cache_find(sp[1], 0, 128);
+            ST_CHECK(ci >= 0);
+            if (ci >= 0) {
+                struct stat ss;
+                ST_CHECK(stat(sp[1], &ss) == 0);
+                struct timespec tv[2] = {ss.st_atim, ss.st_mtim};
+                tv[1].tv_nsec = tv[1].tv_nsec >= 500000000 ? tv[1].tv_nsec - 1000 : tv[1].tv_nsec + 1000;
+                ST_CHECK(utimensat(AT_FDCWD, sp[1], tv, 0) == 0);
+                PreviewResult *cr = NULL;
+                SDL_Texture *ct = NULL;
+                ST_CHECK(!ql_cache_take(sp[1], ss.st_mtime, 128, &cr, &ct) && ql_cache_find(sp[1], 0, 128) < 0);
+            }
+            // read ahead for a smaller window: not used, neither shown nor kept
+            PreviewResult *lo = xcalloc(1, sizeof *lo);
+            lo->gen = atomic_load(&g_qlpf.session);
+            lo->kind = PV_IMAGE;
+            snprintf(lo->path, sizeof lo->path, "%s", A.pv_want);
+            lo->w = lo->h = 16, lo->src_w = lo->src_h = 128, lo->max_px = 16;
+            lo->rgba = calloc(16 * 16, 4);
+            SDL_Texture *shown = A.pv_tex;
+            A.pv->max_px = 8, A.pv->src_w = 256; // (as if the picture up were coarser still)
+            ql_prefetch_done_cb(lo);
+            ST_CHECK(A.pv_tex == shown && A.pv->w == 128 && ql_cache_find(A.pv_want, 0, 16) < 0);
+            ql_toggle();
+        }
+        { // the ones kept: those nearest the cursor stay, a further one gives way or isn't kept at all
+            A.ql_on = true;
+            ql_cache_clear();
+            const char *nm[4] = {"/q/a", "/q/b", "/q/c", "/q/old"};
+            g_ql_nnear = 3;
+            for (int k = 0; k < 3; k++) snprintf(g_ql_near[k].path, PATH_MAX, "%s", nm[k]);
+            PreviewResult *q = xcalloc(1, sizeof *q);
+            q->kind = PV_IMAGE;
+            q->w = 2600, q->h = 2600; // (two fit)
+            q->src_w = q->src_h = 5200, q->max_px = 2600;
+            #define ST_QPUT(n) do { snprintf(q->path, sizeof q->path, "%s", nm[n]); \
+                ql_cache_put_tex(q, SDL_CreateTexture(A.ren, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_STATIC, q->w, q->h)); } while (0)
+            #define ST_QHAS(n) (ql_cache_find(nm[n], 0, 2600) >= 0)
+            ST_QPUT(3); ST_QPUT(2);
+            ST_CHECK(ST_QHAS(3) && ST_QHAS(2));
+            ST_QPUT(0); // the one not near goes first
+            ST_CHECK(ST_QHAS(0) && ST_QHAS(2) && !ST_QHAS(3));
+            ST_QPUT(1); // then the furthest
+            ST_CHECK(ST_QHAS(0) && ST_QHAS(1) && !ST_QHAS(2));
+            ST_QPUT(2); // nothing nearer goes for it
+            ST_CHECK(ST_QHAS(0) && ST_QHAS(1) && !ST_QHAS(2));
+            q->w = 3000, q->h = 3000; // too big to keep
+            ST_QPUT(0);
+            ST_CHECK(!ST_QHAS(0) && g_ql_cache_bytes <= QL_CACHE_BYTES);
+            #undef ST_QPUT
+            #undef ST_QHAS
+            preview_result_free(q);
+            ql_cache_clear();
+            A.ql_on = false;
+            ST_CHECK(prefetch_ok(sp[0], "png", 1280, QL_CACHE_ITEM_BYTES) && !prefetch_ok(sp[0], "png", 1280, 1000));
+            ST_CHECK(preview_is_quick_ext("/a/b.png") && preview_is_quick_ext("x.JPG") && !preview_is_quick_ext("x.svg") &&
+                     !preview_is_quick_ext("x.gif") && !preview_is_quick_ext("x.mp4") && !preview_is_quick_ext("png"));
+        }
+        for (int si = 0; si < 3; si++) unlink(sp[si]);
+        pane_reload(p, NULL, 0, NULL);
+        st_wait();
+    }
+    { // a large JPEG: as big and as sharp as decoded whole and shrunk, though libjpeg-turbo shrinks it on the way
+        void *tl = dlopen("libturbojpeg.so.0", RTLD_LAZY | RTLD_LOCAL);
+        void *(*tinit)(void);
+        int (*tcomp)(void *, const u8 *, int, int, int, int, u8 **, unsigned long *, int, int, int);
+        int (*tdestroy)(void *);
+        void (*tfree)(u8 *);
+        *(void **)&tinit = tl ? dlsym(tl, "tjInitCompress") : NULL;
+        *(void **)&tcomp = tl ? dlsym(tl, "tjCompress2") : NULL;
+        *(void **)&tdestroy = tl ? dlsym(tl, "tjDestroy") : NULL;
+        *(void **)&tfree = tl ? dlsym(tl, "tjFree") : NULL;
+        if (tinit && tcomp && tdestroy && tfree) {
+            enum { JW = 2700, JH = 1803 };
+            const char *jp = M5_BASE "/large.jpg";
+            u8 *in = xmalloc((size_t)JW * JH * 4), *jb = NULL;
+            for (int y = 0; y < JH; y++)
+                for (int x = 0; x < JW; x++) {
+                    u8 *o = in + ((size_t)y * JW + x) * 4;
+                    o[0] = (u8)(x * 255 / JW), o[1] = (u8)(y * 255 / JH), o[2] = (x / 40 + y / 40) & 1 ? 220 : 40, o[3] = 255;
+                }
+            unsigned long jn = 0;
+            void *th = tinit();
+            ST_CHECK(th && tcomp(th, in, JW, 0, JH, 7, &jb, &jn, 0, 92, 0) == 0); // (RGBA, 4:4:4)
+            FILE *jf = fopen(jp, "wb");
+            if (jf) { fwrite(jb, 1, jn, jf); fclose(jf); }
+            tfree(jb);
+            tdestroy(th);
+            free(in);
+            static const int sizes[] = {1280, 1350, 900, 1000, 256, 2699, 2700, 4096};
+            for (size_t k = 0; k < ARRAY_COUNT(sizes); k++) {
+                int w = 0, h = 0, n = 0, bw = 0, bh = 0;
+                u8 *whole = stbi_load(jp, &w, &h, &n, 4);
+                ST_CHECK(whole && w == JW && h == JH);
+                if (!whole) break;
+                u8 *want = downscale(whole, w, h, sizes[k], &bw, &bh);
+                PreviewResult jr = {.max_px = sizes[k]};
+                ST_CHECK(load_direct_image(&jr, jp, "jpg") && jr.src_w == JW && jr.src_h == JH && jr.w == bw && jr.h == bh);
+                if (jr.rgba && jr.w == bw && jr.h == bh) {
+                    f64 diff = 0;
+                    for (size_t i = 0; i < (size_t)bw * bh * 4; i++) diff += abs(jr.rgba[i] - want[i]);
+                    diff /= (f64)bw * bh * 4;
+                    if (diff >= 3) fprintf(stderr, "JPEG at %d: %.2f off\n", sizes[k], diff);
+                    ST_CHECK(diff < 3);
+                }
+                stbi_image_free(jr.rgba);
+                stbi_image_free(want);
+            }
+            unlink(jp);
+        }
+    }
+    { // Quick Look closes over the preview panel: the picture is read again at the panel's size
+        const char *bp = M5_BASE "/wide.bmp";
+        st_make_bmp(bp, 1500, 1000);
+        pane_reload(p, NULL, 0, NULL);
+        st_wait();
+        st_select(p, "wide.bmp");
+        ST_CHECK(A.preview_on && st_wait_cond(c_pv_ready, 3000) && A.pv->w > 0 && A.pv->w <= preview_max_px());
+        int panel_w = A.pv->w;
+        ql_toggle();
+        for (int k = 0; k < 400 && A.pv->w <= panel_w; k++) { st_frames(1); SDL_Delay(5); }
+        ST_CHECK(A.ql_on && A.pv->w > panel_w);
+        ql_toggle();
+        for (int k = 0; k < 400 && A.pv->w != panel_w; k++) { st_frames(1); SDL_Delay(5); }
+        ST_CHECK(!A.ql_on && A.pv->w == panel_w && A.pv_tex);
+        unlink(bp);
+        pane_reload(p, NULL, 0, NULL);
+        st_wait();
+    }
+    { // a preview still due when the panel / Quick Look closes: nothing keeps the main loop waking
+        A.pv_due = now_ns() + 50000000ull;
+        ST_CHECK(A.preview_on && preview_wait_ms() > 0 && preview_wait_ms() <= 60);
+        ql_toggle();
+        ST_CHECK(A.ql_on && !A.pv_due);
+        A.pv_due = now_ns() + 50000000ull;
+        ql_toggle();
+        ST_CHECK(!A.ql_on && !A.pv_due && preview_wait_ms() == 0);
+        A.pv_due = 1;
+        preview_toggle();
+        ST_CHECK(!A.preview_on && !A.pv_due && preview_wait_ms() == 0);
+        A.pv_due = 1; // (whatever sets it)
+        ST_CHECK(preview_wait_ms() == 0);
+        preview_toggle();
+        st_wait_cond(c_pv_ready, 3000);
     }
     st_key(SDLK_I, SDL_KMOD_CTRL);
     ST_CHECK(!A.preview_on && !A.pv_media);
@@ -2099,6 +2452,33 @@ static int run_selftest_m6(void) {
         st_shot("tab-pills-light");
         g_theme_cur = th;
         theme_apply();
+        { // the box around them stays inside its row and clear of +, which stays clear of split; the row is below the
+          // window buttons, so it's as wide as the panel; tabs opened in a wide window shrink with it
+            char *tbe = getenv("FE_TITLE_BAR") ? strdup(getenv("FE_TITLE_BAR")) : NULL;
+            setenv("FE_TITLE_BAR", "default", 1);
+            titlebar_apply();
+            int w0 = A.W;
+            while (panel_ntabs(pn) < 12) tab_new_in(pn, M6_BASE, panel_end_index(pn), false);
+            st_wait();
+            const int widths[] = {1600, 1100, 760};
+            for (size_t i = 0; i < ARRAY_COUNT(widths); i++) {
+                A.W = (int)roundf(S((f32)widths[i]));
+                layout();
+                Tab *first = panel_tab(pn, 0), *last = panel_tab(pn, -1);
+                f32 pad = roundf(TAB_BOX_PAD), end = last->r.x + last->r.w + pad;
+                ST_CHECK(first->r.x - pad >= pn->bar.x + S(5));
+                ST_CHECK(end + S(3) <= pn->plus.x && pn->plus.x + pn->plus.w <= pn->splitbtn.x);
+                ST_CHECK(A.r_wctl.w > 0 && pn->splitbtn.x + pn->splitbtn.w > pn->bar.x + pn->bar.w - S(10));
+                ST_CHECK(fabsf((pn->splitbtn.y + pn->splitbtn.h * 0.5f) - (pn->plus.y + pn->plus.h * 0.5f)) <= 1.f);
+                if (i == 2) st_shot("tab-pills-narrow");
+            }
+            A.W = w0;
+            if (tbe) setenv("FE_TITLE_BAR", tbe, 1);
+            else unsetenv("FE_TITLE_BAR");
+            free(tbe);
+            titlebar_apply();
+            layout();
+        }
         st_mouse(SDL_EVENT_MOUSE_MOTION, A.r_content.x + S(300), A.r_content.y + S(300), 0, 0, 0);
         while (A.ntabs > nt) { st_key(SDLK_W, SDL_KMOD_CTRL); st_wait(); }
         opt_choice_set(OPT_TAB_STYLE, TABS_CARDS);
@@ -8681,9 +9061,17 @@ static void st_setup_m10(void) {
           "[1] Log In Anyway\\n[2] Cancel Login\\nChoice: '; read c; [ \"$c\" = 1 ] || { echo \"gio: $2: Login dialog cancelled\"; exit 2; };; esac\n"
           "case \"$2\" in *secure*|*newhost*) printf 'Authentication Required\\nEnter password for \\\"x\\\" on box:\\nPassword: '; read pw;\n"
           "  if [ \"$pw\" != s3cret ]; then printf 'Password: '; read pw; [ \"$pw\" = s3cret ] || { echo \"gio: $2: Failed to mount: Permission denied\"; exit 2; }; fi;; esac\n"
+          "case \"$2\" in *pin-*)\n" // pin-*.lan: named as GVfs does (port, share, TLS), with a folder films in it
+          "  s=${2%%://*}; r=${2#*://}; au=${r%%/*}; pa=${r#*/}; u=; case \"$au\" in *@*) u=,user=${au%@*};; esac\n"
+          "  hp=${au#*@}; h=${hp%%:*}; po=; case \"$hp\" in *:*) po=,port=${hp##*:};; esac\n"
+          "  case \"$h\" in pin-slow.lan) sleep 0.6;; pin-moved.lan) h=pin-elsewhere.lan;; esac\n"
+          "  case $s in smb) n=smb-share:server=$h,share=${pa%%/*}$u;; davs) n=dav:host=$h,ssl=true$u,prefix=%2Fdav;; dav) n=dav:host=$h$u,prefix=%2Fdav;; *) n=$s:host=$h$po$u;; esac\n"
+          "  mkdir -p \"" M10_BASE "/gvfs/$n/films\"; exit 0;;\n"
+          "esac\n"
           "h=$(echo \"$2\" | sed -E 's|^[a-z]+://([^@/]*@)?([^:/]*).*|\\2|')\n"
           "s=$(echo \"$2\" | sed -E 's|^([a-z]+)://.*|\\1|')\n"
           "mkdir -p \"" M10_BASE "/gvfs/$s:host=$h,user=me\"\n"
+          "[ \"$h\" = secure-vault.lan ] && { mkdir -p \"" M10_BASE "/gvfs/$s:host=$h,user=me/projects\"; : > \"" M10_BASE "/gvfs/$s:host=$h,user=me/projects/hello.txt\"; }\n"
           "exit 0\n", f);
     fclose(f);
     chmod(M10_BASE "/tools/lsblk", 0755);
@@ -8804,6 +9192,17 @@ static Tab *st_tab_at(const char *path) {
 }
 
 static bool st_settings_saved(void) { return !settings_save_busy(); }
+
+static int st_pin_row(const char *path) { // a Quick Access pin's row
+    for (int k = 0; k < A.nplaces; k++) if (A.places[k].group >= 0 && !strcmp(A.places[k].path, path)) return k;
+    return -1;
+}
+
+static void st_pin_click(int row, int button) {
+    Rect r = place_rect(row);
+    st_mouse(SDL_EVENT_MOUSE_BUTTON_DOWN, r.x + S(40), r.y + r.h * 0.5f, button, 1, 0);
+    st_mouse(SDL_EVENT_MOUSE_BUTTON_UP, r.x + S(40), r.y + r.h * 0.5f, button, 1, 0);
+}
 
 static int run_selftest_m10(void) {
     st_wait();
@@ -9912,6 +10311,125 @@ static int run_selftest_m10(void) {
         net_connect_saved(vi);
         for (int k = 0; k < 600 && A.dev_busy; k++) { st_frames(1); SDL_Delay(5); ST_CHECK(g_sheet.kind != SHEET_SECRET); if (g_sheet.kind == SHEET_SECRET) break; }
         ST_CHECK(st_exists(M10_BASE "/gvfs/sftp:host=secure-vault.lan,user=me"));
+        { // a pinned folder on a server that isn't connected (after a reboot): a click connects and opens that folder
+            const char *pinned = M10_BASE "/gvfs/sftp:host=secure-vault.lan,user=me/projects";
+            pin_toggle(pinned);
+            if (system("rm -rf " M10_BASE "/gvfs/*")) {}
+            #define ST_PIN_IDLE() do { \
+                for (int k = 0; k < 900 && A.dev_busy; k++) { st_frames(1); SDL_Delay(5); if (g_sheet.kind == SHEET_SECRET) break; } \
+                ST_CHECK(g_sheet.kind != SHEET_SECRET && !A.dev_busy); st_wait(); } while (0)
+            #define ST_PIN_OFF() do { if (system("rm -rf " M10_BASE "/gvfs/*")) {} \
+                pane_navigate(active_pane(), M10_BASE, false); st_wait(); \
+                for (int k = 0; k < 400 && A.dev_scanning; k++) { st_frames(1); SDL_Delay(5); } \
+                A.nnets = 0; init_places(); st_frames(2); } while (0)
+            ST_PIN_OFF();
+            int pi = st_pin_row(pinned);
+            ST_CHECK(pi >= 0);
+            if (pi >= 0) {
+                PlaceIcon want = place_icon_of(&A.places[pi]);
+                st_pin_click(pi, SDL_BUTTON_LEFT); // the keyring's password, nothing asked
+                ST_PIN_IDLE();
+                ST_CHECK(st_exists(pinned) && !strcmp(active_pane()->path, pinned) && st_select(active_pane(), "hello.txt"));
+                ST_CHECK(active_pane()->place_icon.valid && active_pane()->place_icon.kind == want.kind);
+                // the middle button: a new tab behind this one, "Open in new tab": one in front
+                for (int way = 0; way < 2; way++) {
+                    ST_PIN_OFF();
+                    int nt0 = A.ntabs, cur0 = A.cur;
+                    pi = st_pin_row(pinned);
+                    if (way == 0) st_pin_click(pi, SDL_BUTTON_MIDDLE);
+                    else { A.menu_place = pi; do_action(active_pane(), ACT_PLACE_NEW_TAB); }
+                    A.dev_open_tab = true; // (a drive being mounted meanwhile keeps its own)
+                    ST_PIN_IDLE();
+                    ST_CHECK(A.dev_open_tab);
+                    A.dev_open_tab = false;
+                    ST_CHECK(A.ntabs == nt0 + 1 && (way == 0) == (A.cur == cur0) && !strcmp(A.tabs[cur0 + 1]->pane[0].path, pinned) &&
+                             A.tabs[cur0 + 1]->pane[0].place_icon.valid);
+                    if (A.ntabs == nt0 + 1) tab_close(cur0 + 1);
+                }
+            }
+            pin_toggle(pinned);
+        }
+        { // which server, share, port and encryption: those of the pinned folder, or none
+            static const struct { const char *saved, *pin, *mounted; } tc[] = {
+                {"smb://me@pin-nas.lan/", "smb-share:server=pin-nas.lan,share=media,user=me", "smb://me@pin-nas.lan/media/"},
+                {"smb://pin-nas.lan/music/", "smb-share:server=pin-nas.lan,share=media", NULL},
+                {"smb://pin-nas.lan/", "smb-share:server=pin-nas.lan,share=media,user=me", "smb://me@pin-nas.lan/media/"},
+                {"sftp://me@pin-box.lan/", "sftp:host=pin-box.lan,port=2222,user=me", "sftp://me@pin-box.lan:2222/"}, // (as an unsaved one)
+                {"sftp://me@pin-box.lan:22/", "sftp:host=pin-box.lan,user=me", "sftp://me@pin-box.lan:22/"},
+                {"davs://me@pin-dav.lan/dav/files/me/", "dav:host=pin-dav.lan,ssl=true,user=me,prefix=%2Fdav", "davs://me@pin-dav.lan/dav/files/me/"},
+                {"dav://me@pin-dav.lan/dav/", "dav:host=pin-dav.lan,ssl=true,user=me,prefix=%2Fdav", NULL},
+                {"davs://me@pin-dav.lan/other/", "dav:host=pin-dav.lan,ssl=true,user=me,prefix=%2Fdav", NULL},
+                {"ftps://me@pin-ftp.lan/", "ftp:host=pin-ftp.lan,user=me", NULL},
+                {"sftp://you@pin-box.lan/", "sftp:host=pin-box.lan,user=me%40corp", "sftp://me%40corp@pin-box.lan/"}, // (unsaved, its name decoded)
+                {"sftp://me@pin-moved.lan/", "sftp:host=pin-moved.lan,user=me", "sftp://me@pin-moved.lan/"}, // (another mount appears: not opened)
+            };
+            for (size_t c = 0; c < ARRAY_COUNT(tc); c++) {
+                ST_PIN_OFF();
+                unlink(M10_BASE "/tools/log");
+                net_server_save("pin-test", tc[c].saved, "");
+                int si = A.nservers - 1;
+                char pp[PATH_MAX], at[PATH_MAX], line[1024], addr[1024] = "";
+                snprintf(pp, sizeof pp, "%s/gvfs/%s/films", M10_BASE, tc[c].pin);
+                snprintf(at, sizeof at, "%s", active_pane()->path);
+                Place pl = {.group = 0};
+                bool started = net_connect_gvfs_path(&pl, pp, false, true);
+                ST_PIN_IDLE();
+                FILE *lf = fopen(M10_BASE "/tools/log", "r");
+                while (lf && fgets(line, sizeof line, lf)) if (!strncmp(line, "gio mount ", 10)) snprintf(addr, sizeof addr, "%.*s", (int)strcspn(line + 10, "\n"), line + 10);
+                if (lf) fclose(lf);
+                bool ok = started == (tc[c].mounted != NULL) && !strcmp(addr, tc[c].mounted ? tc[c].mounted : "");
+                bool opened = started && !strstr(tc[c].saved, "pin-moved");
+                if (opened && !strstr(tc[c].saved, ":22/") && !strstr(tc[c].pin, "%40")) ok = ok && !strcmp(active_pane()->path, pp);
+                if (!opened) ok = ok && !strcmp(active_pane()->path, at);
+                if (started && !opened) ok = ok && strstr(A.toast, "isn't on it");
+                if (!ok) fprintf(stderr, "PIN %s with %s: %s, at %s, \"%s\"\n", tc[c].pin, tc[c].saved, addr, active_pane()->path, A.toast);
+                ST_CHECK(ok);
+                net_server_forget(si);
+            }
+            // clicked again while it connects: said so, and only one connection; a password typed meanwhile gets its own
+            ST_PIN_OFF();
+            unlink(M10_BASE "/tools/log");
+            int b0 = A.dev_busy;
+            Place pl = {.group = 0};
+            const char *slow = M10_BASE "/gvfs/sftp:host=pin-slow.lan,user=me/films";
+            ST_CHECK(net_connect_gvfs_path(&pl, slow, false, true) && A.dev_busy == b0 + 1);
+            ST_CHECK(net_connect_gvfs_path(&pl, slow, false, true) && A.dev_busy == b0 + 1 && strstr(A.toast, "Still connecting to pin-slow.lan"));
+            dev_start_net("sftp://me@pin-slow.lan/", "me", "", "typed", false, false);
+            ST_CHECK(A.dev_busy == b0 + 2 && g_net_njobs == 2);
+            ST_PIN_IDLE();
+            ST_CHECK(g_net_njobs == 0);
+            ST_PIN_OFF();
+            ST_CHECK(net_connect_gvfs_path(&pl, slow, false, true)); // (and it can be tried again)
+            ST_PIN_IDLE();
+            ST_CHECK(!strcmp(active_pane()->path, slow));
+            ST_PIN_OFF();
+            #undef ST_PIN_IDLE
+            #undef ST_PIN_OFF
+        }
+        { // GVfs's bridge isn't running (nothing in the mount table): a pin in its folder still shows, a missing local one doesn't
+            const char *om = getenv("FE_MOUNTS");
+            char *old_mounts = om ? strdup(om) : NULL;
+            unsetenv("FE_GVFS_DIR");
+            setenv("FE_MOUNTS", "/dev/null", 1);
+            char gv[PATH_MAX], pin[PATH_MAX * 2], beside[PATH_MAX * 2];
+            gvfs_dir(gv, sizeof gv);
+            snprintf(pin, sizeof pin, "%s/sftp:host=no-bridge.lan,user=me/films", gv);
+            snprintf(beside, sizeof beside, "%s-not/films", gv);
+            pin_toggle(pin);
+            pin_toggle(beside);
+            init_places();
+            for (int k = 0; k < 400 && (g_pins_busy || st_pin_row(beside) >= 0); k++) { st_frames(1); SDL_Delay(5); }
+            ST_CHECK(st_pin_row(pin) >= 0);
+            ST_CHECK(st_pin_row(beside) < 0);
+            pin_toggle(pin);
+            pin_toggle(beside);
+            if (old_mounts) setenv("FE_MOUNTS", old_mounts, 1);
+            else unsetenv("FE_MOUNTS");
+            free(old_mounts);
+            setenv("FE_GVFS_DIR", M10_BASE "/gvfs", 1);
+            init_places();
+            st_wait();
+        }
         // a stale keyring password: asked once ("not accepted"), cancel = no login
         sf = fopen(vs, "w");
         if (sf) { fputs("old", sf); fclose(sf); }

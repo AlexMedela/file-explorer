@@ -713,6 +713,9 @@ static struct {
     int ql_volume;               //   the player's volume, 0-100 (remembered)
     bool ql_mute;
     bool ql_loop;                //   loop video / audio playback (remembered)
+    bool ql_key_repeat;          //   last Quick Look arrow step was a key repeat
+    int ql_step_dir;             //   +1 or -1: Quick Look navigation direction (biases prefetch)
+    u64 ql_hold_until;           //   keep previous image up briefly while next image decodes
     f32 preview_w; // logical px
     f32 side_w;    // sidebar width, logical px (drag its edge)
     Rect r_sdiv;   // the sidebar's draggable edge
@@ -1292,23 +1295,29 @@ static void col_toggle(int id) {
     A.settings_dirty = true;
 }
 
+#define TAB_BOX_PAD S(10) // Tab style Pills: the box around the tabs, left and right of them
+
 static void layout_panel(Panel *pn, Rect r) {
     pn->area = r;
     TabBands bands = tab_bands(r.y, S(1.f), panel_ntabs(pn), r.w);
     f32 tb = bands.tabs_h;
     pn->bar = (Rect){r.x, bands.tabs_y, r.w, tb};
-    f32 bw = roundf(S(26)), by = bands.tabs_y + roundf(S(6));
-    f32 right = r.x + header_available_width(r.x, r.y, r.w); // a panel at the top right ends its tabs before the window buttons
+    bool pills = A.tab_style == TABS_PILLS;
+    f32 bw = roundf(S(26)), by = bands.tabs_y + (pills ? roundf((tb - bw) * 0.5f) : roundf(S(6)));
+    // a panel at the top right ends its tabs before the window buttons (pills are in the row below them: full width)
+    f32 right = r.x + header_available_width(r.x, bands.tabs_y, r.w);
     f32 split_x = right - bw - roundf(S(6));
     pn->splitbtn = tb ? (Rect){split_x, by, bw, bw} : (Rect){0};
     int n = panel_ntabs(pn);
-    bool pills = A.tab_style == TABS_PILLS;
     f32 gap = pills ? roundf(S(4)) : 0; // (cards touch: the open one's flares cover the seams)
-    f32 x0 = r.x + roundf(S(6));
+    f32 pad = pills ? roundf(TAB_BOX_PAD) : 0; // the box around the pills reaches this far past the first and the last
+    f32 x0 = r.x + roundf(S(6)) + pad;
     // Measure against the would-be split button even when the band is hidden: tabs_w decides whether a new tab fits.
-    f32 avail = split_x - roundf(S(6)) - (bw + roundf(S(4))) - x0;
+    f32 avail = split_x - roundf(S(6)) - (bw + roundf(S(4))) - pad - x0;
     pn->tabs_w = avail;
-    f32 tw = n ? MAX(roundf(S(48)), MIN(roundf(S(200)), roundf((avail - gap * (f32)(n - 1)) / (f32)n))) : 0;
+    // many tabs, then a narrower window: they shrink to this (pills down to their icon; with more than fit then, the row
+    // still runs on under the + button)
+    f32 tw = n ? MAX(roundf(S(pills ? 30 : 48)), MIN(roundf(S(200)), floorf((avail - gap * (f32)(n - 1)) / (f32)n))) : 0;
     f32 group = n ? tw * (f32)n + gap * (f32)(n - 1) : 0;
     if (pills) x0 = MAX(x0, MIN(roundf(r.x + (right - r.x - group) * 0.5f), x0 + avail - group)); // centred, clear of + and split
     Rect body = {r.x, bands.content_y, r.w, r.h - (bands.content_y - r.y)};
@@ -1342,7 +1351,7 @@ static void layout_panel(Panel *pn, Rect r) {
     }
     // + : a round button after the last tab, centred on the tab labels (clear of the active tab's flare)
     f32 ps = roundf(S(26)), pcy = pills ? bands.tabs_y + tb * 0.5f : bands.tabs_y + roundf(S(6)) + (tb - roundf(S(6))) * 0.5f;
-    pn->plus = tb ? (Rect){MIN(x0 + group + roundf(S(10)), pn->splitbtn.x - ps - roundf(S(4))), roundf(pcy - ps * 0.5f), ps, ps} : (Rect){0};
+    pn->plus = tb ? (Rect){MIN(x0 + group + (pills ? pad + roundf(S(6)) : roundf(S(10))), pn->splitbtn.x - ps - roundf(S(4))), roundf(pcy - ps * 0.5f), ps, ps} : (Rect){0};
 }
 
 static void layout_node(Node *n, Rect r) {
@@ -2445,8 +2454,10 @@ static bool path_is_remote(const char *path) {
     for (int i = 0; i < g_nremote; i++) {
         if (path_identity_matches(path, g_remote[i], false)) return true;
     }
-    const char *gv = getenv("FE_GVFS_DIR"); // tests
-    return gv && gv[0] && !strncmp(path, gv, strlen(gv));
+    char gv[PATH_MAX]; // GVfs's folder, also while its FUSE bridge isn't running (so not in the mount table): pins in it stay
+    gvfs_dir(gv, sizeof gv);
+    size_t l = strlen(gv);
+    return !strncmp(path, gv, l) && (!path[l] || path[l] == '/');
 }
 
 // Inside a connected phone or camera (they have no trash).
@@ -2785,6 +2796,16 @@ static void open_folder(const char *path) {
 static const char *place_open_path(const Place *p, char *buf, size_t cap); // remote servers
 static void net_server_folder(const char *uri, const char *mount, char *out, size_t cap); // remote servers
 
+// A pinned folder on a network mount that isn't there (yet): what to open once its server is connected.
+struct NetPin {
+    char root[PATH_MAX]; // the mount's folder in the FUSE bridge
+    char sub[PATH_MAX];  // the folder in it ("": the mount itself)
+    PlaceIcon icon;
+    bool new_tab, activate;
+};
+static DevJob *g_net_jobs[16]; // the server connections being made
+static int g_net_njobs;
+
 // A disc or disk image a loop device can show (.iso, .img): "Mount" in its menu.
 static bool is_disc_image(const char *name) {
     const char *dot = strrchr(name, '.');
@@ -2975,27 +2996,46 @@ static void dev_job_done(void *arg) {
         const NetMount *now = j->nets; // (read by the job, see dev_job)
         int n = j->nets ? j->nnets : 0;
         const char *open = NULL;
-        for (int k = 0; k < n && !open; k++) {
-            bool old = false;
-            for (int m = 0; m < A.nnets; m++) old |= !strcmp(A.nets[m].path, now[k].path);
-            if (!old) open = now[k].path;
+        if (j->pin) { // a pinned folder: the mount it's on, never another one
+            int k = net_pin_mount(j->pin, now, n);
+            if (k >= 0) open = now[k].path;
         }
-        for (int k = 0; k < n && !open; k++)
-            if (net_server_is_mount(j->target, now[k].path)) open = now[k].path; // already connected (or reconnected)
-        if (open) {
+        for (int pass = 0; pass < 3 && !open && !j->pin; pass++)
+            for (int k = 0; k < n && !open; k++) {
+                bool old = false;
+                for (int m = 0; m < A.nnets; m++) old |= !strcmp(A.nets[m].path, now[k].path);
+                bool match = net_server_is_mount(j->target, now[k].path);
+                if ((pass == 0 && !old && match) || (pass == 1 && match) || (pass == 2 && !old)) open = now[k].path;
+            }
+        if (open && j->pin) {
+            const NetPin *pin = j->pin;
+            char dir[PATH_MAX * 2];
+            snprintf(dir, sizeof dir, "%s%s%s", open, pin->sub[0] ? "/" : "", pin->sub);
+            nets_apply(now, n);
+            init_places();
+            if (pin->new_tab) tab_new_with_icon_source(dir, A.cur + 1, pin->activate, &pin->icon);
+            else open_folder_with_icon_source(dir, pin->icon.valid ? &pin->icon : NULL);
+        } else if (open) {
             char dir[PATH_MAX];
             net_server_folder(j->target, open, dir, sizeof dir); // the folder in the address, not the server's root
             open_folder(dir);
         } else if (!j->fuse_ok) toast("Connected, but GVfs's file bridge (gvfsd-fuse) isn't running, so its files can't be shown");
+        else if (j->pin) toast("Connected, but the folder pinned as \xE2\x80\x9C%s\xE2\x80\x9D isn't on it", path_basename(j->pin->sub[0] ? j->pin->sub : j->pin->root));
         else toast("Connected");
         devices_refresh(); // the Network section shows it
     }
-    A.dev_open_tab = false;
+    for (int k = 0; k < g_net_njobs; k++)
+        if (g_net_jobs[k] == j) { g_net_jobs[k] = g_net_jobs[--g_net_njobs]; break; }
+    if (j->kind != DEV_NET_MOUNT || j->phone) { // (a server's say where to open themselves: a drive or phone may still be waiting)
+        A.dev_open_tab = false;
+        A.dev_place_icon = (PlaceIcon){0};
+    }
     if (j->kind == DEV_NET_MOUNT || j->kind == DEV_OWN_MOUNT) {
         pthread_mutex_destroy(&j->qmtx);
         pthread_cond_destroy(&j->qcond);
     }
     free(j->nets);
+    free(j->pin);
     free(j);
     devices_refresh();
 }
@@ -3263,20 +3303,209 @@ static void net_server_forget(int i) {
     A.settings_dirty = true;
 }
 
-static void dev_start_net(const char *uri, const char *user, const char *domain, const char *password, bool lookup, bool store) {
+// saved: the saved server's address when uri isn't quite it (NULL: it is, or none). pin: the folder to open (taken over,
+// NULL: the one in the address). A second click while the same address is connecting doesn't connect twice, unless it
+// brings a password (the first one may have been wrong).
+static void dev_start_net_ex(const char *uri, const char *saved, const char *user, const char *domain, const char *password,
+                             bool lookup, bool store, NetPin *pin) {
+    for (int k = 0; k < g_net_njobs && !(password && password[0]); k++)
+        if (!strcmp(g_net_jobs[k]->target, uri)) {
+            NetAddr a;
+            toast("Still connecting to %s\xE2\x80\xA6", net_parse(uri, &a) ? a.host : uri);
+            free(pin);
+            return;
+        }
     DevJob *j = xcalloc(1, sizeof *j);
     j->lookup_secret = lookup;
     j->store_secret = store;
     j->kind = DEV_NET_MOUNT;
     snprintf(j->target, sizeof j->target, "%s", uri);
+    snprintf(j->saved_uri, sizeof j->saved_uri, "%s", saved ? saved : "");
     snprintf(j->user, sizeof j->user, "%s", user ? user : "");
     snprintf(j->domain, sizeof j->domain, "%s", domain ? domain : "");
     snprintf(j->password, sizeof j->password, "%s", password ? password : "");
+    j->pin = pin;
     pthread_mutex_init(&j->qmtx, NULL);
     pthread_cond_init(&j->qcond, NULL);
     j->open_after = true;
+    if (g_net_njobs < (int)ARRAY_COUNT(g_net_jobs)) g_net_jobs[g_net_njobs++] = j;
     A.dev_busy++;
     pool_submit(dev_job, j);
+}
+
+static void dev_start_net(const char *uri, const char *user, const char *domain, const char *password, bool lookup, bool store) {
+    dev_start_net_ex(uri, NULL, user, domain, password, lookup, store, NULL);
+}
+
+static bool net_gvfs_kv(const char *comp, const char *key, char *out, size_t cap) {
+    const char *c = strchr(comp, ':');
+    if (!c) return false;
+    size_t kl = strlen(key);
+    for (const char *p = c + 1; *p;) {
+        const char *comma = strchr(p, ','), *end = comma ? comma : p + strlen(p);
+        const char *eq = memchr(p, '=', (size_t)(end - p));
+        if (eq && (size_t)(eq - p) == kl && !strncasecmp(p, key, kl)) {
+            url_dec(out, cap, eq + 1, (size_t)(end - eq - 1));
+            return out[0] != 0;
+        }
+        p = comma ? comma + 1 : end;
+    }
+    return false;
+}
+
+static bool net_gvfs_split(const char *path, char *mount_root, size_t mcap, char *sub, size_t scap) {
+    char gdir[PATH_MAX];
+    gvfs_dir(gdir, sizeof gdir);
+    size_t gl = strlen(gdir);
+    if (!gl || strncmp(path, gdir, gl) != 0 || path[gl] != '/' || !path[gl + 1]) return false;
+    const char *comp = path + gl + 1;
+    if (!strchr(comp, ':') || phone_kind(comp)) return false;
+    const char *slash = strchr(comp, '/');
+    if (slash) {
+        snprintf(mount_root, mcap, "%.*s", (int)(slash - path), path);
+        const char *s = slash + 1;
+        while (*s == '/') s++;
+        snprintf(sub, scap, "%s", s);
+        for (size_t l = strlen(sub); l && sub[l - 1] == '/'; l--) sub[l - 1] = 0;
+    } else {
+        snprintf(mount_root, mcap, "%s", path);
+        if (scap) sub[0] = 0;
+    }
+    return true;
+}
+
+// What tells one connection from another, from an address or from the name of a GVfs mount: the same way for both.
+typedef struct {
+    char scheme[8], host[256], port[8], user[128], domain[128]; // (port: the protocol's own when none is given)
+    char share[256]; // SMB
+    char dir[512];   // WebDAV, NFS: the folder it starts at, without slashes around it
+} NetId;
+
+static void net_id_finish(NetId *id) {
+    size_t l = strlen(id->host);
+    if (l > 2 && id->host[0] == '[' && id->host[l - 1] == ']') { memmove(id->host, id->host + 1, l - 2); id->host[l - 2] = 0; } // IPv6
+    for (int i = 0; i < NET_PROTO_COUNT && !id->port[0]; i++)
+        if (!strcmp(g_net_protos[i].scheme, id->scheme)) snprintf(id->port, sizeof id->port, "%d", g_net_protos[i].port);
+    size_t skip = strspn(id->dir, "/");
+    memmove(id->dir, id->dir + skip, strlen(id->dir + skip) + 1);
+    for (l = strlen(id->dir); l && id->dir[l - 1] == '/'; l--) id->dir[l - 1] = 0;
+}
+
+static void net_addr_id(const NetAddr *a, NetId *id) {
+    memset(id, 0, sizeof *id);
+    snprintf(id->scheme, sizeof id->scheme, "%s", g_net_protos[a->proto].scheme);
+    snprintf(id->host, sizeof id->host, "%s", a->host);
+    snprintf(id->port, sizeof id->port, "%s", a->port);
+    snprintf(id->user, sizeof id->user, "%s", a->user);
+    snprintf(id->domain, sizeof id->domain, "%s", a->domain);
+    const char *d = a->path + strspn(a->path, "/");
+    if (!strcmp(id->scheme, "smb")) snprintf(id->share, sizeof id->share, "%.*s", (int)strcspn(d, "/"), d);
+    else if (!strncmp(id->scheme, "dav", 3) || !strcmp(id->scheme, "nfs")) snprintf(id->dir, sizeof id->dir, "%s", d);
+    net_id_finish(id);
+}
+
+// "sftp:host=box,port=2222,user=me", "smb-share:server=nas,share=media", "dav:host=cloud,ssl=true,prefix=%2Fdav"
+static bool net_gvfs_id(const char *mount_root, NetId *id) {
+    const char *comp = path_basename(mount_root), *colon = strchr(comp, ':');
+    char type[32], ssl[8] = "";
+    if (!colon) return false;
+    memset(id, 0, sizeof *id);
+    snprintf(type, sizeof type, "%.*s", (int)(colon - comp), comp);
+    net_gvfs_kv(comp, "ssl", ssl, sizeof ssl);
+    if (!strcmp(type, "smb-share")) snprintf(type, sizeof type, "smb");
+    else if (!strcmp(type, "dav") && !strcasecmp(ssl, "true")) snprintf(type, sizeof type, "davs");
+    bool known = false;
+    for (int i = 0; i < NET_PROTO_COUNT; i++) known |= !strcmp(g_net_protos[i].scheme, type);
+    if (!known) return false;
+    snprintf(id->scheme, sizeof id->scheme, "%s", type);
+    if (!net_gvfs_kv(comp, "host", id->host, sizeof id->host) && !net_gvfs_kv(comp, "server", id->host, sizeof id->host)) return false;
+    net_gvfs_kv(comp, "port", id->port, sizeof id->port);
+    net_gvfs_kv(comp, "user", id->user, sizeof id->user);
+    net_gvfs_kv(comp, "domain", id->domain, sizeof id->domain);
+    net_gvfs_kv(comp, "share", id->share, sizeof id->share);
+    net_gvfs_kv(comp, "prefix", id->dir, sizeof id->dir);
+    net_id_finish(id);
+    return true;
+}
+
+static bool net_id_same_server(const NetId *a, const NetId *b) {
+    return !strcmp(a->scheme, b->scheme) && !strcasecmp(a->host, b->host) && !strcmp(a->port, b->port);
+}
+
+// The mount a pinned folder is on: by name, else the same connection called a little differently (nothing else: the
+// same folder on another server or share isn't the one that was pinned). Also runs on the job's thread.
+static int net_pin_mount(const NetPin *pin, const NetMount *nets, int n) {
+    for (int k = 0; k < n; k++) if (!strcmp(nets[k].path, pin->root)) return k;
+    NetId want, id;
+    if (!net_gvfs_id(pin->root, &want)) return -1;
+    for (int k = 0; k < n; k++)
+        if (net_gvfs_id(nets[k].path, &id) && net_id_same_server(&id, &want) && !strcasecmp(id.share, want.share) &&
+            !strcmp(id.dir, want.dir) && (!want.user[0] || !strcmp(id.user, want.user))) return k;
+    return -1;
+}
+
+// The saved server a GVfs mount belongs to, -1: none. Port and encryption have to be the same; what only one of them
+// says (a user, an SMB share) doesn't count against it, but another one that agrees wins.
+static int net_server_match_gvfs(const char *mount_root) {
+    NetId m, id;
+    if (!net_gvfs_id(mount_root, &m)) return -1;
+    int best = -1, best_score = 0;
+    for (int i = 0; i < A.nservers; i++) {
+        NetAddr a;
+        if (!net_parse(A.servers[i].uri, &a)) continue;
+        net_addr_id(&a, &id);
+        if (!net_id_same_server(&id, &m)) continue;
+        if (m.user[0] && id.user[0] && strcmp(m.user, id.user)) continue;
+        if (m.share[0] && id.share[0] && strcasecmp(m.share, id.share)) continue;
+        size_t dl = strlen(m.dir); // (GVfs starts at the server's topmost WebDAV folder: the address may point below it)
+        if (dl && (strncmp(id.dir, m.dir, dl) || (id.dir[dl] && id.dir[dl] != '/'))) continue;
+        int score = 1;
+        if (m.user[0] && id.user[0]) score += 4;
+        if (m.share[0] && id.share[0]) score += 2;
+        if (score > best_score) { best_score = score; best = i; }
+    }
+    return best;
+}
+
+// A pinned folder inside an unmounted GVfs network mount (e.g. after a reboot): auto-connect using its saved server
+// (and keyring password if stored), then open the exact pinned subfolder. An SFTP server that isn't saved is connected
+// to as well (a key, or a password that's asked for). Returns true if it's being connected to.
+static bool net_connect_gvfs_path(const Place *place, const char *path, bool new_tab, bool activate) {
+    char mount_root[PATH_MAX], sub[PATH_MAX], uri[1600];
+    if (!net_gvfs_split(path, mount_root, sizeof mount_root, sub, sizeof sub)) return false;
+    for (int k = 0; k < A.nnets; k++)
+        if (!strcmp(A.nets[k].path, mount_root)) return false; // already mounted: navigate directly
+    NetId m;
+    if (!net_gvfs_id(mount_root, &m)) return false;
+    NetAddr a = {0};
+    int si = net_server_match_gvfs(mount_root);
+    const char *saved = NULL, *name = m.host;
+    if (si >= 0) { // its address, with what the mount says and it doesn't: "smb://nas/" has no share to connect to
+        if (!net_parse(A.servers[si].uri, &a)) return false;
+        name = A.servers[si].name;
+        snprintf(uri, sizeof uri, "%s", A.servers[si].uri);
+        bool add_user = m.user[0] && !a.user[0], add_share = m.share[0] && !a.path[strspn(a.path, "/")];
+        if (add_user) snprintf(a.user, sizeof a.user, "%s", m.user);
+        if (add_user && !a.domain[0]) snprintf(a.domain, sizeof a.domain, "%s", m.domain);
+        if (add_share) snprintf(a.path, sizeof a.path, "%s/", m.share);
+        if (add_user || add_share) { net_uri(&a, uri, sizeof uri); saved = A.servers[si].uri; }
+    } else {
+        if (strcmp(m.scheme, "sftp")) return false;
+        a.proto = 0; // SFTP
+        snprintf(a.host, sizeof a.host, "%s", m.host);
+        snprintf(a.user, sizeof a.user, "%s", m.user);
+        net_gvfs_kv(path_basename(mount_root), "port", a.port, sizeof a.port);
+        net_uri(&a, uri, sizeof uri);
+    }
+    NetPin *pin = xcalloc(1, sizeof *pin);
+    snprintf(pin->root, sizeof pin->root, "%s", mount_root);
+    snprintf(pin->sub, sizeof pin->sub, "%s", sub);
+    if (place) pin->icon = place_icon_of(place);
+    pin->new_tab = new_tab;
+    pin->activate = activate;
+    toast("Connecting to %s\xE2\x80\xA6", name);
+    dev_start_net_ex(uri, saved, a.user, a.domain, "", true, false, pin);
+    return true;
 }
 
 static void secret_prompt_open(DevJob *j); // ui_tools.c
@@ -4785,6 +5014,7 @@ static Tab *tab_new_pending_place(const char *path, int at, bool activate) {
 }
 
 static void open_place_folder(const Place *place, const char *path) {
+    if (place && place->group >= 0 && net_connect_gvfs_path(place, path, false, true)) return;
     if (A.ap && A.ap->cur && A.ap->cur->term) tab_new_from_place(place, path, A.cur + 1, true);
     else pane_navigate_from_place(active_pane(), place, path, true);
 }
@@ -7079,7 +7309,9 @@ static void do_action(Pane *p, int act) {
         if (A.menu_place >= 0 && A.menu_place < A.nplaces) {
             char op[PATH_MAX];
             Place *place = &A.places[A.menu_place];
-            tab_new_from_place(place, place_open_path(place, op, sizeof op), A.cur + 1, true);
+            const char *path = place_open_path(place, op, sizeof op);
+            if (!(place->group >= 0 && net_connect_gvfs_path(place, path, true, true)))
+                tab_new_from_place(place, path, A.cur + 1, true);
         }
         break;
     case ACT_PREVIEW: preview_toggle(); break;
@@ -14193,15 +14425,19 @@ static void preview_toggle(void) {
     if (!A.preview_on) preview_media_drop();
     A.pv_want[0] = 0;
     A.pv_path[0] = 0;
+    A.pv_due = 0;
     A.settings_dirty = true;
     A.redraw = true;
 }
 
 // Quick Look's media player (mediaview.c, included after render.c)
+static bool medv_lib(void);
+static int mv_kind(const char *path, i64 mtime);
 static void medv_close(void);
 static void medv_shutdown(void);
 static bool medv_sync(const char *path);
 static bool medv_active(void);
+static bool medv_failed(const char *path);
 static bool medv_busy(void);
 static bool medv_dims(int *w, int *h);
 static bool medv_audio_only(void);
@@ -14272,55 +14508,315 @@ static bool imgv_click(f32 x, f32 y, int button, int clicks);
 static bool imgv_motion(f32 x, f32 y);
 static bool imgv_up(void);
 
+// --- Quick Look decoded image LRU cache -------------------------------------
+
+#ifdef __GLIBC__
+#include <malloc.h>
+#endif
+
+enum { QL_CACHE_MAX = 24, QL_NEAR_MAX = 6 };
+
+typedef struct {
+    bool used;
+    char path[PATH_MAX];
+    i64 mtime, mtime_ns, fsize;
+    int max_px;
+    int w, h, src_w, src_h;
+    bool from_thumb;
+    size_t bytes;
+    u64 clock;
+    SDL_Texture *tex;
+} QlCacheItem;
+
+static QlCacheItem g_ql_cache[QL_CACHE_MAX];
+static size_t g_ql_cache_bytes;
+static u64 g_ql_cache_clock;
+
+// The pictures around the cursor, the likeliest next one first: read ahead in this order, and kept in it.
+static struct { char path[PATH_MAX]; i64 mtime; } g_ql_near[QL_NEAR_MAX];
+static int g_ql_nnear;
+
+static int ql_near_rank(const char *path) {
+    for (int i = 0; i < g_ql_nnear; i++) if (!strcmp(g_ql_near[i].path, path)) return i;
+    return QL_NEAR_MAX; // not one of them
+}
+
+static int preview_max_px(void) { // the size a preview is asked for at
+    return A.ql_on ? (int)CLAMP((f32)MAX(A.W, A.H), 256.f, 4096.f) : (int)CLAMP(A.r_preview.w * 1.25f, 256.f, 2048.f);
+}
+
+// Asked for at least this large (it's what a new decode would give), or already all its pixels.
+static bool ql_res_ok(int cached_max_px, int w, int h, int src_w, int src_h, bool from_thumb, int want_max_px) {
+    if (cached_max_px >= want_max_px) return true;
+    return !from_thumb && src_w > 0 && w == src_w && h == src_h;
+}
+
+// Still the file that was read? (Asked once, before a kept picture is shown; not on a network folder, that could wait.)
+static bool ql_file_same(const char *path, i64 mtime_ns, i64 fsize) {
+    struct stat st;
+    if (!mtime_ns || path_is_remote(path)) return true;
+    return stat(path, &st) == 0 && (i64)st.st_mtim.tv_sec * 1000000000 + st.st_mtim.tv_nsec == mtime_ns && (i64)st.st_size == fsize;
+}
+
+static void ql_cache_drop_slot(int i) {
+    if (!g_ql_cache[i].used) return;
+    if (g_ql_cache[i].tex) SDL_DestroyTexture(g_ql_cache[i].tex);
+    g_ql_cache_bytes -= g_ql_cache[i].bytes;
+    memset(&g_ql_cache[i], 0, sizeof g_ql_cache[i]);
+}
+
+static void ql_cache_clear(void) {
+    for (int i = 0; i < QL_CACHE_MAX; i++) ql_cache_drop_slot(i);
+    g_ql_cache_bytes = 0;
+    g_ql_nnear = 0;
+}
+
+static void ql_trim_job(void *arg) { // hands the pictures' memory back (on a worker: it can take a while)
+    (void)arg;
+#ifdef __GLIBC__
+    malloc_trim(0);
+#endif
+}
+
+static int ql_cache_find(const char *path, i64 mtime, int max_px) {
+    for (int i = 0; i < QL_CACHE_MAX; i++) {
+        QlCacheItem *c = &g_ql_cache[i];
+        if (!c->used || strcmp(c->path, path) != 0) continue;
+        if (mtime && c->mtime && c->mtime != mtime) continue;
+        if (!ql_res_ok(c->max_px, c->w, c->h, c->src_w, c->src_h, c->from_thumb, max_px)) continue;
+        return i;
+    }
+    return -1;
+}
+
+// A slot with room for bytes of path's picture, -1: none. What's further from the cursor than it goes for it (of those
+// not near at all, the oldest first), never something nearer.
+static int ql_cache_room(const char *path, size_t bytes) {
+    int rank = ql_near_rank(path);
+    for (int i = 0; i < QL_CACHE_MAX; i++)
+        if (g_ql_cache[i].used && !strcmp(g_ql_cache[i].path, path)) ql_cache_drop_slot(i);
+    if (bytes > QL_CACHE_ITEM_BYTES) return -1;
+    for (;;) {
+        int slot = -1, worst = -1, wrank = -1;
+        for (int i = 0; i < QL_CACHE_MAX; i++) {
+            if (!g_ql_cache[i].used) { slot = i; continue; }
+            int rk = ql_near_rank(g_ql_cache[i].path);
+            if (rk > wrank || (rk == wrank && g_ql_cache[i].clock < g_ql_cache[worst].clock)) worst = i, wrank = rk;
+        }
+        if (slot >= 0 && g_ql_cache_bytes + bytes <= QL_CACHE_BYTES) return slot;
+        if (worst < 0 || wrank < rank || (wrank == rank && rank != QL_NEAR_MAX)) return -1;
+        ql_cache_drop_slot(worst);
+    }
+}
+
+static void ql_cache_put_tex(const PreviewResult *r, SDL_Texture *tex) { // (tex is the cache's from here on)
+    size_t bytes = (size_t)MAX(0, r->w) * (size_t)MAX(0, r->h) * 4;
+    int slot = tex && r->path[0] && bytes ? ql_cache_room(r->path, bytes) : -1;
+    if (slot < 0) { if (tex) SDL_DestroyTexture(tex); return; }
+    QlCacheItem *c = &g_ql_cache[slot];
+    c->used = true;
+    snprintf(c->path, sizeof c->path, "%s", r->path);
+    c->mtime = r->mtime;
+    c->mtime_ns = r->mtime_ns;
+    c->fsize = r->fsize;
+    c->max_px = r->max_px;
+    c->w = r->w; c->h = r->h;
+    c->src_w = r->src_w; c->src_h = r->src_h;
+    c->from_thumb = r->from_thumb;
+    c->bytes = bytes;
+    c->clock = ++g_ql_cache_clock;
+    c->tex = tex;
+    g_ql_cache_bytes += bytes;
+}
+
+static bool ql_cache_take(const char *path, i64 mtime, int max_px, PreviewResult **out_pv, SDL_Texture **out_tex) {
+    int i = ql_cache_find(path, mtime, max_px);
+    if (i < 0) return false;
+    QlCacheItem *c = &g_ql_cache[i];
+    if (!ql_file_same(c->path, c->mtime_ns, c->fsize)) { ql_cache_drop_slot(i); return false; }
+    PreviewResult *r = xcalloc(1, sizeof *r);
+    snprintf(r->path, sizeof r->path, "%s", c->path);
+    r->mtime = c->mtime;
+    r->mtime_ns = c->mtime_ns;
+    r->fsize = c->fsize;
+    r->max_px = c->max_px;
+    r->kind = PV_IMAGE;
+    r->w = c->w; r->h = c->h;
+    r->src_w = c->src_w; r->src_h = c->src_h;
+    r->from_thumb = c->from_thumb;
+    *out_pv = r;
+    *out_tex = c->tex;
+    g_ql_cache_bytes -= c->bytes;
+    memset(c, 0, sizeof *c);
+    return true;
+}
+
+static void ql_demote_current(void) {
+    if (A.ql_on && A.pv && A.pv->kind == PV_IMAGE && A.pv_tex && !A.pv->from_thumb) {
+        ql_cache_put_tex(A.pv, A.pv_tex);
+        A.pv_tex = NULL;
+    }
+}
+
+static void syn_close(void);
+
+static void ql_install_image(PreviewResult *r, SDL_Texture *tex) {
+    syn_close();
+    qlt_free();
+    A.pv_text_for = NULL;
+    ql_demote_current();
+    preview_result_free(A.pv);
+    if (A.pv_tex) { SDL_DestroyTexture(A.pv_tex); A.pv_tex = NULL; }
+    A.pv = r;
+    A.pv_tex = tex;
+    A.ql_hold_until = 0;
+    A.redraw = true;
+}
+
+static void ql_near_update(void) { // the cursor moved: which pictures are next to it now
+    g_ql_nnear = 0;
+    if (!A.ql_on || !A.ntabs) return;
+    Pane *p = active_pane();
+    if (!p || pane_is_archive(p) || pane_du_on(p) || !p->order || p->count <= 1 || p->cursor < 0) return;
+    static const int fwd[QL_NEAR_MAX] = {1, 2, -1, 3, -2, 4};
+    static const int bwd[QL_NEAR_MAX] = {-1, -2, 1, -3, 2, -4};
+    const int *offs = A.ql_step_dir < 0 ? bwd : fwd;
+    for (int i = 0; i < QL_NEAR_MAX; i++) {
+        i64 idx = p->cursor + offs[i];
+        if (idx < 0 || idx >= (i64)p->count) continue;
+        Entry *e = &p->L->entries[p->order[idx]];
+        if ((e->flags & (ENT_DIR | ENT_MATCH)) || !preview_is_quick_ext(e->name)) continue;
+        path_join(g_ql_near[g_ql_nnear].path, PATH_MAX, p->path, e->name);
+        if (path_is_remote(g_ql_near[g_ql_nnear].path)) continue;
+        g_ql_near[g_ql_nnear++].mtime = atomic_load_explicit(&e->meta, memory_order_acquire) == META_READY ? e->mtime : 0;
+    }
+}
+
+static void ql_prefetch_schedule(void) {
+    ql_prefetch_clear_queue(false);
+    ql_near_update();
+    int max_px = preview_max_px(), n = g_ql_nnear;
+    if (A.pv && A.pv->kind == PV_IMAGE && A.pv->w > 0 && A.pv->h > 0) // only as many as fit, taking them to be like this one
+        n = MIN(n, (int)MAX(1, QL_CACHE_BYTES / ((size_t)A.pv->w * (size_t)A.pv->h * 4)));
+    for (int i = 0; i < n; i++) {
+        const char *full = g_ql_near[i].path;
+        i64 mt = g_ql_near[i].mtime;
+        if (A.pv && !strcmp(A.pv->path, full) && (!mt || !A.pv->mtime || A.pv->mtime == mt) &&
+            ql_res_ok(A.pv->max_px, A.pv->w, A.pv->h, A.pv->src_w, A.pv->src_h, A.pv->from_thumb, max_px))
+            continue;
+        if (ql_cache_find(full, mt, max_px) >= 0) continue;
+        ql_prefetch_add(full, mt, max_px);
+    }
+}
+
+static void ql_prefetch_done_cb(void *arg) {
+    PreviewResult *r = arg;
+    // (made for a smaller window than it is now: too coarse, it's read again)
+    if (!A.ql_on || r->gen != atomic_load(&g_qlpf.session) || r->kind != PV_IMAGE || !r->rgba ||
+        !ql_res_ok(r->max_px, r->w, r->h, r->src_w, r->src_h, r->from_thumb, preview_max_px())) {
+        preview_result_free(r);
+        return;
+    }
+    // If the user already stepped onto this image while it was prefetching, display it immediately.
+    bool show = !strcmp(r->path, A.pv_want) && !A.pv_line && (!A.pv_mtime || !r->mtime || r->mtime == A.pv_mtime) &&
+                (!A.pv || strcmp(A.pv->path, A.pv_want) != 0 || A.pv->kind != PV_IMAGE || !A.pv_tex ||
+                 !ql_res_ok(A.pv->max_px, A.pv->w, A.pv->h, A.pv->src_w, A.pv->src_h, A.pv->from_thumb, r->max_px));
+    if (!show && ql_cache_room(r->path, (size_t)r->w * (size_t)r->h * 4) < 0) { preview_result_free(r); return; }
+    SDL_Texture *tex = SDL_CreateTexture(A.ren, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_STATIC, r->w, r->h);
+    if (tex) {
+        SDL_UpdateTexture(tex, NULL, r->rgba, r->w * 4);
+        SDL_SetTextureBlendMode(tex, SDL_BLENDMODE_BLEND);
+        SDL_SetTextureScaleMode(tex, SDL_SCALEMODE_LINEAR);
+    }
+    stbi_image_free(r->rgba);
+    r->rgba = NULL;
+    if (!tex) { preview_result_free(r); return; }
+    if (show) {
+        A.pv_due = 0;
+        snprintf(A.pv_path, sizeof A.pv_path, "%s", A.pv_want);
+        r->gen = ++A.pv_gen;
+        ql_near_update();
+        ql_install_image(r, tex);
+        ql_prefetch_schedule();
+        return;
+    }
+    ql_cache_put_tex(r, tex);
+    preview_result_free(r);
+}
+
 // Quick Look: Space opens it over the window, Space / Esc closes it. The preview is asked for again at the window's
 // size (the panel's is too small to fill it) and once more at the panel's when it closes.
 static void ql_toggle(void) {
     A.ql_on = !A.ql_on;
-    if (!A.ql_on) medv_close();
-    if (!A.ql_on) pdfv_close();
-    if (!A.ql_on) mdv_close();
-    if (!A.ql_on) arcv_close();
-    if (!A.ql_on) fontv_close();
-    if (!A.ql_on) imgv_close();
+    if (!A.ql_on) {
+        medv_close();
+        pdfv_close();
+        mdv_close();
+        arcv_close();
+        fontv_close();
+        imgv_close();
+        ql_prefetch_clear_queue(true);
+        ql_cache_clear();
+        pool_submit(ql_trim_job, NULL);
+    }
     qlt_reset();
     A.ql_scroll = 0;
     A.ql_last_w = A.ql_last_h = 0;
     A.ql_placed = NULL;
     A.ql_drag = false;
+    A.ql_key_repeat = false;
+    A.ql_step_dir = 1;
+    A.ql_hold_until = 0;
     A.pv_want[0] = 0;
     A.pv_path[0] = 0;
+    A.pv_due = 0;
     A.redraw = true;
 }
-
-static void syn_close(void);
 
 static void preview_done_cb(void *arg) {
     PreviewResult *r = arg;
     if (r->gen != A.pv_gen) { preview_result_free(r); return; }
-    syn_close(); // (its line states belong to the preview going away)
-    qlt_free();
-    A.pv_text_for = NULL; // (its text box starts over, at the match or the top)
-    preview_result_free(A.pv);
-    if (A.pv_tex) { SDL_DestroyTexture(A.pv_tex); A.pv_tex = NULL; }
+    SDL_Texture *tex = NULL;
     if (r->kind == PV_IMAGE && r->rgba) {
-        A.pv_tex = SDL_CreateTexture(A.ren, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_STATIC, r->w, r->h);
-        if (A.pv_tex) {
-            SDL_UpdateTexture(A.pv_tex, NULL, r->rgba, r->w * 4);
-            SDL_SetTextureBlendMode(A.pv_tex, SDL_BLENDMODE_BLEND);
-            SDL_SetTextureScaleMode(A.pv_tex, SDL_SCALEMODE_LINEAR);
+        tex = SDL_CreateTexture(A.ren, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_STATIC, r->w, r->h);
+        if (tex) {
+            SDL_UpdateTexture(tex, NULL, r->rgba, r->w * 4);
+            SDL_SetTextureBlendMode(tex, SDL_BLENDMODE_BLEND);
+            SDL_SetTextureScaleMode(tex, SDL_SCALEMODE_LINEAR);
         }
         stbi_image_free(r->rgba);
         r->rgba = NULL;
     }
-    A.pv = r;
-    A.redraw = true;
+    ql_install_image(r, tex);
 }
 
-// Track the active pane's cursor; request a preview once it rests for a moment.
+// Is there a file to preview? (An archive's members aren't real files.)
+static bool preview_follows(void) { return (A.preview_on || A.ql_on) && A.ntabs && !pane_is_archive(active_pane()); }
+
+static int preview_wait_ms(void) { // until the preview is due (or the picture held meanwhile goes); 0: nothing to wait for
+    if (!preview_follows()) return 0;
+    u64 due = 0;
+    if (A.pv_due) due = A.pv_due;
+    if (A.ql_on && A.ql_hold_until && (!due || A.ql_hold_until < due)) due = A.ql_hold_until;
+    if (!due) return 0;
+    u64 now = now_ns();
+    return due > now ? (int)((due - now) / 1000000) + 1 : 1;
+}
+
+// Quick Look plays this one itself: only a thumbnail that's already there is used, no thumbnailer is started - unless
+// the player couldn't open the file.
+static bool preview_plays(void) {
+    return A.ql_on && !A.preview_on && mv_kind(A.pv_path, A.pv_mtime) != 0 && medv_lib() && !medv_failed(A.pv_path);
+}
+
+static void preview_ask(void) { // ask for the preview of A.pv_path
+    preview_request(++A.pv_gen, A.pv_path, A.pv_mtime, preview_max_px(), A.pv_line, preview_plays());
+}
+
+// Track the active pane's cursor; request a preview once it rests for a moment (a picture in Quick Look: at once).
 static void preview_update(void) {
-    if ((!A.preview_on && !A.ql_on) || !A.ntabs) return;
+    if (!preview_follows()) return;
     Pane *p = active_pane();
-    if (pane_is_archive(p)) return; // members aren't real files
     char path[PATH_MAX];
     i64 mtime = 0;
     int line = 0; // contents search: the matching line (a file's first one)
@@ -14338,12 +14834,27 @@ static void preview_update(void) {
         snprintf(path, sizeof path, "%s", p->path);
     }
     u64 now = now_ns();
+    if (A.ql_on && A.ql_hold_until && now >= A.ql_hold_until) {
+        A.ql_hold_until = 0;
+        A.redraw = true;
+    }
     if (strcmp(path, A.pv_want) || mtime != A.pv_mtime || line != A.pv_line) {
         bool first = !A.pv_want[0];
         snprintf(A.pv_want, sizeof A.pv_want, "%s", path);
         A.pv_mtime = mtime;
         A.pv_line = line;
-        A.pv_due = now + (first ? 0 : 90000000ull); // don't decode every row while holding an arrow key
+        // Not every row passed while an arrow key is held is opened: videos, thumbnailers and slow folders wait for a
+        // rest. Local still pictures don't, stepping through them shows each one; the last one stays up meanwhile.
+        u64 delay = first ? 0 : 90000000ull;
+        if (!first && A.ql_on) {
+            if (preview_is_quick_ext(path) && !path_is_remote(path)) delay = 0;
+            else if (A.ql_key_repeat) delay = 60000000ull;
+            else if (mv_kind(path, mtime) != 0) delay = 0; // one step to something it plays: at once
+        }
+        A.ql_key_repeat = false;
+        bool hold = A.ql_on && !first && A.pv && A.pv->kind == PV_IMAGE && A.pv_tex && preview_is_image_ext(path);
+        A.ql_hold_until = hold ? now + delay + 120000000ull : 0;
+        A.pv_due = now + delay;
         A.pv_path[0] = 0;
         A.ql_scroll = 0;
         A.pv_scroll = 0; // (another item: from its top)
@@ -14352,8 +14863,38 @@ static void preview_update(void) {
     if (A.pv_due && now >= A.pv_due) {
         A.pv_due = 0;
         snprintf(A.pv_path, sizeof A.pv_path, "%s", A.pv_want);
-        int max_px = A.ql_on ? (int)CLAMP((f32)MAX(A.W, A.H), 256.f, 4096.f) : (int)CLAMP(A.r_preview.w * 1.25f, 256.f, 2048.f);
-        preview_request(++A.pv_gen, A.pv_path, max_px, A.pv_line);
+        int max_px = preview_max_px();
+        if (A.ql_on) ql_near_update(); // (before the picture shown now is put away)
+        // 1. Already loaded in A.pv at sufficient resolution: reuse immediately. (Not Quick Look's large one in the panel:
+        // the GPU shrinking it that far makes fine detail shimmer. Nor one no thumbnailer was run for, once the player
+        // doesn't show the file.)
+        bool reuse_cur = A.pv && !strcmp(A.pv->path, A.pv_path) && A.pv->want_line == A.pv_line &&
+                         (!A.pv->no_spawn_thumb || preview_plays()) &&
+                         (!A.pv_mtime || !A.pv->mtime || A.pv->mtime == A.pv_mtime) &&
+                         (A.pv->kind != PV_IMAGE || (A.pv_tex && ql_res_ok(A.pv->max_px, A.pv->w, A.pv->h, A.pv->src_w, A.pv->src_h, A.pv->from_thumb, max_px) &&
+                                                       (A.ql_on || MAX(A.pv->w, A.pv->h) <= max_px))) &&
+                         ql_file_same(A.pv->path, A.pv->mtime_ns, A.pv->fsize);
+        if (reuse_cur) {
+            A.ql_hold_until = 0;
+            ++A.pv_gen;
+            if (A.ql_on) ql_prefetch_schedule();
+            preview_media_start(A.pv_path);
+            return;
+        }
+        // 2. Quick Look decoded image cache hit: swap GPU texture immediately.
+        if (A.ql_on && !A.pv_line) {
+            PreviewResult *cpv = NULL;
+            SDL_Texture *ctex = NULL;
+            if (ql_cache_take(A.pv_path, A.pv_mtime, max_px, &cpv, &ctex)) {
+                cpv->gen = ++A.pv_gen;
+                ql_install_image(cpv, ctex);
+                ql_prefetch_schedule();
+                preview_media_start(A.pv_path);
+                return;
+            }
+        }
+        preview_ask();
+        if (A.ql_on) ql_prefetch_schedule();
         preview_media_start(A.pv_path);
     }
 }
@@ -15612,16 +16153,19 @@ int main(int argc, char **argv) {
         int tip_ms = A.win_hidden ? 0 : fit_tip_wait_ms(); // the full text of a cut-off label, due soon
         int side_ms = A.win_hidden ? 0 : side_wait_ms(); // or the compact sidebar about to open or close
         if (side_ms > 0 && (tip_ms <= 0 || side_ms < tip_ms)) tip_ms = side_ms;
+        int pv_ms = A.win_hidden ? 0 : preview_wait_ms();  // preview debounce / Quick Look hold grace window
         if (hold_ms) got = SDL_WaitEventTimeout(&e, hold_ms); // the listing's progress wakes us
         else if ((A.redraw || animating()) && !A.win_hidden) got = SDL_PollEvent(&e);
-        else if (loading || A.screenshot || ops_busy() || watch_pending() || A.search_due || A.pal_pending || sheet_busy())
-            got = SDL_WaitEventTimeout(&e, MIN((loading || watch_pending() || A.search_due) ? 30 : ops_moving() ? 16 : 100,
-                                               tip_ms > 0 ? tip_ms : INT_MAX));
-        else if (addon_wait_ms() > 0 || git_wait_ms() > 0 || cloud_wait_ms() > 0 || borg_wait_ms() > 0 || tip_ms > 0 || disk_health_wait_ms() > 0 ||
-                 medv_wait_ms() > 0) {
-            // add-on / cloud status, .git polls, unused Borg mounts, a tooltip, Quick Look's playing time
+        else if (loading || A.screenshot || ops_busy() || watch_pending() || A.search_due || A.pal_pending || sheet_busy()) {
+            int t = (loading || watch_pending() || A.search_due) ? 30 : ops_moving() ? 16 : 100;
+            if (tip_ms > 0) t = MIN(t, tip_ms);
+            if (pv_ms > 0) t = MIN(t, pv_ms);
+            got = SDL_WaitEventTimeout(&e, t);
+        } else if (addon_wait_ms() > 0 || git_wait_ms() > 0 || cloud_wait_ms() > 0 || borg_wait_ms() > 0 || tip_ms > 0 || disk_health_wait_ms() > 0 ||
+                   medv_wait_ms() > 0 || pv_ms > 0) {
+            // add-on / cloud status, .git polls, unused Borg mounts, a tooltip, Quick Look's playing time / preview timer
             int t = INT_MAX;
-            int w[] = {addon_wait_ms(), git_wait_ms(), cloud_wait_ms(), borg_wait_ms(), tip_ms, disk_health_wait_ms(), medv_wait_ms()};
+            int w[] = {addon_wait_ms(), git_wait_ms(), cloud_wait_ms(), borg_wait_ms(), tip_ms, disk_health_wait_ms(), medv_wait_ms(), pv_ms};
             for (int k = 0; k < (int)ARRAY_COUNT(w); k++) if (w[k] > 0) t = MIN(t, w[k]);
             got = SDL_WaitEventTimeout(&e, t);
         }
@@ -15675,6 +16219,8 @@ int main(int argc, char **argv) {
         dock_free(A.tabs[i]);
     }
     if (A.trash_job) { atomic_store(&A.trash_job->cancel, 1); stats_release(A.trash_job); A.trash_job = NULL; }
+    ql_prefetch_clear_queue(true);
+    ql_cache_clear();
     medv_shutdown(); // (the player stops first: its sound, its threads)
     pdfv_shutdown();
     recent_save();
