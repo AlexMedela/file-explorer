@@ -9796,6 +9796,30 @@ static int run_selftest_m10(void) {
             #undef ST_PIN_IDLE
             #undef ST_PIN_OFF
         }
+        { // GVfs's bridge isn't running (nothing in the mount table): a pin in its folder still shows, a missing local one doesn't
+            const char *om = getenv("FE_MOUNTS");
+            char *old_mounts = om ? strdup(om) : NULL;
+            unsetenv("FE_GVFS_DIR");
+            setenv("FE_MOUNTS", "/dev/null", 1);
+            char gv[PATH_MAX], pin[PATH_MAX * 2], beside[PATH_MAX * 2];
+            gvfs_dir(gv, sizeof gv);
+            snprintf(pin, sizeof pin, "%s/sftp:host=no-bridge.lan,user=me/films", gv);
+            snprintf(beside, sizeof beside, "%s-not/films", gv);
+            pin_toggle(pin);
+            pin_toggle(beside);
+            init_places();
+            for (int k = 0; k < 400 && (g_pins_busy || st_pin_row(beside) >= 0); k++) { st_frames(1); SDL_Delay(5); }
+            ST_CHECK(st_pin_row(pin) >= 0);
+            ST_CHECK(st_pin_row(beside) < 0);
+            pin_toggle(pin);
+            pin_toggle(beside);
+            if (old_mounts) setenv("FE_MOUNTS", old_mounts, 1);
+            else unsetenv("FE_MOUNTS");
+            free(old_mounts);
+            setenv("FE_GVFS_DIR", M10_BASE "/gvfs", 1);
+            init_places();
+            st_wait();
+        }
         // a stale keyring password: asked once ("not accepted"), cancel = no login
         sf = fopen(vs, "w");
         if (sf) { fputs("old", sf); fclose(sf); }

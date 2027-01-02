@@ -2393,8 +2393,10 @@ static bool path_is_remote(const char *path) {
     for (int i = 0; i < g_nremote; i++) {
         if (path_identity_matches(path, g_remote[i], false)) return true;
     }
-    const char *gv = getenv("FE_GVFS_DIR"); // tests
-    return gv && gv[0] && !strncmp(path, gv, strlen(gv));
+    char gv[PATH_MAX]; // GVfs's folder, also while its FUSE bridge isn't running (so not in the mount table): pins in it stay
+    gvfs_dir(gv, sizeof gv);
+    size_t l = strlen(gv);
+    return !strncmp(path, gv, l) && (!path[l] || path[l] == '/');
 }
 
 // Inside a connected phone or camera (they have no trash).
