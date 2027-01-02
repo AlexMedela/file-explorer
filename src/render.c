@@ -1192,11 +1192,14 @@ static const char *brand_label(void) {
     return APP_LABEL;
 }
 
+static bool g_side_card; // (with draw_side_card, below)
+static f32 side_label_alpha(void);
+
 // Brand header: logo + name, pinned above the (scrolling) sidebar.
 static void draw_brand(void) {
     Rect r = A.r_brand;
     if (r.h <= 0) return;
-    draw_rect(r.x, r.y, r.w, r.h, C(COL_SIDEBAR));
+    if (!g_side_card) draw_rect(r.x, r.y, r.w, r.h, C(COL_SIDEBAR));
     f32 lh = roundf(S(17)), lw = roundf(lh * 624.f / 456.f), lx = roundf(r.x + S(18)), ly = roundf(r.y + (r.h - lh) * 0.5f);
     if (A.r_wctl_l.w > 0) lx = roundf(A.r_wctl_l.x + A.r_wctl_l.w + S(8)); // after window buttons in the left corner
     f32 tx = lx;
@@ -1214,9 +1217,12 @@ static void draw_brand(void) {
         if (g) draw_glyph(g, lx, roundf(ly - (lw - lh) * 0.5f), (Color){t, t, t, 1});
         tx += lw + roundf(S(8));
     }
+    if (A.side_compact && !g_side_card) return; // (no room for the name)
+    g_alpha = side_label_alpha();
     Font *f = &A.font_brand;
     const char *name = brand_label();
     draw_text_fit(f, tx, text_y(f, r.y, r.h), r.x + r.w - tx - S(8), name, (int)strlen(name), C(COL_TEXT), 0);
+    g_alpha = 1.f;
 }
 
 // Input method: the text being composed, in a box under the focused field (underlined, like other apps show it).
@@ -1528,31 +1534,47 @@ static u32 sidebar_header_text_color(bool hover) {
     return light ? COL_TEXT_DIM : rgb_mix(COL_TEXT_FAINT, COL_TEXT_DIM, 0.75f);
 }
 
+// The compact sidebar while it's out, or on its way (A.side_e): see draw_side_card.
+static f32 g_side_cut; // how much of its width is still to come
+static f32 side_label_alpha(void) { // its texts fade in behind the icons
+    return A.side_compact ? CLAMP((A.side_e - 0.2f) / 0.7f, 0.f, 1.f) : 1.f;
+}
+
 static void draw_sidebar(void) {
     u32 saved = g_icon_surface_bg;
     g_icon_surface_bg = COL_SIDEBAR;
     Pane *p = active_pane();
     Rect sb = A.r_sidebar;
-    draw_rect(sb.x, sb.y, sb.w, sb.h, C(COL_SIDEBAR));
+    if (!g_side_card) draw_rect(sb.x, sb.y, sb.w, sb.h, C(COL_SIDEBAR));
     Font *fs = &A.font_small, *f = &A.font;
     ClipSave cs = draw_clip_push((SDL_Rect){(int)sb.x, (int)sb.y, (int)sb.w - 1, (int)sb.h});
     bool dragging_place = A.drag == DRAG_PLACE;
+    bool rail = A.side_compact && !g_side_card; // icons only
+    f32 la = side_label_alpha();
     for (int i = 0; i < A.nplaces; i++) {
         Place *pl = &A.places[i];
         Rect r = place_rect(i);
+        f32 rw = r.w - g_side_cut; // (its background, on a card that isn't all out yet)
         if (r.y + r.h < sb.y || r.y > sb.y + sb.h) continue;
-        bool hover = A.mouse_in && in_rect(r, A.mx, A.my) && (A.drag == DRAG_NONE || A.drag == DRAG_ITEMS);
+        bool hover = A.mouse_in && in_rect(r, A.mx, A.my) && (A.drag == DRAG_NONE || A.drag == DRAG_ITEMS) && (!g_side_card || A.side_open);
         bool editing = place_editing(pl);
         hand_if(hover && !editing);
         if (place_is_header(pl)) {
             if (A.drop_place == i) {
-                draw_rrect(r.x, r.y + 1, r.w, r.h - 2, S(6), CA(COL_ACCENT, 0.25f));
-                draw_rrect_outline(r.x, r.y + 1, r.w, r.h - 2, S(6), MAX(1.f, S(1.2f)), C(COL_ACCENT));
+                draw_rrect(r.x, r.y + 1, rw, r.h - 2, S(6), CA(COL_ACCENT, 0.25f));
+                draw_rrect_outline(r.x, r.y + 1, rw, r.h - 2, S(6), MAX(1.f, S(1.2f)), C(COL_ACCENT));
             } else if (hover) {
-                draw_rrect(r.x, r.y + 1, r.w, r.h - 2, S(6), C(COL_HOVER));
+                draw_rrect(r.x, r.y + 1, rw, r.h - 2, S(6), C(COL_HOVER));
             }
             f32 tx = r.x + S(10), tmax = r.x + r.w - S(6);
             pl->eject = (Rect){0, 0, 0, 0};
+            if (rail || la < 1.f) { // a line above each section with icons to show (none at the top)
+                f32 lh = MAX(1.f, roundf(S(1)));
+                const Place *nx = i && i + 1 < A.nplaces ? &A.places[i + 1] : NULL;
+                if (nx && !place_is_header(nx) && nx->kind != PK_NETEMPTY && nx->kind != PK_ADDONEMPTY && nx->kind != PK_CLOUDEMPTY) draw_rect(roundf(r.x + S(8)), roundf(r.y + (r.h - lh) * 0.5f), roundf(rw - S(16)), lh, CA(COL_BORDER, 1.f - la));
+                if (rail) continue;
+            }
+            g_alpha = la;
             u32 hc = sidebar_header_text_color(hover);
             if (pl->kind == PK_NETHDR || pl->kind == PK_CLOUDHDR || pl->kind == PK_ADDONHDR) { // + : connect to a server / rclone config / add-on
                 f32 bs = roundf(S(20));
@@ -1581,23 +1603,40 @@ static void draw_sidebar(void) {
                 draw_text_fit(fs, tx, text_y(fs, r.y, r.h), tmax - tx, pl->label, (int)strlen(pl->label),
                               C(hc), 0);
             }
+            g_alpha = 1.f;
             continue;
         }
-        if (pl->kind == PK_ADDON) { addon_place_draw(pl, r, hover); continue; }
+        if (pl->kind == PK_ADDON) { // (draws itself: while it's compact its icon alone, the rest fades in like the other rows')
+            f32 is = roundf(S(A.def_sidebar_icon ? A.def_sidebar_icon : 16)), cut = roundf(r.x + S(12) + is + S(8));
+            Rect row = {r.x, r.y, MAX(r.w, S(A.side_w) - (r.x - sb.x) * 2), r.h};
+            if (la >= 1.f) { addon_place_draw(pl, r, hover); continue; }
+            ClipSave ac = draw_clip_push((SDL_Rect){(int)r.x, (int)r.y, (int)(cut - r.x), (int)r.h});
+            addon_place_draw(pl, row, hover);
+            draw_clip_pop(ac);
+            if (la <= 0) continue;
+            ac = draw_clip_push((SDL_Rect){(int)cut, (int)r.y, (int)MAX(0.f, r.x + rw - cut), (int)r.h});
+            g_alpha = la;
+            addon_place_draw(pl, row, hover);
+            g_alpha = 1.f;
+            draw_clip_pop(ac);
+            continue;
+        }
         if (pl->kind == PK_NETEMPTY || pl->kind == PK_ADDONEMPTY || pl->kind == PK_CLOUDEMPTY) { // placeholder text, not a row you can use
-            draw_text_fit(fs, r.x + S(12), text_y(fs, r.y, r.h), r.w - S(18), pl->label, (int)strlen(pl->label), C(COL_TEXT_FAINT), 0);
+            g_alpha = la;
+            if (!rail) draw_text_fit(fs, r.x + S(12), text_y(fs, r.y, r.h), r.w - S(18), pl->label, (int)strlen(pl->label), C(COL_TEXT_FAINT), 0);
+            g_alpha = 1.f;
             continue;
         }
         bool active = !strcmp(pl->path, p->path);
         bool lifted = dragging_place && A.qa_drag_row == i;
         if (A.drop_place == i) {
-            draw_rrect(r.x, r.y + 1, r.w, r.h - 2, S(6), CA(COL_ACCENT, 0.25f));
-            draw_rrect_outline(r.x, r.y + 1, r.w, r.h - 2, S(6), MAX(1.f, S(1.2f)), C(COL_ACCENT));
-        } else if (active) draw_rrect(r.x, r.y + 1, r.w, r.h - 2, S(6), C(navigation_surface_color(COL_SIDEBAR, true)));
-        else if (hover && A.drag == DRAG_NONE) draw_rrect(r.x, r.y + 1, r.w, r.h - 2, S(6), C(COL_HOVER));
+            draw_rrect(r.x, r.y + 1, rw, r.h - 2, S(6), CA(COL_ACCENT, 0.25f));
+            draw_rrect_outline(r.x, r.y + 1, rw, r.h - 2, S(6), MAX(1.f, S(1.2f)), C(COL_ACCENT));
+        } else if (active) draw_rrect(r.x, r.y + 1, rw, r.h - 2, S(6), C(navigation_surface_color(COL_SIDEBAR, true)));
+        else if (hover && A.drag == DRAG_NONE) draw_rrect(r.x, r.y + 1, rw, r.h - 2, S(6), C(COL_HOVER));
         if (active && g_nav_selector_mark) { // accent edge: the left strip of the row's own rounded shape, full height
             ClipSave ac = draw_clip_push((SDL_Rect){(int)r.x, (int)r.y, (int)roundf(S(3)), (int)r.h});
-            draw_rrect(r.x, r.y + 1, r.w, r.h - 2, S(6), C(COL_ACCENT));
+            draw_rrect(r.x, r.y + 1, rw, r.h - 2, S(6), C(COL_ACCENT));
             draw_clip_pop(ac);
         }
         if (lifted) g_alpha = 0.45f;
@@ -1617,6 +1656,12 @@ static void draw_sidebar(void) {
             draw_cloud_place_icon(ix, iy, is, cl, alpha);
             draw_status_dot(ix, iy, is, cloud_busy(cl) && cl->state != CS_RETRY ? 0xE8B04B : cl->state == CS_RETRY || cl->state == CS_FAILED ? 0xE5534B : 0, hover);
         } else draw_place_icon_source(ix, iy, is, pl->kind, pl->path, "", "", -1, false);
+        if (rail) {
+            if (pl->kind == PK_DRIVE) drive_usage(pl->path); // (known by the time it opens)
+            g_alpha = 1.f;
+            continue;
+        }
+        g_alpha *= la;
         f32 lx = ix + is + S(10), lmax = r.x + r.w - lx - S(6);
         f32 bar_end = r.x + r.w - S(8); // usage bar's right end (shortened when the eject button shows)
         if (show_eject) { // eject / disconnect button: takes the free-space text's place, nothing else moves
@@ -1738,7 +1783,7 @@ static void draw_sidebar(void) {
 static void draw_sidebar_edge(void) {
     bool hot = sidebar_edge_hot();
     if (!g_separators && !hot) return;
-    f32 x = A.r_content.x - 1, y = 0, h = A.r_sidebar.y + A.r_sidebar.h;
+    f32 x = A.r_sidebar.x + A.r_sidebar.w - 1, y = 0, h = A.r_sidebar.y + A.r_sidebar.h;
     u32 color = hot ? COL_ACCENT : COL_BORDER;
     draw_rect(x, y, 1, h, C(color));
     if (A.selftest) {
@@ -1748,6 +1793,42 @@ static void draw_sidebar_edge(void) {
         g_sidebar_edge_probe.h = h;
         g_sidebar_edge_probe.color = color;
     }
+}
+
+// The compact sidebar, open: a rounded card floating over the files. It grows out of the icons, which stay in their
+// place under it (but for its margin), and folds back into them.
+static void draw_side_card(void) {
+    f32 e = A.side_e, rail = side_rail_w(), h = A.r_status.y, full = MAX(rail, MIN(roundf(S(A.side_w)), (f32)A.W - S(40)));
+    f32 m = roundf(side_card_m() * e), rad = S(10) * e;
+    Rect c = {m, m, roundf(rail + (full - rail) * e), h - 2 * m};
+    draw_rect(0, 0, rail, h, C(COL_SIDEBAR)); // the strip it came from
+    if (g_separators) draw_rect(rail - 1, 0, 1, h, C(COL_BORDER));
+    g_alpha = e;
+    for (int i = 7; i > 0; i--) { // its shadow
+        f32 d = S(1.5f) * (f32)i;
+        draw_rrect(c.x - d, c.y - d + S(2), c.w + 2 * d, c.h + 2 * d, rad + d, CA(0x000000, 0.0225f));
+    }
+    g_alpha = 1.f;
+    draw_rrect(c.x, c.y, c.w, c.h, rad, C(COL_SIDEBAR));
+    // its rows, laid out at the full width and uncovered as it grows
+    Rect sb0 = A.r_sidebar, br0 = A.r_brand;
+    f32 top = br0.h > 0 ? br0.h : m;
+    A.r_brand = (Rect){c.x, 0, full, br0.h};
+    A.r_sidebar = (Rect){c.x, top, full, c.y + c.h - top};
+    g_side_card = true;
+    g_side_cut = full - c.w;
+    ClipSave cs = draw_clip_push((SDL_Rect){(int)c.x, (int)c.y, (int)c.w, (int)c.h});
+    draw_sidebar();
+    draw_brand();
+    draw_clip_pop(cs);
+    g_side_card = false;
+    g_side_cut = 0;
+    A.r_sidebar = sb0;
+    A.r_brand = br0;
+    g_alpha = e;
+    draw_rrect_outline(c.x, c.y, c.w, c.h, rad, MAX(1.f, roundf(S(1))), C(COL_POPUP_BORDER));
+    g_alpha = 1.f;
+    if (A.side_open && sidebar_edge_hot()) draw_rect(c.x + c.w - 1, c.y + rad, 1, c.h - 2 * rad, C(COL_ACCENT));
 }
 
 static const char *owner_name(u32 uid) {

@@ -526,8 +526,8 @@ static void wb_layout(f32 W, f32 bh) {
     const WinButtons *wb = g_wb.loaded ? &g_wb : &ubuntu;
     f32 d = roundf(S(wb->themed ? 16 : 24)), gap = roundf(S(wb->themed ? 6 : 10)), m = roundf(S(12));
     f32 pitch = d + gap, half = roundf(gap * 0.5f);
-    // no name row above the sidebar (Name: hidden): no room at the top left, so they all go to the right
-    int right[WB_COUNT], nright = 0, nleft = A.r_brand.h > 0 ? wb->nleft : 0;
+    // no name row above the sidebar (Name: hidden), or a compact one: no room at the top left, so they all go to the right
+    int right[WB_COUNT], nright = 0, nleft = A.r_brand.h > 0 && !A.side_compact ? wb->nleft : 0;
     if (!nleft) for (int i = 0; i < wb->nleft; i++) right[nright++] = wb->left[i];
     for (int i = 0; i < wb->nright && nright < WB_COUNT; i++) right[nright++] = wb->right[i];
     for (int side = 0; side < 2; side++) {

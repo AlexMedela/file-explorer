@@ -24,6 +24,7 @@ static void st_frames(int n) {
         cmp_tick();
         snap_tick();
         borg_tick();
+        side_tick();
         layout();
         for (int i = 0; i < A.ntabs; i++)
             for (int j = 0; j < A.tabs[i]->npanes; j++) pane_poll(&A.tabs[i]->pane[j]);
@@ -8745,6 +8746,235 @@ static int run_selftest_m11(void) {
         st_mouse(SDL_EVENT_MOUSE_BUTTON_UP, e.x + e.w * 0.5f, e.y + S(200), SDL_BUTTON_LEFT, 2, 0);
         st_frames(1);
         ST_CHECK(A.side_w == 216 && fabsf(A.r_sidebar.w - roundf(S(216))) < 1);
+    }
+    { // the compact sidebar: icons only, opened over the files by the pointer
+        int w0 = A.W;
+        bool pv0 = A.preview_on;
+        if (pv0) preview_toggle();
+        f32 full = A.r_sidebar.w, rail = side_rail_w();
+        #define ST_EDGE(x0, x1) do { \
+            st_mouse(SDL_EVENT_MOUSE_BUTTON_DOWN, x0, S(200), SDL_BUTTON_LEFT, 1, 0); \
+            st_mouse(SDL_EVENT_MOUSE_MOTION, x1, S(200), 0, 0, 0); \
+            st_mouse(SDL_EVENT_MOUSE_BUTTON_UP, x1, S(200), SDL_BUTTON_LEFT, 1, 0); } while (0)
+        #define ST_SETTLE() do { for (int k = 0; k < 200 && animating(); k++) { SDL_Delay(5); st_frames(1); } } while (0)
+        #define ST_AWAY() do { \
+            st_mouse(SDL_EVENT_MOUSE_MOTION, A.W - S(60), A.H * 0.6f, 0, 0, 0); \
+            SDL_Delay(220); st_frames(2); } while (0)
+        // auto: by how much of the screen's width the window has
+        ST_CHECK(side_screen_w() > 0);
+        A.W = (int)S(900);
+        g_side_screen_w = A.W * 3.f;
+        st_frames(1);
+        ST_CHECK(!A.side_compact); // (off by default)
+        int mw0 = 0, mw1 = 0;
+        SDL_GetWindowMinimumSize(A.win, &mw0, NULL);
+        opt_bool_toggle(OPT_SIDE_AUTO);
+        SDL_GetWindowMinimumSize(A.win, &mw1, NULL);
+        SDL_Rect sb;
+        if (SDL_GetDisplayUsableBounds(SDL_GetDisplayForWindow(A.win), &sb)) // (the window can get that narrow)
+            ST_CHECK(mw1 <= mw0 && (mw1 == 480 || mw1 < sb.w * SIDE_NARROW || mw1 == sb.w / 2));
+        g_side_screen_w = A.W * 2.f; // half of it: whole
+        st_frames(1);
+        ST_CHECK(!A.side_compact);
+        g_side_screen_w = A.W / 0.46f;
+        st_frames(1);
+        ST_CHECK(!A.side_compact);
+        g_side_screen_w = A.W / 0.44f;
+        st_frames(1);
+        ST_CHECK(A.side_compact);
+        g_side_screen_w = A.W * 3.f;
+        ST_AWAY();
+        ST_CHECK(opt_bool_get(OPT_SIDE_AUTO) && A.side_compact && !A.side_open && A.r_sidebar.w == rail && A.r_content.x == rail && A.r_brand.w == rail);
+        ST_SETTLE();
+        ST_CHECK(A.side_e == 0);
+        st_shot("sidebar-compact");
+        // a pointer passing by doesn't open it, a resting one does: over the files, which stay where they are
+        int home = -1, hdr = -1;
+        for (int i = A.nplaces - 1; i >= 0; i--) {
+            if (A.places[i].path[0] && !place_is_header(&A.places[i])) home = i;
+            if (A.places[i].kind == PK_GROUP) hdr = i;
+        }
+        ST_CHECK(home >= 0 && hdr >= 0);
+        Rect hr = place_rect(home);
+        f32 iy = hr.y;
+        st_mouse(SDL_EVENT_MOUSE_MOTION, hr.x + S(10), hr.y + hr.h * 0.5f, 0, 0, 0);
+        ST_CHECK(!A.side_open && side_wait_ms() > 0); // (the main loop wakes for it)
+        st_mouse(SDL_EVENT_MOUSE_MOTION, A.W - S(60), S(300), 0, 0, 0);
+        SDL_Delay(130);
+        st_frames(1);
+        ST_CHECK(!A.side_open && !side_wait_ms());
+        st_mouse(SDL_EVENT_MOUSE_MOTION, hr.x + S(10), hr.y + hr.h * 0.5f, 0, 0, 0);
+        SDL_Delay(130);
+        st_frames(2);
+        ST_CHECK(A.side_open && A.r_sidebar.w == full && A.r_content.x == rail && place_rect(home).y == iy);
+        // it eases out as a card, clear of the window's edges; the mouse has the whole of it at once
+        ST_CHECK(A.side_e > 0 && A.side_e < 1 && animating());
+        ST_CHECK(A.r_sidebar.x == side_card_m() && A.r_sidebar.y + A.r_sidebar.h + side_card_m() == A.r_status.y && side_over(1, S(200)));
+        st_shot("sidebar-card-half");
+        ST_SETTLE();
+        ST_CHECK(A.side_e == 1 && A.side_open);
+        st_shot("sidebar-card");
+        // what it covers gets no mouse: no panel, pane, tab strip or text field there
+        f32 ox = full - S(30), oy = A.H * 0.6f;
+        ST_CHECK(ox > rail && side_over(ox, oy) && !pane_at(ox, oy) && !panel_at(ox, oy) && !side_over(full + S(30), oy) && pane_at(full + S(30), oy));
+        Pane *p = active_pane();
+        u32 sel0 = p->sel_count;
+        f64 sc0 = p->scroll_target;
+        i64 cur0 = p->cursor;
+        SDL_MouseWheelEvent we = {.type = SDL_EVENT_MOUSE_WHEEL, .y = -1, .mouse_x = ox, .mouse_y = oy};
+        on_wheel(&we);
+        ST_CHECK(p->scroll_target == sc0);
+        for (int i = 0; i < A.nplaces; i++) // (its empty part)
+            if (place_rect(i).y + A.places[i].h > oy) oy = place_rect(i).y + A.places[i].h + S(4);
+        if (oy < A.r_sidebar.y + A.r_sidebar.h) {
+            st_mouse(SDL_EVENT_MOUSE_BUTTON_DOWN, ox, oy, SDL_BUTTON_LEFT, 1, 0);
+            st_mouse(SDL_EVENT_MOUSE_BUTTON_UP, ox, oy, SDL_BUTTON_LEFT, 1, 0);
+            ST_CHECK(p->sel_count == sel0 && p->cursor == cur0 && A.drag == DRAG_NONE);
+        }
+        drop_target(NULL, ox, place_rect(home).y + S(10)); // files dropped on a row that hides a folder: into the row's
+        ST_CHECK(A.drop_place == home && !A.drop_pane && !strcmp(A.drop_dir, A.places[home].path));
+        A.drop_place = -1;
+        A.drop_dir[0] = 0;
+        g_text_field_count = 0; // a text field under it doesn't take the click
+        TextEdit under;
+        te_set(&under, "abc", 0, 0);
+        te_register(&under, &A.font, (Rect){0, 0, (f32)A.W, (f32)A.H}, 0);
+        SDL_MouseButtonEvent tb = {.button = SDL_BUTTON_LEFT, .clicks = 1, .x = ox, .y = S(100)};
+        ST_CHECK(!te_pointer_down(&tb));
+        tb.x = full + S(30);
+        ST_CHECK(te_pointer_down(&tb));
+        te_pointer_up();
+        g_text_field_count = 0;
+        // with no name row it reaches the top, over the tab strip: its rows aren't the title bar
+        bool csd0 = A.csd;
+        int bn0 = A.brand_name;
+        A.csd = true;
+        A.brand_name = BRAND_HIDDEN;
+        layout();
+        ST_CHECK(A.side_open && !titlebar_drag_at(ox, S(12)));
+        A.brand_name = bn0;
+        A.csd = csd0;
+        layout();
+        // a name typed in it, and a menu, keep it open; else it closes behind the pointer
+        qa_edit_begin(A.places[hdr].group, -1);
+        ST_AWAY();
+        ST_CHECK(A.side_open);
+        A.qa_edit_g = -1;
+        menu_open_place(home, S(40), S(200));
+        ST_AWAY();
+        ST_CHECK(A.side_open && A.menu.open);
+        A.menu.open = false;
+        SDL_Delay(10);
+        st_frames(1);
+        ST_AWAY();
+        ST_CHECK(!A.side_open && A.r_sidebar.w == rail && A.side_e < 1 && !side_over(ox, S(200)));
+        ST_SETTLE();
+        ST_CHECK(A.side_e == 0);
+        // a click on a section's line opens it at once instead of folding the section unseen
+        bool col0 = A.qa[A.places[hdr].group].collapsed;
+        Rect lr = place_rect(hdr);
+        st_mouse(SDL_EVENT_MOUSE_BUTTON_DOWN, lr.x + S(10), lr.y + lr.h * 0.5f, SDL_BUTTON_LEFT, 1, 0);
+        st_mouse(SDL_EVENT_MOUSE_BUTTON_UP, 0, 0, SDL_BUTTON_LEFT, 1, 0);
+        ST_CHECK(A.side_open && A.qa[A.places[hdr].group].collapsed == col0);
+        ST_AWAY();
+        // files dragged onto it from another app open it too
+        SDL_Event de = {.type = SDL_EVENT_DROP_POSITION};
+        A.ext_over = true, A.ext_x = S(20), A.ext_y = hr.y;
+        side_tick();
+        SDL_Delay(130);
+        side_tick();
+        ST_CHECK(A.side_open);
+        de.type = SDL_EVENT_DROP_COMPLETE;
+        handle_event(&de);
+        ST_CHECK(!A.ext_over);
+        ST_AWAY();
+        // auto: dragging its edge sets the width it opens with
+        ST_EDGE(A.r_sdiv.x + S(3), S(260) + side_card_m());
+        ST_CHECK(A.side_compact && !A.side_mini && fabsf(A.side_w - 260) <= 1 && A.r_content.x == rail);
+        ST_AWAY();
+        // wide again: the whole one, at that width
+        g_side_screen_w = w0 * 2.f;
+        A.W = w0;
+        st_frames(1);
+        ST_CHECK(!A.side_compact && !A.side_open && fabsf(A.r_sidebar.w - S(260)) <= 1 && A.r_content.x == A.r_sidebar.w);
+        opt_bool_toggle(OPT_SIDE_AUTO);
+        // by hand: the edge dragged all the way left, remembered; its width stays
+        ST_EDGE(A.r_sdiv.x + S(3), S(20));
+        SDL_Delay(150);
+        st_frames(1);
+        SDL_Delay(150);
+        st_frames(2);
+        ST_CHECK(A.side_compact && !A.side_open); // (let go on top of it: it doesn't open right back)
+        ST_AWAY();
+        st_mouse(SDL_EVENT_MOUSE_MOTION, S(20), S(200), 0, 0, 0);
+        SDL_Delay(130);
+        st_frames(2);
+        ST_CHECK(A.side_open); // (once the pointer comes back it does)
+        ST_AWAY();
+        g_text_selecting = true; // selecting a text that runs onto it
+        st_mouse(SDL_EVENT_MOUSE_MOTION, S(20), S(200), 0, 0, 0);
+        g_text_selecting = true;
+        side_tick();
+        ST_CHECK(!A.side_open && !side_wait_ms());
+        g_text_selecting = false;
+        ST_AWAY();
+        ST_CHECK(A.side_mini && A.side_compact && A.r_content.x == rail && fabsf(A.side_w - 260) <= 1);
+        settings_save();
+        A.side_mini = false;
+        settings_load();
+        layout();
+        ST_CHECK(A.side_mini && !A.side_auto && A.side_compact && fabsf(A.side_w - 260) <= 1);
+        // a click on the edge changes nothing; out and back in stays compact; dragged out it's whole
+        ST_EDGE(A.r_sdiv.x + S(3), A.r_sdiv.x + S(4));
+        ST_CHECK(A.side_mini);
+        f32 ex = A.r_sdiv.x + S(3);
+        st_mouse(SDL_EVENT_MOUSE_BUTTON_DOWN, ex, S(200), SDL_BUTTON_LEFT, 1, 0);
+        st_mouse(SDL_EVENT_MOUSE_MOTION, S(300), S(200), 0, 0, 0);
+        ST_CHECK(!A.side_compact && fabsf(A.r_sidebar.w - S(300)) <= 1);
+        st_mouse(SDL_EVENT_MOUSE_MOTION, S(80), S(200), 0, 0, 0);
+        ST_CHECK(A.side_compact && A.r_sidebar.w == rail && fabsf(A.side_w - 260) <= 1);
+        st_mouse(SDL_EVENT_MOUSE_BUTTON_UP, S(80), S(200), SDL_BUTTON_LEFT, 1, 0);
+        ST_AWAY();
+        // the open card's edge: inwards makes the card narrower, it stays compact; outwards it's the whole sidebar
+        #define ST_CARD() do { ST_AWAY(); \
+            st_mouse(SDL_EVENT_MOUSE_MOTION, S(20), S(200), 0, 0, 0); \
+            SDL_Delay(130); st_frames(2); ST_SETTLE(); \
+            ST_CHECK(A.side_compact && A.side_open); } while (0)
+        ST_CARD();
+        ST_EDGE(A.r_sdiv.x + S(3), S(200) + side_card_m());
+        ST_CHECK(A.side_mini && A.side_compact && A.side_open && A.r_content.x == rail && fabsf(A.side_w - 200) <= 1 && fabsf(A.r_sidebar.w - S(200)) <= 1);
+        ST_CARD();
+        ST_EDGE(A.r_sdiv.x + S(3), S(300));
+        ST_CHECK(!A.side_mini && !A.side_compact && fabsf(A.r_sidebar.w - S(300)) <= 1 && A.r_content.x == A.r_sidebar.w);
+        A.side_mini = true;
+        layout();
+        ST_AWAY();
+        { // dragged out in a window with little room beside it: never wider than the whole one may be there
+            int w1 = A.W;
+            A.W = (int)S(800);
+            layout();
+            ST_EDGE(A.r_sdiv.x + S(3), S(400));
+            ST_CHECK(!A.side_mini && !A.side_compact && fabsf(A.side_w - 280) <= 1 && fabsf(A.r_sidebar.w - S(280)) <= 1);
+            A.side_mini = true;
+            A.W = w1;
+            layout();
+        }
+        ST_AWAY();
+        #undef ST_CARD
+        ST_EDGE(A.r_sdiv.x + S(3), S(240));
+        ST_CHECK(!A.side_mini && !A.side_compact && fabsf(A.r_sidebar.w - S(240)) <= 1 && A.r_content.x == A.r_sidebar.w);
+        // double-click on the edge: whole, at the default width
+        A.side_mini = true;
+        layout();
+        st_mouse(SDL_EVENT_MOUSE_BUTTON_DOWN, A.r_sdiv.x + S(3), S(200), SDL_BUTTON_LEFT, 2, 0);
+        st_mouse(SDL_EVENT_MOUSE_BUTTON_UP, 0, 0, SDL_BUTTON_LEFT, 2, 0);
+        ST_CHECK(!A.side_mini && !A.side_compact && A.side_w == 216);
+        ST_AWAY();
+        settings_save();
+        if (pv0) preview_toggle();
+        #undef ST_EDGE
+        #undef ST_AWAY
+        #undef ST_SETTLE
     }
     { // a pinned terminal tab still closes when its shell ends (term_tick must not retry it forever)
         int nt0 = A.ntabs;

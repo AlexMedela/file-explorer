@@ -677,6 +677,86 @@ static void dialog_mouse(f32 x, f32 y) {
     A.redraw = true;
 }
 
+// --- the compact sidebar opens over the files while the pointer rests on it ---
+#define SIDE_OPEN_NS 120000000ull  // (not when it only passes by)
+#define SIDE_CLOSE_NS 200000000ull
+
+static void side_open_set(bool on) {
+    A.side_due = 0;
+    if (on) A.side_hold = false;
+    if (A.side_open == on) return;
+    A.side_open = on;
+    layout();
+    if (A.drag == DRAG_ITEMS && A.drag_pane) drop_target(A.drag_pane, A.mx, A.my); // (what's under the pointer changed)
+    A.redraw = true;
+}
+
+// Every frame: the card eases out of the icons, or back into them.
+static void side_anim_step(f32 dt) {
+    f32 to = A.side_open ? 1.f : 0.f;
+    A.side_e += (to - A.side_e) * (1.f - expf(-MIN(dt, 0.02f) * 20.f)); // (the first frame after a rest doesn't skip ahead)
+    if (fabsf(to - A.side_e) < 0.004f) A.side_e = to;
+}
+
+// Every loop, after the events.
+static void side_tick(void) {
+    static f32 whole = -1; // the width of the sidebar that isn't compact (-1: it is, already folded)
+    if (!A.side_compact) {
+        side_open_set(false);
+        A.side_e = 0;
+        whole = A.r_content.x;
+        return;
+    }
+    if (whole >= 0) { // just turned compact: folds from the width it had
+        f32 rail = side_rail_w(), w = roundf(S(A.side_w));
+        A.side_e = w > rail ? CLAMP((whole - rail) / (w - rail), 0.f, 1.f) : 0;
+        whole = -1;
+    }
+    if (A.qa_edit_g >= 0) { side_open_set(true); return; } // a name is being typed in it
+    // stays as it is: its edge (on_mouse_motion decides) or one of its rows is dragged, a menu is open
+    if (A.drag == DRAG_SIDEBAR || A.drag == DRAG_PLACE || A.drag == DRAG_PLACE_PENDING || A.menu.open) { A.side_due = 0; return; }
+    f32 x = A.ext_over ? A.ext_x : A.mx, y = A.ext_over ? A.ext_y : A.my;
+    if (A.side_hold && A.mouse_in && in_rect(A.r_sidebar, x, y)) { A.side_due = 0; return; }
+    A.side_hold = false;
+    bool selecting = A.term_mouse || g_text_selecting || A.pv_drag; // (a press elsewhere that ran onto it)
+    bool can = (A.ext_over || (A.mouse_in && !selecting && (A.drag == DRAG_NONE || A.drag == DRAG_ITEMS))) && !overlay_open() && !A.ql_on;
+    // (closed: not on its edge, which would move away from a pointer about to drag it)
+    bool want = can && (A.side_open ? side_over(x, y) : in_rect(A.r_sidebar, x, y) && !in_rect(A.r_sdiv, x, y));
+    u64 now = now_ns();
+    if (want == A.side_open) A.side_due = 0;
+    else if (!A.side_due) A.side_due = now + (want ? SIDE_OPEN_NS : SIDE_CLOSE_NS);
+    else if (now >= A.side_due) side_open_set(want);
+}
+
+static int side_wait_ms(void) { // 0: nothing pending
+    if (!A.side_due) return 0;
+    u64 now = now_ns();
+    return now >= A.side_due ? 1 : (int)((A.side_due - now) / 1000000) + 1;
+}
+
+// Its edge dragged to x: resized; all the way left: icons only, until it's dragged out again. The open card's edge
+// dragged inwards only makes the card narrower.
+static void side_drag(f32 x) {
+    if (fabsf(x - A.side_grab_x) <= S(4) && A.side_compact) return; // (a click on the edge)
+    bool snap = x / A.scale < SIDE_SNAP;
+    A.side_hold = snap;
+    if (snap && !picker_active()) {
+        if (x < A.side_grab_x || A.side_mini0) A.side_mini = true; // (not on the way out from an auto-compacted one)
+        A.side_w = A.side_w0; // the width it opens with
+    } else {
+        bool card = false; // what it is from here on
+        if (!picker_active()) { // (the file chooser doesn't show it compact: the app's own stays)
+            A.side_mini = A.side_mini0 && A.side_card0 && x < A.side_grab_x;
+            card = A.side_mini || side_auto_on();
+        }
+        f32 w = (x - (card ? side_card_m() : 0)) / A.scale; // (a card: its own width)
+        A.side_w = CLAMP(w, 150.f, MAX(150.f, MIN(480.f, ((f32)A.W / A.scale) - (card ? 40.f : 520.f))));
+    }
+    A.side_open = !snap; // (only matters while it's compact: still, in a narrow window)
+    A.settings_dirty = true;
+    layout();
+}
+
 static void on_mouse_down(SDL_MouseButtonEvent *b) {
     f32 x = b->x, y = b->y;
     A.redraw = true;
@@ -742,13 +822,14 @@ static void on_mouse_down(SDL_MouseButtonEvent *b) {
         if (te_pointer_down(b)) return; // path bar, rename, search fields (under the cards above)
     }
     if (A.ren_pane) {
-        if (in_rect(A.ren_rect, x, y)) return;
+        if (in_rect(A.ren_rect, x, y) && !side_over(x, y)) return;
         commit_rename();
     }
-    if (A.edit_pane && !in_rect(A.edit_pane->ly.pathbar, x, y)) A.edit_pane = NULL;
+    if (A.edit_pane && (!in_rect(A.edit_pane->ly.pathbar, x, y) || side_over(x, y))) A.edit_pane = NULL;
 
     if (titlebar_mouse_down(b, x, y)) return;
-    Node *dn = node_div_at(A.root, x, y);
+    bool side = side_over(x, y); // (the compact sidebar, open over the panels and the preview)
+    Node *dn = side ? NULL : node_div_at(A.root, x, y);
     if (dn && b->button == SDL_BUTTON_LEFT) {
         A.drag = DRAG_SPLIT;
         A.drag_node = dn;
@@ -813,16 +894,22 @@ static void on_mouse_down(SDL_MouseButtonEvent *b) {
         return;
     }
     if (in_rect(A.r_sdiv, x, y) && b->button == SDL_BUTTON_LEFT) { // the sidebar's edge: drag to resize, double-click resets
-        if (b->clicks >= 2) { A.side_w = 216; A.settings_dirty = true; layout(); }
-        else A.drag = DRAG_SIDEBAR;
+        if (b->clicks >= 2) { A.side_w = 216; A.side_mini = A.side_mini && picker_active(); A.settings_dirty = true; layout(); }
+        else {
+            A.drag = DRAG_SIDEBAR;
+            A.side_w0 = A.side_w;
+            A.side_grab_x = x;
+            A.side_mini0 = A.side_mini;
+            A.side_card0 = A.side_compact && A.side_open;
+        }
         return;
     }
-    if (A.r_pdiv.w > 0 && in_rect(A.r_pdiv, x, y) && b->button == SDL_BUTTON_LEFT) {
+    if (!side && A.r_pdiv.w > 0 && in_rect(A.r_pdiv, x, y) && b->button == SDL_BUTTON_LEFT) {
         if (b->clicks >= 2) { A.preview_w = 340; A.settings_dirty = true; layout(); }
         else A.drag = DRAG_PREVIEW;
         return;
     }
-    if (A.preview_on && in_rect(A.r_preview, x, y)) {
+    if (!side && A.preview_on && in_rect(A.r_preview, x, y)) {
         if (b->button == SDL_BUTTON_LEFT) {
             if (in_rect(A.r_pv_close, x, y)) { do_action(active_pane(), ACT_PREVIEW); return; }
             if (A.r_pv_open.w > 0 && in_rect(A.r_pv_open, x, y) && A.pv_want[0]) { open_path(A.pv_want); return; }
@@ -849,6 +936,7 @@ static void on_mouse_down(SDL_MouseButtonEvent *b) {
         if (idx < 0) return;
         Place *pl = &A.places[idx];
         if (b->button == SDL_BUTTON_RIGHT) { menu_open_place(idx, x, y); return; }
+        if (A.side_compact && !A.side_open && place_is_header(pl)) { side_open_set(true); return; } // (just a line there)
         if (pl->kind == PK_NETEMPTY || pl->kind == PK_ADDONEMPTY || pl->kind == PK_CLOUDEMPTY) return;
         if (pl->kind == PK_CLOUDHDR && b->button == SDL_BUTTON_LEFT) {
             if (pl->eject.w > 0 && in_rect(pl->eject, x, y)) cloud_config_terminal();
@@ -1075,6 +1163,7 @@ static void on_mouse_motion(SDL_MouseMotionEvent *m) {
     A.mx = m->x;
     A.my = m->y;
     A.mouse_in = true;
+    A.ext_over = false;
     A.redraw = true;
     if (te_pointer_motion(m)) return;
     if (A.term_mouse) { term_mouse_move(A.term_mouse, m->x, m->y, true); return; }
@@ -1125,14 +1214,12 @@ static void on_mouse_motion(SDL_MouseMotionEvent *m) {
     } else if (A.drag == DRAG_SIZE) {
         size_slider_at(m->x);
     } else if (A.drag == DRAG_SIDEBAR) {
-        A.side_w = CLAMP(m->x / A.scale, 150.f, MAX(150.f, MIN(480.f, ((f32)A.W / A.scale) - 520.f)));
-        A.settings_dirty = true;
-        layout();
+        side_drag(m->x);
     } else if (A.drag == DRAG_DOCK) {
         A.dock_h = CLAMP((A.dock_bottom - m->y) / A.scale, 60.f, 2000.f); // (layout keeps the folder visible)
         A.settings_dirty = true;
     } else if (A.drag == DRAG_PREVIEW) {
-        f32 max_w = MAX(220.f, ((f32)A.W - A.r_sidebar.w - S(380)) / A.scale);
+        f32 max_w = MAX(220.f, ((f32)A.W - A.r_content.x - S(380)) / A.scale);
         A.preview_w = CLAMP(((f32)A.W - m->x) / A.scale, 220.f, MIN(1200.f, max_w));
         A.settings_dirty = true;
     } else if (A.drag == DRAG_COL_RESIZE) {
@@ -1170,13 +1257,14 @@ static void on_mouse_motion(SDL_MouseMotionEvent *m) {
         A.settings_dirty = true;
     }
     // resize cursors over dividers
-    Node *hn = A.drag == DRAG_SPLIT ? A.drag_node : (A.drag == DRAG_NONE ? node_div_at(A.root, m->x, m->y) : NULL);
+    bool side = side_over(m->x, m->y);
+    Node *hn = A.drag == DRAG_SPLIT ? A.drag_node : (A.drag == DRAG_NONE && !side ? node_div_at(A.root, m->x, m->y) : NULL);
     Pane *hp = A.drag == DRAG_NONE ? pane_at(m->x, m->y) : NULL;
     bool col_edge = A.drag == DRAG_COL_RESIZE || (hp && in_rect(hp->ly.header, m->x, m->y) && header_edge_at(&hp->ly, m->x) >= 0);
     Panel *hpn = A.drag == DRAG_NONE ? panel_at(m->x, m->y) : NULL;
     bool dock_edge = A.drag == DRAG_DOCK || (hpn && hpn->cur && hpn->cur->dock_on && in_rect(hpn->cur->dock_div, m->x, m->y));
     int want = col_edge ? 1 : dock_edge ? 2 : hn ? (hn->kind == NODE_HSPLIT ? 1 : 2)
-                  : (A.drag == DRAG_PREVIEW || A.drag == DRAG_SIDEBAR || (A.drag == DRAG_NONE && A.r_pdiv.w > 0 && in_rect(A.r_pdiv, m->x, m->y)) ||
+                  : (A.drag == DRAG_PREVIEW || A.drag == DRAG_SIDEBAR || (A.drag == DRAG_NONE && !side && A.r_pdiv.w > 0 && in_rect(A.r_pdiv, m->x, m->y)) ||
                      (A.drag == DRAG_NONE && in_rect(A.r_sdiv, m->x, m->y))) ? 1 : 0;
     A.cursor_ew = want; // applied after the next frame's drawing (cursor_apply), which also knows what's clickable
 }
@@ -1207,11 +1295,12 @@ static void wheel_route(SDL_MouseWheelEvent *w, f32 wy) {
         if (d && A.pal_n > PAL_VIS) pal_scroll_to(A.pal_top + d);
         return;
     }
-    if (A.preview_on && A.r_pv_text.w > 0 && A.pv_text_total > A.pv_text_vis && in_rect(A.r_pv_text, w->mouse_x, w->mouse_y)) {
+    bool side = side_over(w->mouse_x, w->mouse_y);
+    if (!side && A.preview_on && A.r_pv_text.w > 0 && A.pv_text_total > A.pv_text_vis && in_rect(A.r_pv_text, w->mouse_x, w->mouse_y)) {
         glide_by_eps(&A.pv_text_scroll, -wy * 3, (f32)(A.pv_text_total - A.pv_text_vis), 0.01f); // its text, in lines
         return;
     }
-    if (A.preview_on && in_rect(A.r_preview, w->mouse_x, w->mouse_y)) { // the details panel, when its rows don't fit
+    if (!side && A.preview_on && in_rect(A.r_preview, w->mouse_x, w->mouse_y)) { // the details panel, when its rows don't fit
         glide_by(&A.pv_scroll, -wy * S(28) * 2, A.pv_content_h - A.r_pv_body.h);
         return;
     }
@@ -1445,9 +1534,11 @@ static void handle_event(SDL_Event *e) {
     case SDL_EVENT_DROP_POSITION:
         A.ext_x = e->drop.x;
         A.ext_y = e->drop.y;
+        A.ext_over = true;
         if (dragout_owns_pointer()) dragout_self_at(W_SELF_OVER, e->drop.x, e->drop.y); // our own drag, back over us
         break;
-    case SDL_EVENT_DROP_COMPLETE:
+    case SDL_EVENT_DROP_COMPLETE: // (dropped, or the drag left the window)
+        A.ext_over = false;
         if (A.next_drop && dragout_is_self(A.ext_drop, A.next_drop)) { // our own drag dropped here: a drop inside (once)
             dragout_self_at(W_SELF_DROP, A.ext_x, A.ext_y);
             strv_free(A.ext_drop, A.next_drop);
@@ -1514,7 +1605,10 @@ static void handle_event(SDL_Event *e) {
         shadow_on_resized(e->window.data1, e->window.data2);
         A.redraw = true;
         break;
-    case SDL_EVENT_WINDOW_DISPLAY_CHANGED: window_min_size_update(); break;
+    case SDL_EVENT_WINDOW_DISPLAY_CHANGED:
+        window_min_size_update();
+        A.redraw = true; // (the compact sidebar goes by the screen's width)
+        break;
     case SDL_EVENT_WINDOW_DISPLAY_SCALE_CHANGED: {
         window_min_size_update();
         f32 s = SDL_GetWindowDisplayScale(A.win);

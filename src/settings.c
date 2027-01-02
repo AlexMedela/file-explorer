@@ -32,6 +32,7 @@ static void settings_defaults(void) {
     A.preview_on = false;
     A.preview_w = 340;
     A.side_w = 216;
+    A.side_auto = A.side_mini = false;
     A.dock_h = 240;
     A.win_w = 1280;
     A.win_h = 800;
@@ -247,6 +248,8 @@ static void settings_load(void) {
         else if (!strcmp(k, "terminal_panel_height")) A.dock_h = CLAMP((f32)atof(v), 60.f, 2000.f);
         else if (!strcmp(k, "preview_width")) A.preview_w = CLAMP((f32)atof(v), 200.f, 1200.f);
         else if (!strcmp(k, "sidebar_width")) A.side_w = CLAMP((f32)atof(v), 150.f, 480.f);
+        else if (!strcmp(k, "sidebar_auto_compact")) A.side_auto = atoi(v);
+        else if (!strcmp(k, "sidebar_compact")) A.side_mini = atoi(v);
         else if (!strcmp(k, "sort_desc")) A.def_sort_desc = atoi(v);
         else if (!strcmp(k, "folders_first")) g_folders_first = atoi(v) != 0;
         else if (!strcmp(k, "compress_format")) {
@@ -456,7 +459,7 @@ static void settings_load(void) {
         free(old);
         settings_migrate(g_settings_file_version);
     }
-    A.win_w = CLAMP(A.win_w, 760, 10000);
+    A.win_w = CLAMP(A.win_w, 480, 10000); // (window_min_size_update has the last word)
     A.win_h = CLAMP(A.win_h, 420, 10000);
 }
 
@@ -596,6 +599,7 @@ static void settings_write(FILE *f) {
     fprintf(f, "quicklook_volume=%d\nquicklook_mute=%d\nquicklook_loop=%d\n", A.ql_volume, A.ql_mute, A.ql_loop);
     fprintf(f, "disk_usage_style=%s\ndisk_usage_list=%d\n", A.du_style ? "sunburst" : "treemap", A.du_list);
     fprintf(f, "search_contents=%d\nsearch_options=%d,%d,%d\n", A.search_contents, A.cs_case, A.cs_word, A.cs_regex);
+    fprintf(f, "sidebar_auto_compact=%d\nsidebar_compact=%d\n", A.side_auto, A.side_mini);
     fprintf(f, "sidebar_width=%.0f\nterminal_panel_height=%.0f\n", A.side_w, A.dock_h);
     fprintf(f, "folders_first=%d\n", (int)g_folders_first);
     fprintf(f, "compress_format=%s\n", g_arc_fmts[A.compress_fmt].key);
