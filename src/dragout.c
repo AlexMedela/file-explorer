@@ -490,6 +490,7 @@ static struct {
     u64 t_over;            // when the main thread saw that
     pthread_t thr;
     int stop[2];
+    _Atomic bool lost;     // the connection failed for good (w_lost)
     void *(*create_queue)(void *);
     void *(*create_wrapper)(void *);
     void (*set_queue)(void *, void *);
@@ -504,6 +505,8 @@ static struct {
     void (*cancel_read)(void *);
     int (*flush)(void *);
     int (*get_fd)(void *);
+    int (*get_error)(void *);
+    uint32_t (*get_protocol_error)(void *, const void **, uint32_t *);
     const void *i_registry, *i_seat, *i_pointer, *i_keyboard, *i_ddm, *i_dd, *i_src, *i_offer;
     const void *i_compositor, *i_shm, *i_pool, *i_buffer, *i_surface;
 } g_wl;
@@ -673,6 +676,28 @@ static void w_src_dropped(void *d, void *s) { (void)d; (void)s; w_over(W_OVER_DR
 static void (*g_wl_src_l[])(void) = {(void (*)(void))w_src_target, (void (*)(void))w_src_send, (void (*)(void))w_src_cancelled,
                                     (void (*)(void))w_src_dropped, (void (*)(void))w_src_finished, (void (*)(void))w_src_action};
 
+// The connection failed for good (a protocol error, an event that can't be read): libwayland reads nothing more, but the
+// socket stays open, so SDL doesn't notice and the window would stay on screen, dead. Say why, then quit.
+static void w_lost(int err) {
+    atomic_store(&g_wl.lost, true);
+    const void *iface = NULL;
+    uint32_t id = 0;
+    if (err == EPROTO) {
+        uint32_t code = g_wl.get_protocol_error(g_wl.dpy, &iface, &id);
+        fprintf(stderr, "file-explorer: Wayland protocol error %u on %s#%u, quitting\n", code, iface ? w_iface_name(iface) : "?", id);
+    } else {
+        fprintf(stderr, "file-explorer: Wayland connection failed (%s), quitting\n", strerror(err));
+    }
+    ipc_shutdown(); // later launches open their own window from here on
+    while (atomic_load(&g_ops_working) > 0) usleep(100000); // running copies finish first
+    signal(SIGALRM, SIG_DFL);
+    alarm(5); // the main thread may be stuck in libwayland or the GL driver, and never see the event
+    SDL_Event ev;
+    SDL_zero(ev);
+    ev.type = SDL_EVENT_QUIT;
+    SDL_PushEvent(&ev);
+}
+
 // Reads and handles our queue's events next to SDL (libwayland lets several threads read one connection).
 static void *w_thread(void *arg) {
     (void)arg;
@@ -682,7 +707,9 @@ static void *w_thread(void *arg) {
     pthread_sigmask(SIG_BLOCK, &ss, NULL);
     struct pollfd pf[2] = {{.fd = g_wl.get_fd(g_wl.dpy), .events = POLLIN}, {.fd = g_wl.stop[0], .events = POLLIN}};
     for (;;) {
-        while (g_wl.prepare_read(g_wl.dpy, g_wl.queue) != 0) g_wl.dispatch_pending(g_wl.dpy, g_wl.queue);
+        int err = 0; // (checked in both loops: after an error the queue never empties and the socket stays readable)
+        while (!(err = g_wl.get_error(g_wl.dpy)) && g_wl.prepare_read(g_wl.dpy, g_wl.queue) != 0) g_wl.dispatch_pending(g_wl.dpy, g_wl.queue);
+        if (err) { w_lost(err); break; }
         g_wl.flush(g_wl.dpy);
         pf[0].revents = pf[1].revents = 0;
         if (poll(pf, 2, -1) < 0 && errno != EINTR) { g_wl.cancel_read(g_wl.dpy); break; }
@@ -712,6 +739,8 @@ static bool w_init(void) {
     *(void **)&g_wl.cancel_read = dlsym(l, "wl_display_cancel_read");
     *(void **)&g_wl.flush = dlsym(l, "wl_display_flush");
     *(void **)&g_wl.get_fd = dlsym(l, "wl_display_get_fd");
+    *(void **)&g_wl.get_error = dlsym(l, "wl_display_get_error");
+    *(void **)&g_wl.get_protocol_error = dlsym(l, "wl_display_get_protocol_error");
     g_wl.i_registry = dlsym(l, "wl_registry_interface");
     g_wl.i_seat = dlsym(l, "wl_seat_interface");
     g_wl.i_pointer = dlsym(l, "wl_pointer_interface");
@@ -728,7 +757,7 @@ static bool w_init(void) {
     if (!g_wl.i_pool || !g_wl.i_buffer || !g_wl.i_surface) g_wl.i_compositor = g_wl.i_shm = NULL;
     if (!g_wl.create_queue || !g_wl.create_wrapper || !g_wl.set_queue || !g_wl.marshal || !g_wl.add_listener || !g_wl.version ||
         !g_wl.destroy || !g_wl.roundtrip || !g_wl.dispatch_pending || !g_wl.prepare_read || !g_wl.read_events || !g_wl.cancel_read ||
-        !g_wl.flush || !g_wl.get_fd || !g_wl.i_registry || !g_wl.i_seat || !g_wl.i_pointer || !g_wl.i_ddm || !g_wl.i_dd || !g_wl.i_src || !g_wl.i_offer)
+        !g_wl.flush || !g_wl.get_fd || !g_wl.get_error || !g_wl.get_protocol_error || !g_wl.i_registry || !g_wl.i_seat || !g_wl.i_pointer || !g_wl.i_ddm || !g_wl.i_dd || !g_wl.i_src || !g_wl.i_offer)
         return false;
     SDL_PropertiesID pr = SDL_GetWindowProperties(A.win);
     g_wl.dpy = SDL_GetPointerProperty(pr, SDL_PROP_WINDOW_WAYLAND_DISPLAY_POINTER, NULL);
@@ -841,8 +870,10 @@ static void dragout_init(void) {
     DO_LOG("drag out: %s", g_do.sys == DOS_WAYLAND ? "wayland" : g_do.sys == DOS_X11 ? "x11" : "not available");
 }
 
+static bool dragout_conn_lost(void) { return atomic_load(&g_wl.lost); }
+
 static void dragout_shutdown(void) {
-    if (g_do.sys != DOS_WAYLAND) return;
+    if (g_do.sys != DOS_WAYLAND || atomic_load(&g_wl.lost)) return; // (lost: its thread is done, or waits for copies)
     ssize_t w = write(g_wl.stop[1], "x", 1);
     (void)w;
     pthread_join(g_wl.thr, NULL);

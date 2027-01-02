@@ -72,6 +72,15 @@ typedef struct Op {
     bool conflict_shown; // guarded by mtx
 } Op;
 
+static _Atomic int g_ops_working; // op threads getting on with it (not waiting for the UI: a question, their turn, a pause)
+
+// op->mtx held: wait for the UI to signal op->cv.
+static void op_wait_ui(Op *op) {
+    atomic_fetch_sub(&g_ops_working, 1);
+    pthread_cond_wait(&op->cv, &op->mtx);
+    atomic_fetch_add(&g_ops_working, 1);
+}
+
 static void op_finished(void *arg); // app.c
 static void run_extract(struct Op *op);  // archive.c
 static void run_compress(struct Op *op); // archive.c
@@ -166,7 +175,7 @@ static int op_ask_conflict(Op *op, const char *name, bool is_dir) {
     pthread_mutex_unlock(&op->mtx);
     main_wake();
     pthread_mutex_lock(&op->mtx);
-    while (op->answer < 0 && !op_cancelled(op)) pthread_cond_wait(&op->cv, &op->mtx);
+    while (op->answer < 0 && !op_cancelled(op)) op_wait_ui(op);
     int a = op_cancelled(op) ? CF_CANCEL : op->answer;
     if (op->answer_all && a != CF_CANCEL) op->policy = a;
     op->conflict_pending = false;
@@ -191,7 +200,7 @@ static int op_ask_batch(Op *op) {
     pthread_mutex_unlock(&op->mtx);
     main_wake();
     pthread_mutex_lock(&op->mtx);
-    while (op->answer < 0 && !op_cancelled(op)) pthread_cond_wait(&op->cv, &op->mtx);
+    while (op->answer < 0 && !op_cancelled(op)) op_wait_ui(op);
     int a = op_cancelled(op) ? CF_CANCEL : op->answer;
     if (a != CF_CANCEL) op->policy = a;
     op->conflict_pending = op->conflict_batch = false;
@@ -204,7 +213,7 @@ static int op_ask_batch(Op *op) {
 static void op_pause_point(Op *op) {
     if (!atomic_load_explicit(&op->paused, memory_order_relaxed)) return;
     pthread_mutex_lock(&op->mtx);
-    while (atomic_load(&op->paused) && !op_cancelled(op)) pthread_cond_wait(&op->cv, &op->mtx);
+    while (atomic_load(&op->paused) && !op_cancelled(op)) op_wait_ui(op);
     pthread_mutex_unlock(&op->mtx);
 }
 
@@ -217,7 +226,7 @@ static void op_wait_turn(Op *op) {
         atomic_store(&op->phase, OPS_QUEUED);
         main_wake();
         pthread_mutex_lock(&op->mtx);
-        while (!op->go && !op_cancelled(op)) pthread_cond_wait(&op->cv, &op->mtx);
+        while (!op->go && !op_cancelled(op)) op_wait_ui(op);
         pthread_mutex_unlock(&op->mtx);
     }
     op_pause_point(op); // paused while it waited
@@ -1182,11 +1191,13 @@ done:
     op->t_end = now_ns();
     atomic_store(&op->phase, OPS_DONE);
     main_post(op_finished, op);
+    atomic_fetch_sub(&g_ops_working, 1);
     return NULL;
 }
 
 static void op_launch(Op *op) {
     op->t_start = now_ns();
+    atomic_fetch_add(&g_ops_working, 1);
     pthread_t t;
     pthread_attr_t attr;
     pthread_attr_init(&attr);
