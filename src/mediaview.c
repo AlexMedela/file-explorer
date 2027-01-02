@@ -553,9 +553,15 @@ static void mv_poll(void) { // non-blocking event drain (never calls synchronous
             g_mpl.get_property_async(pl->mpv, 4, "eof-reached", 3);
             g_mpl.get_property_async(pl->mpv, 7, "current-tracks/video/id", 4);
         } else if (ev->event_id == 21 && g_mv.loaded && !g_mv.started) { // MPV_EVENT_PLAYBACK_RESTART: its first frame is there
+            // Or there's none: a song's cover that can't be decoded. What the decoder gave tells; dwidth and the frames
+            // may still be those of the file before.
+            g_mpl.get_property_async(pl->mpv, 8, "video-dec-params/w", 4);
+        } else if (ev->event_id == 3 && ev->reply_userdata == 8) {
+            if (!g_mv.loaded || g_mv.started) continue;
             // (until now mpv may still hand out the last frame and size of the file before; an animation starts over
             // with each loop, so only the first time counts)
             g_mv.started = true;
+            if (ev->error == -10) { g_mv.video = MV_PIC_NO; continue; } // MPV_ERROR_PROPERTY_UNAVAILABLE
             g_mpl.get_property_async(pl->mpv, 5, "dwidth", 4);
             g_mpl.get_property_async(pl->mpv, 6, "dheight", 4);
             pthread_mutex_lock(&pl->mtx);
@@ -577,13 +583,13 @@ static void mv_poll(void) { // non-blocking event drain (never calls synchronous
             case 3: if (pr->format == 3 && pr->data) g_mv.paused = *(int *)pr->data != 0; break;
             case 4: g_mv.eof = (pr->format == 3 && pr->data) && *(int *)pr->data != 0; break;
             case 5: case 6: // (gone for a moment when an animation starts over: the size it had stays)
-                if (!g_mv.started || pr->format != 4 || !pr->data || *(i64 *)pr->data <= 0) break;
+                if (!g_mv.started || g_mv.video == MV_PIC_NO || pr->format != 4 || !pr->data || *(i64 *)pr->data <= 0) break;
                 if (ev->reply_userdata == 5) g_mv.vw = *(i64 *)pr->data;
                 else g_mv.vh = *(i64 *)pr->data;
                 if (g_mv.vw > 0 && g_mv.vh > 0) { g_mv.video = MV_PIC_YES; mv_set_target_size(pl, g_mv.vw, g_mv.vh); }
                 break;
             case 7: // (only the answer asked for once the file is open can say there's none: a change may be the last file's end)
-                if (pr->format == 4 && pr->data && *(i64 *)pr->data > 0) { if (g_mv.loaded) g_mv.video = MV_PIC_YES; }
+                if (pr->format == 4 && pr->data && *(i64 *)pr->data > 0) { if (g_mv.loaded && g_mv.video == MV_PIC_UNKNOWN) g_mv.video = MV_PIC_YES; }
                 else if (ev->event_id == 3 && g_mv.loaded && g_mv.video == MV_PIC_UNKNOWN) g_mv.video = MV_PIC_NO;
                 break;
             }

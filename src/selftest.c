@@ -1647,6 +1647,36 @@ static void st_write_gif(const char *path, u32 rgb) {
     fclose(f);
 }
 
+static u32 st_crc(const u8 *d, size_t n, int bits, u32 poly) {
+    u32 c = 0, top = 1u << (bits - 1);
+    for (; n--; d++) {
+        c ^= (u32)*d << (bits - 8);
+        for (int b = 0; b < 8; b++) c = c & top ? c << 1 ^ poly : c << 1;
+    }
+    return c & (top * 2 - 1);
+}
+
+// Two seconds of silence as FLAC (8 kHz, mono, 16 bits; each block one constant) with pic (n < 65000 bytes) as its PNG cover.
+static void st_write_flac(const char *path, const u8 *pic, u32 n) {
+    FILE *f = fopen(path, "wb");
+    if (!f) return;
+    u8 si[42] = {'f','L','a','C', 0,0,0,34, 0x10,0, 0x10,0, 0,0,0, 0,0,0, 0x01,0xF4,0x00,0xF0, 0,0,0x40,0}; // 4 x 4096 samples
+    fwrite(si, 1, sizeof si, f);
+    u32 len = 41 + n;
+    u8 ph[45] = {0x86, 0,(u8)(len >> 8),(u8)len, 0,0,0,3, 0,0,0,9, 'i','m','a','g','e','/','p','n','g'}; // (front cover; no size given)
+    ph[43] = (u8)(n >> 8), ph[44] = (u8)n;
+    fwrite(ph, 1, sizeof ph, f);
+    fwrite(pic, 1, n, f);
+    for (int b = 0; b < 4; b++) {
+        u8 fr[11] = {0xFF,0xF8, 0xC4,0x08, (u8)b};
+        fr[5] = (u8)st_crc(fr, 5, 8, 0x07);
+        u32 c = st_crc(fr, 9, 16, 0x8005);
+        fr[9] = (u8)(c >> 8), fr[10] = (u8)c;
+        fwrite(fr, 1, sizeof fr, f);
+    }
+    fclose(f);
+}
+
 // The middle of the frame the player shows (0xRRGGBB).
 static u32 st_mv_pixel(void) {
     MvPlayer *pl = g_mv.pl;
@@ -1994,6 +2024,37 @@ static int run_selftest_m5(void) {
             st_key(SDLK_ESCAPE, SDL_KMOD_NONE);
             unlink(gifs[0]);
             unlink(gifs[1]);
+        }
+        { // a song with a damaged cover: its icon, not "Loading..." all along nor the last file's picture
+            const char *songs[2] = {M5_BASE "/cover1.flac", M5_BASE "/cover2.flac"}, *png = M5_BASE "/cover.png";
+            u8 px[16 * 16 * 4], pic[4096];
+            memset(px, 0xFF, sizeof px);
+            ST_CHECK(png_write(png, px, 16, 16, NULL, true, 0644));
+            FILE *cf = fopen(png, "rb");
+            u32 n = cf ? (u32)fread(pic, 1, sizeof pic, cf) : 0;
+            if (cf) fclose(cf);
+            unlink(png);
+            st_write_flac(songs[0], pic, n);
+            memset(pic + 8, 0x55, sizeof pic - 8); // (only the signature is left)
+            st_write_flac(songs[1], pic, 64);
+            pane_reload(p, NULL, 0, NULL);
+            st_wait();
+            bool mute = A.ql_mute;
+            A.ql_mute = true;
+            st_select(p, "cover2.flac");
+            ql_toggle();
+            for (int step = 0; step < 3; step++) { // damaged, good, damaged
+                const char *song = songs[step != 1];
+                if (step) st_select(p, song + strlen(M5_BASE "/"));
+                for (int k = 0; k < 400 && !(!strcmp(g_mv.path, song) && g_mv.started && !medv_busy()); k++) { st_frames(1); SDL_Delay(5); }
+                for (int k = 0; k < 20; k++) { st_frames(1); SDL_Delay(5); } // (nothing late changes it)
+                int w = 0, h = 0;
+                ST_CHECK(medv_active() && g_mv.started && !medv_busy() && medv_audio_only() == (step != 1) && medv_dims(&w, &h) == (step == 1));
+                ST_CHECK(g_mv.has_frame == (step == 1));
+            }
+            ql_toggle();
+            A.ql_mute = mute;
+            for (int k = 0; k < 2; k++) unlink(songs[k]);
         }
         { // closed again, the preview panel doesn't reuse what was asked for without a thumbnailer
             const char *gp = M5_BASE "/panel.gif";
