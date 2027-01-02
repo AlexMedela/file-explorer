@@ -991,6 +991,7 @@ static void phone_error_hint(char kind, const char *err, char *out, size_t cap) 
 // --- actions (worker thread) ------------------------------------------------------
 
 enum { DEV_MOUNT, DEV_UNMOUNT, DEV_EJECT, DEV_NET_MOUNT, DEV_NET_UNMOUNT, DEV_OWN_MOUNT, DEV_IMAGE_MOUNT, DEV_ADB_MOUNT };
+typedef struct NetPin NetPin; // app.c: the pinned folder a connection is for
 typedef struct {
     int kind;
     char target[PATH_MAX]; // device, URI, or mount point
@@ -1016,11 +1017,15 @@ typedef struct {
     bool already;         // GVfs said it was already connected
     char phone;           // DEV_NET_MOUNT / DEV_NET_UNMOUNT of a phone or camera: its kind (see PhoneDev)
     char fallback[512];   // DEV_OWN_MOUNT (target: the USB device): GVfs's URI for it, tried if ours can't have it
+    char saved_uri[1024]; // DEV_NET_MOUNT: the saved server's address, when target isn't quite it (what its password is kept under)
+    NetPin *pin;          // DEV_NET_MOUNT: open this pinned folder, not the one in the address (malloc'd)
     NetMount *nets;       // DEV_NET_MOUNT (not a phone): the network mounts after connecting (malloc'd, nnets of them)
     int nnets;
 } DevJob;
 
 static void dev_job_done(void *arg); // app.c
+static int net_pin_mount(const NetPin *pin, const NetMount *nets, int n); // app.c: which of nets it's on, -1 none
+static const char *dev_net_saved(const DevJob *j) { return j->saved_uri[0] ? j->saved_uri : j->target; }
 static void dev_phone_wait(void *what); // app.c: our connector waits for the user ("trust", "unlock"; strdup'd)
 static void dev_net_question(void *arg); // app.c: shows j->question, then dev_net_answer()
 
@@ -1035,7 +1040,8 @@ static bool str_has_ci(const char *s, const char *w) { return strcasestr(s, w) !
 
 // --- system keyring (Secret Service via secret-tool): passwords for saved servers, only when asked to ---------
 // The secret goes through pipes (never argv); attributes: application=file-explorer, uri=<server address>.
-static int secret_cmd(char *const argv[], const char *input, char *out, size_t cap) {
+// It's given secs to answer (0: as long as it takes).
+static int secret_cmd(char *const argv[], const char *input, char *out, size_t cap, int secs) {
     int in[2], o[2];
     if (out && cap) out[0] = 0;
     if (pipe2(in, O_CLOEXEC)) return -1;
@@ -1055,7 +1061,15 @@ static int secret_cmd(char *const argv[], const char *input, char *out, size_t c
     close(in[1]);
     size_t n = 0;
     char tmp[512];
+    u64 deadline = now_ns() + (u64)secs * 1000000000ull;
     for (;;) {
+        if (secs) {
+            struct pollfd pf = {o[0], POLLIN, 0};
+            u64 now = now_ns();
+            int pr = now < deadline ? poll(&pf, 1, (int)((deadline - now) / 1000000) + 1) : 0;
+            if (pr < 0 && errno == EINTR) continue;
+            if (pr <= 0) { kill(pid, SIGTERM); n = 0; break; }
+        }
         ssize_t r = read(o[0], tmp, sizeof tmp);
         if (r < 0 && errno == EINTR) continue;
         if (r <= 0) break;
@@ -1075,19 +1089,19 @@ static bool secret_available(void) {
 
 static bool secret_lookup(const char *uri, char *out, size_t cap) {
     char *argv[] = {(char *)tool("FE_SECRET_TOOL", "secret-tool"), "lookup", "application", "file-explorer", "uri", (char *)uri, NULL};
-    return secret_cmd(argv, NULL, out, cap) > 0 && out[0];
+    return secret_cmd(argv, NULL, out, cap, 120) > 0 && out[0]; // (a locked keyring asks the user first; as long as gio gets)
 }
 
 static void secret_store(const char *uri, const char *password) {
     char label[1100];
     snprintf(label, sizeof label, "Files: %s", uri);
     char *argv[] = {(char *)tool("FE_SECRET_TOOL", "secret-tool"), "store", "--label", label, "application", "file-explorer", "uri", (char *)uri, NULL};
-    secret_cmd(argv, password, NULL, 0);
+    secret_cmd(argv, password, NULL, 0, 0);
 }
 
 static void secret_clear(const char *uri) {
     char *argv[] = {(char *)tool("FE_SECRET_TOOL", "secret-tool"), "clear", "application", "file-explorer", "uri", (char *)uri, NULL};
-    secret_cmd(argv, NULL, NULL, 0);
+    secret_cmd(argv, NULL, NULL, 0, 0);
 }
 
 // --- shared ssh connection to SFTP servers (git status runs over it) --------------------------------------
@@ -1377,7 +1391,7 @@ static int net_mount_run(DevJob *j) {
     char *m = NULL;
     for (char *q = buf; (q = strstr(q, "\n@rc=")); q++) m = q;
     if (m) { status = atoi(m + 5); *m = 0; }
-    if (status == 0 && j->store_secret && j->password[0] && !j->secret_used) secret_store(j->target, j->password);
+    if (status == 0 && j->store_secret && j->password[0] && !j->secret_used) secret_store(dev_net_saved(j), j->password);
     if (status == 0 || str_has_ci(buf, "already mounted")) ssh_master_open(j->target, j->password); // SFTP: for git status
     explicit_bzero(j->password, sizeof j->password);
     if (!j->out[0]) { // the last meaningful line (gio's error), without our prompts
@@ -1536,7 +1550,7 @@ static void dev_job(void *arg) {
     }
     case DEV_NET_MOUNT:
         j->fuse_ok = gvfs_fuse_ensure();
-        if (j->lookup_secret && !j->password[0] && secret_available() && secret_lookup(j->target, j->password, sizeof j->password)) {
+        if (j->lookup_secret && !j->password[0] && secret_available() && secret_lookup(dev_net_saved(j), j->password, sizeof j->password)) {
             size_t l = strlen(j->password);
             if (l && j->password[l - 1] == '\n') j->password[l - 1] = 0;
             j->secret_used = true;
@@ -1548,6 +1562,10 @@ static void dev_job(void *arg) {
         if (j->rc == 0 && !j->phone) { // which folder to open: read here, listing the FUSE bridge can wait on GVfs
             j->nets = xmalloc(16 * sizeof *j->nets);
             j->nnets = network_mounts(j->nets, 16);
+            for (int k = 0; j->pin && j->fuse_ok && k < 20 && net_pin_mount(j->pin, j->nets, j->nnets) < 0; k++) {
+                usleep(100000); // (its folder shows up in the FUSE bridge a moment later)
+                j->nnets = network_mounts(j->nets, 16);
+            }
         }
         break;
     case DEV_OWN_MOUNT:
