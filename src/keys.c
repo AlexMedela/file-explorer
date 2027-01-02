@@ -41,6 +41,7 @@ static KeyDef g_keys[] = {
     K(CMD_TRANSFERS, "app.transfers", true, "Ctrl+J"),
     K(CMD_SEARCH, "search.focus", true, "Ctrl+F"),
     K(CMD_SEARCH_SUBFOLDERS, "search.subfolders", false, "Alt+R"),
+    K(CMD_SEARCH_EXACT, "search.exact", false, "Alt+E"),
     K(CMD_SEARCH_CONTENTS, "search.contents", true, "Ctrl+Shift+F"),
     K(CMD_EDIT_PATH, "nav.edit_path", false, "Ctrl+L|F6"),
     K(CMD_BACK, "nav.back", false, "Alt+Left"),

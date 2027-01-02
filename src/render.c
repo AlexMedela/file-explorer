@@ -3282,14 +3282,22 @@ static void draw_list(Pane *p, bool active) {
                     draw_text_fit(f, fx, ty, nx + maxw - fx, e->name, boff - 1, bright ? C(COL_SEL_DIM) : C(COL_TEXT_FAINT), 0);
             }
         } else if (p->search_q[0]) {
-            // basename with fuzzy-matched letters highlighted (+ dim subfolder for recursive results)
+            // basename with matched characters highlighted (+ dim subfolder for recursive results)
             const char *slash = L->is_search ? strrchr(e->name, '/') : NULL;
             int boff = slash ? (int)(slash - e->name) + 1 : 0, blen = (int)e->name_len - boff;
             f32 maxw = name_end - nx - S(10);
             u16 pos[FZ_MAXPOS];
             int npos = 0;
             int qn = (int)strlen(p->search_q);
-            if (!q_is_glob(p->search_q) && fuzzy_match(e->name + boff, blen, p->search_q, qn, pos) >= 0) npos = MIN(qn, FZ_MAXPOS);
+            if (!q_is_glob(p->search_q)) {
+                bool exact = L->is_search ? L->search_exact : p->filter_exact;
+                if (exact) {
+                    int m = substr_match_ci(e->name + boff, blen, p->search_q, qn, pos);
+                    if (m > 0) npos = m;
+                } else if (fuzzy_match(e->name + boff, blen, p->search_q, qn, pos) >= 0) {
+                    npos = MIN(qn, FZ_MAXPOS);
+                }
+            }
             f32 ex = draw_text_hl(f, nx, ty, maxw, e->name + boff, blen, 0, pos, npos, name_c,
                                   bright ? C(COL_SEL_HL) : C(COL_ACCENT));
             f32 bw = ex - nx;
@@ -3401,24 +3409,36 @@ static void draw_tree_icon(f32 x, f32 y, f32 s, Color c) {
     draw_rrect(x + s * 0.44f, y + s * 0.74f, s * 0.42f, s * 0.24f, s * 0.05f, c);
 }
 
-// A labelled on/off switch in the search bar: icon 0 = subfolders (tree), 1 = contents (text lines).
+// A labelled on/off switch in the search bar (collapses to a compact icon toggle when narrow):
+// icon 0 = subfolders (tree), 1 = contents (text lines), 2 = diff (!=), 3 = exact (=).
 static void draw_bar_switch(Rect t, const char *label, bool on, int icon) {
     Font *fs = &A.font_small;
-    bool th = hot(t);
-    if (th) draw_rrect(t.x, t.y, t.w, t.h, S(7), C(COL_FIELD));
-    f32 is = roundf(S(14)), ix = t.x + S(8), iy = roundf(t.y + (t.h - is) * 0.5f);
-    Color ic = on ? C(COL_ACCENT) : C(COL_TEXT_DIM);
+    bool th = hot(t), compact = t.w <= roundf(S(36));
+    if (compact) {
+        if (on || th) draw_rrect(t.x, t.y, t.w, t.h, S(6), on ? CA(COL_ACCENT, 0.25f) : C(COL_FIELD));
+    } else if (th) {
+        draw_rrect(t.x, t.y, t.w, t.h, S(7), C(COL_FIELD));
+    }
+    f32 is = roundf(S(14));
+    f32 ix = compact ? roundf(t.x + (t.w - is) * 0.5f) : t.x + S(8);
+    f32 iy = roundf(t.y + (t.h - is) * 0.5f);
+    Color ic = on ? C(COL_ACCENT) : C(compact && th ? COL_TEXT : COL_TEXT_DIM);
     if (icon == 0) draw_tree_icon(ix, iy, is, ic);
     else if (icon == 2) { // differences: not-equal sign
         f32 lw = MAX(1.f, roundf(S(1.4f)));
         draw_rect(ix + S(2), roundf(iy + is * 0.36f), is - S(4), lw, ic);
         draw_rect(ix + S(2), roundf(iy + is * 0.62f), is - S(4), lw, ic);
         draw_line(ix + is * 0.68f, iy + S(2), ix + is * 0.32f, iy + is - S(2), lw, ic);
+    } else if (icon == 3) { // exact match: equals sign
+        f32 lw = MAX(1.f, roundf(S(1.4f)));
+        draw_rect(ix + S(2), roundf(iy + is * 0.36f), is - S(4), lw, ic);
+        draw_rect(ix + S(2), roundf(iy + is * 0.62f), is - S(4), lw, ic);
     } else { // a page with lines of text
         f32 lw = MAX(1.f, roundf(S(1.3f)));
         draw_rrect_outline(ix + S(1), iy, is - S(2), is, S(2), lw, ic);
         for (int k = 0; k < 3; k++) draw_rect(ix + S(4), roundf(iy + S(4) + k * S(3)), is - S(8) - (k == 2 ? S(2) : 0), lw, ic);
     }
+    if (compact) return;
     f32 lx = ix + is + S(8);
     draw_text(fs, lx, text_y(fs, t.y, t.h), label, (int)strlen(label), on ? C(COL_TEXT) : C(COL_TEXT_DIM));
     f32 sw = roundf(S(30)), sh = roundf(S(16));
@@ -3436,8 +3456,8 @@ static void draw_searchbar(Pane *p) {
     Font *f = &A.font, *fs = &A.font_small;
     draw_rect(sb.x, sb.y, sb.w, sb.h, C(COL_TOOLBAR));
     if (g_separators) draw_rect(sb.x, sb.y, sb.w, 1, C(COL_BORDER));
-    Rect field, toggle, close, cont, opt[3];
-    search_bar_layout(p, &field, &toggle, &close, &cont, opt);
+    Rect field, toggle, close, cont, exact, opt[3];
+    search_bar_layout(p, &field, &toggle, &close, &cont, &exact, opt);
     bool focused = A.search_pane == p;
     draw_rrect(field.x, field.y, field.w, field.h, S(7), C(focused ? COL_FIELD_HOVER : searchbar_field_color()));
     if (focused) draw_rrect_outline(field.x, field.y, field.w, field.h, S(7), MAX(1.f, S(1.2f)), C(COL_ACCENT));
@@ -3489,6 +3509,11 @@ static void draw_searchbar(Pane *p) {
     tip_cmd(toggle, "Search in subfolders", CMD_SEARCH_SUBFOLDERS);
     draw_bar_switch(cont, "Contents", A.search_contents, 1);
     fit_tip_offer_box(cont.x, cont.y, cont.w, cont.h, "Search inside files (Alt+T)", 27);
+    if (!A.search_contents) {
+        f32 ew_full = roundf(S(18) + text_width(&A.font_small, "Exact match", 11) + S(10) + S(30) + S(14));
+        draw_bar_switch(exact, exact.w + S(1) < ew_full ? "Exact" : "Exact match", A.search_exact, 3);
+        tip_cmd(exact, "Match exact text (off: fuzzy match)", CMD_SEARCH_EXACT);
+    }
     if (A.search_contents) { // match case, whole word, regular expression
         static const char *const lab[3] = {"Aa", "ab", ".*"}; // Alt+C, Alt+W, Alt+X
         static const char *const tip3[3] = {"Match case (Alt+C)", "Whole word (Alt+W)", "Regular expression (Alt+X)"};

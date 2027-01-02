@@ -26,6 +26,7 @@ static void settings_defaults(void) {
     A.git_status = true;
     A.du_list = true;
     A.search_recursive = false;
+    A.search_exact = false;
     A.def_sort_key = SORT_NAME;
     A.def_sort_desc = false;
     A.restore_session = true;
@@ -236,6 +237,7 @@ static void settings_load(void) {
         else if (!strcmp(k, "disk_usage_style")) A.du_style = !strcmp(v, "sunburst");
         else if (!strcmp(k, "disk_usage_list")) A.du_list = atoi(v);
         else if (!strcmp(k, "search_subfolders")) A.search_recursive = atoi(v);
+        else if (!strcmp(k, "search_exact")) A.search_exact = atoi(v) != 0;
         else if (!strcmp(k, "search_contents")) A.search_contents = atoi(v);
         else if (!strcmp(k, "search_options")) { // contents search: "case,word,regex"
             int c = 0, w = 0, r = 0;
@@ -590,8 +592,8 @@ static void settings_write(FILE *f) {
     }
     fprintf(f, "# File Explorer settings (edited by the app; safe to edit while it's closed)\n");
     fprintf(f, "settings_version=%d\n", SETTINGS_VERSION);
-    fprintf(f, "zoom=%.2f\nshow_hidden=%d\nfolder_sizes=%d\nsearch_subfolders=%d\n", A.zoom, A.show_hidden, A.folder_sizes,
-            A.search_recursive);
+    fprintf(f, "zoom=%.2f\nshow_hidden=%d\nfolder_sizes=%d\nsearch_subfolders=%d\nsearch_exact=%d\n", A.zoom, A.show_hidden, A.folder_sizes,
+            A.search_recursive, A.search_exact);
     fprintf(f, "git_status=%d\n", A.git_status);
     fprintf(f, "quicklook_volume=%d\nquicklook_mute=%d\nquicklook_loop=%d\n", A.ql_volume, A.ql_mute, A.ql_loop);
     fprintf(f, "disk_usage_style=%s\ndisk_usage_list=%d\n", A.du_style ? "sunburst" : "treemap", A.du_list);

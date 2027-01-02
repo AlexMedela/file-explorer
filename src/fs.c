@@ -73,7 +73,9 @@ typedef struct Listing {
     u32 cap;
     _Atomic u32 search_dirs;
     bool search_recursive;
-    char filter[256]; // fuzzy/wildcard name filter applied when building the order
+    bool search_exact;
+    char filter[256]; // exact/fuzzy/wildcard name filter applied when building the order
+    bool filter_exact;
     int group;        // GROUP_* used for the initial order
     bool dirsize_started, dirsize_hidden; // recursive sizes started for the visible / the hidden folders
     _Atomic u32 sizes_gen;                // bumped as folder sizes land (totals cached by the main thread key on it)
@@ -174,13 +176,16 @@ static void listing_set_prio(Listing *L, const u32 *idx, u32 n) {
 // --- sorting ---------------------------------------------------------------
 
 static int fuzzy_match(const char *s, int n, const char *q, int qn, u16 *pos); // search.c
+static int substr_match_ci(const char *s, int n, const char *q, int qn, u16 *pos); // search.c
 
 // Name filter used by the folder filter (Ctrl+F) and the recursive search:
-// wildcards when the query has * ? [, otherwise fuzzy (subsequence) matching.
-static bool name_matches(const char *q, const char *name, int len) {
+// wildcards when the query has * ? [, otherwise exact substring or fuzzy (subsequence) matching.
+static bool name_matches(const char *q, const char *name, int len, bool exact) {
     if (!q || !q[0]) return true;
     if (strpbrk(q, "*?[")) return fnmatch(q, name, FNM_CASEFOLD) == 0;
-    return fuzzy_match(name, len, q, (int)strlen(q), NULL) >= 0;
+    int qn = (int)strlen(q);
+    if (exact) return substr_match_ci(name, len, q, qn, NULL) >= 0;
+    return fuzzy_match(name, len, q, qn, NULL) >= 0;
 }
 
 enum { GROUP_NONE, GROUP_DATE, GROUP_TYPE, GROUP_SIZE, GROUP_COUNT };
@@ -363,6 +368,7 @@ typedef struct {
     int key;
     bool desc, hidden, meta;
     const char *filter;  // name filter (Ctrl+F)
+    bool filter_exact;   // exact substring match (else fuzzy)
     int group;
     int tf_mode;         // type filter
     const char *tf_exts; // hidden extensions "|png|"
@@ -460,7 +466,7 @@ static void listing_build_order_ex(const Listing *L, const OrderOpts *op, u32 **
         if (!op->hidden && (e->flags & ENT_HIDDEN)) continue;
         if (op->filter && op->filter[0]) {
             const char *nm = ent_label(e);
-            if (!name_matches(op->filter, nm, (int)(e->name_len - (u32)(nm - e->name)))) continue;
+            if (!name_matches(op->filter, nm, (int)(e->name_len - (u32)(nm - e->name)), op->filter_exact)) continue;
         }
         if ((op->tf_mode || (op->tf_exts && op->tf_exts[0])) && type_hidden(e, op->tf_mode, op->tf_exts)) continue;
         o[m++] = i;
@@ -476,7 +482,7 @@ static void listing_build_order_ex(const Listing *L, const OrderOpts *op, u32 **
 
 static void listing_build_order(const Listing *L, int key, bool desc, bool hidden, bool meta, const char *filter,
                                 int group, u32 **out, u32 *out_count) {
-    OrderOpts o = {key, desc, hidden, meta, filter, group, 0, NULL, L->tree != NULL};
+    OrderOpts o = {key, desc, hidden, meta, filter, L->filter_exact, group, 0, NULL, L->tree != NULL};
     listing_build_order_ex(L, &o, out, out_count);
 }
 
@@ -649,7 +655,7 @@ static void scan_job(void *arg) {
     L->count = n;
     for (u32 i = 0; i < n && !L->links; i++)
         if (ents[i].flags & ENT_LINK) L->links = xcalloc(n, sizeof(char *)); // targets filled in with the metadata
-    OrderOpts oo = {L->sort_key, L->sort_desc, L->show_hidden, false, L->filter, L->group, L->tf_mode, L->tf_exts, L->tree != NULL};
+    OrderOpts oo = {L->sort_key, L->sort_desc, L->show_hidden, false, L->filter, L->filter_exact, L->group, L->tf_mode, L->tf_exts, L->tree != NULL};
     listing_build_order_ex(L, &oo, &L->order, &L->order_count);
     L->t_names = now_ns();
     if (!n) L->t_meta = L->t_names; // before publishing the state
